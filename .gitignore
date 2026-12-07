@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.venv/
+dist/
+.vercel/
+*.log
+.DS_Store
+__pycache__/
+.pytest_cache/
+.hypothesis/
+evals/.out/
+coverage/

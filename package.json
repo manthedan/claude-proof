@@ -1,0 +1,36 @@
+{
+  "name": "claude-proof",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Active auto-formalization workspace: plain-English rules -> transition-system IR -> bounded model checking -> hardened contracts for Claude Code.",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node server/server.ts",
+    "dev": "node --watch server/server.ts",
+    "build": "node scripts/build.ts",
+    "lint": "node scripts/lint.ts",
+    "verify:ui": "node scripts/verify-ui.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run lint && npm run build && npm --ignore-scripts test && npm run eval:local -- --strict && npm --ignore-scripts run verify:ui -- --strict",
+    "mcp": "node scripts/mcp-server.ts",
+    "specs:generate": "node scripts/generate-showcase-specs.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "eval:local": "node evals/run.ts local",
+    "eval:live": "node evals/run.ts live",
+    "eval:implement": "node evals/run.ts implement",
+    "prestart": "npm run build",
+    "predev": "npm run build",
+    "pretest": "npm run build",
+    "preverify:ui": "npm run build"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "~5.9.3"
+  }
+}
