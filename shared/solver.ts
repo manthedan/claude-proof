@@ -1298,6 +1298,17 @@ export function findAtomicFolds(ir: IR, opts: ProbeOptions = {}) {
   let probesRun = 0;
   let truncated = false;
 
+  const takenNames = new Set<string>([
+    ...ir.vars.map((v) => v.name),
+    ...ir.params.map((p) => p.name),
+    ...ir.assumptions.map((a) => a.id),
+  ]);
+  const takenActionIds = new Set<string>(ir.actions.map((a) => a.id));
+  let pendingVar = '__fold_pending';
+  for (let suffix = 1; takenNames.has(pendingVar); suffix++) {
+    pendingVar = `__fold_pending_${suffix}`;
+  }
+
   for (let ai = 0; ai < ir.actions.length; ai++) {
     const action = ir.actions[ai];
     if (action.effects.length < 2) continue;
@@ -1317,8 +1328,10 @@ export function findAtomicFolds(ir: IR, opts: ProbeOptions = {}) {
     const phase1Effects = progress;
     const phase2Effects = consequence;
 
-    const pendingVar = '__fold_pending';
-    const prepId = `${action.id}__prepare`;
+    let prepId = `${action.id}__prepare`;
+    for (let suffix = 1; takenActionIds.has(prepId); suffix++) {
+      prepId = `${action.id}__prepare_${suffix}`;
+    }
     const mutated = cloneIR(ir);
     mutated.vars.push({ name: pendingVar, type: 'bool', init: false, label: `${action.label} pending`, clauseId: action.clauseId || '' });
     const prepAction = {

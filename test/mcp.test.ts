@@ -670,3 +670,49 @@ test('MCP verify_ir (with and without useZ3) and generate_handoff never return p
     assert.match(hOut.files['SPEC.md'], /vacuous_invariant/);
   }
 });
+
+test('MCP IR-taking tools return crisp missing_ir error when ir (or irA/irB) is missing or non-object', async () => {
+  const irTools = ['verify_ir', 'gate_spec', 'propose_fix', 'generate_handoff', 'must_reach'] as const;
+  const badValues: unknown[] = [undefined, null, 'not-an-object', 42, []];
+
+  for (const name of irTools) {
+    for (const bad of badValues) {
+      const args: Record<string, unknown> = name === 'must_reach' ? { expr: 'true' } : {};
+      if (bad !== undefined) args.ir = bad;
+      const reply = await handleRpc({
+        jsonrpc: '2.0',
+        id: `missing-ir-${name}-${JSON.stringify(bad)}`,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.equal((reply?.result as { isError: boolean }).isError, true, `${name} with ir=${JSON.stringify(bad)} must set isError=true`);
+      const out = parseToolPayload(reply);
+      assert.equal(out.ok, false);
+      assert.equal(out.error, 'missing_ir', `${name} with ir=${JSON.stringify(bad)} must return error="missing_ir": ${JSON.stringify(out)}`);
+      assert.match(String(out.message), /"ir" is required/i);
+      assert.doesNotMatch(JSON.stringify(out), /needs at least one state variable/i);
+    }
+  }
+
+  // diff_specs with missing or non-object irA / irB also returns missing_ir crisply.
+  const payments = getPreset('payments');
+  for (const [label, args, field] of [
+    ['missing irA', { irB: payments }, 'irA'],
+    ['array irA', { irA: [], irB: payments }, 'irA'],
+    ['missing irB', { irA: payments }, 'irB'],
+    ['null irB', { irA: payments, irB: null }, 'irB'],
+  ] as const) {
+    const reply = await handleRpc({
+      jsonrpc: '2.0',
+      id: `missing-${label}`,
+      method: 'tools/call',
+      params: { name: 'diff_specs', arguments: args },
+    });
+    assert.equal((reply?.result as { isError: boolean }).isError, true, label);
+    const out = parseToolPayload(reply);
+    assert.equal(out.ok, false);
+    assert.equal(out.error, 'missing_ir');
+    assert.match(String(out.message), new RegExp(`"${field}" is required`, 'i'));
+    assert.doesNotMatch(JSON.stringify(out), /needs at least one state variable/i);
+  }
+});

@@ -581,3 +581,27 @@ test('Neon #3 repro: diffIR validates param overrides and rejects unknown or out
   assert.equal(outOfRange.code, 'invalid');
   assert.match(outOfRange.reason, /outside \[1, 5\]/i);
 });
+
+test('diffIR() detects single-sided domain-clipping enabledness divergence as guard divergence instead of bounded', () => {
+  const specA = normalizeIR({
+    id: 'clip_diff_a', title: 'Wide counter', depth: 6,
+    sourceClauses: [{ id: 'c1', text: 'Counter increments while below 5 (domain 0..5).' }],
+    vars: [{ name: 'x', type: 'int', init: 0, min: 0, max: 5, label: 'X', clauseId: 'c1' }],
+    actions: [{ id: 'inc', label: 'Inc', clauseId: 'c1', guardExpr: 'x < 5', effects: [{ var: 'x', expr: 'x + 1' }] }],
+    invariants: [{ id: 'ok', name: 'Ok', kind: 'state', clauseId: 'c1', english: 'x >= 0', expr: 'x >= 0' }],
+  }) as IR;
+  const specB = normalizeIR({
+    id: 'clip_diff_b', title: 'Tight counter', depth: 6,
+    sourceClauses: [{ id: 'c1', text: 'Counter increments while below 5 (domain 0..2).' }],
+    vars: [{ name: 'x', type: 'int', init: 0, min: 0, max: 2, label: 'X', clauseId: 'c1' }],
+    actions: [{ id: 'inc', label: 'Inc', clauseId: 'c1', guardExpr: 'x < 5', effects: [{ var: 'x', expr: 'x + 1' }] }],
+    invariants: [{ id: 'ok', name: 'Ok', kind: 'state', clauseId: 'c1', english: 'x >= 0', expr: 'x >= 0' }],
+  }) as IR;
+
+  const diff = diffIR(specA, specB);
+  assert.equal(diff.status, 'diverges', 'single-sided domain clipping must diverge instead of returning bounded');
+  assert.equal(diff.divergenceKind, 'guard');
+  assert.deepEqual(diff.witness.steps.slice(1).map((s) => s.actionId), ['inc', 'inc']);
+  assert.equal(diff.witness.steps.at(-1)?.state.a_x, 2);
+  assert.equal(diff.witness.steps.at(-1)?.state.b_x, 2);
+});

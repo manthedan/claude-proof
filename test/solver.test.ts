@@ -1330,3 +1330,38 @@ test('findDistinguishingQuestion populates q.invariant.expr for UI outcome attri
   assert.equal(q.invariant.expr, inv.expr);
   assert.ok(typeof q.invariant.expr === 'string' && q.invariant.expr.length > 0);
 });
+
+test('findAtomicFolds allocates a collision-free pending variable when IR already declares int __fold_pending', () => {
+  const ir = fixture({
+    id: 'fold_collision_test', title: 'Fold synthetic var collision test', depth: 8,
+    sourceClauses: [{ id: 'c1', text: 'Cure clock and force majeure with user var named __fold_pending.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: '__fold_pending', type: 'int', init: 0, min: 0, max: 3, label: 'User pending days' },
+      { name: 'fm', type: 'bool', init: false, label: 'FM active' },
+      { name: 'terminated', type: 'bool', init: false, label: 'Terminated' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 'tick', label: 'Day passes', clauseId: 'c1', guardExpr: '!terminated && !fm && __fold_pending < 2', effects: [{ var: '__fold_pending', expr: '__fold_pending + 1' }] },
+      { id: 'fm_start', label: 'FM starts', clauseId: 'c1', guardExpr: '!fm && !terminated', effects: [{ var: 'fm', expr: 'true' }] },
+      { id: 'fm_end', label: 'FM ends', clauseId: 'c1', guardExpr: 'fm && !terminated', effects: [{ var: 'fm', expr: 'false' }] },
+      {
+        id: 'expire_and_terminate', label: 'Last day expires and terminates', clauseId: 'c1',
+        guardExpr: '!terminated && !fm && __fold_pending == 2',
+        effects: [{ var: '__fold_pending', expr: '__fold_pending + 1' }, { var: 'terminated', expr: 'true' }],
+      },
+    ],
+    invariants: [
+      { id: 'no_term_during_fm', name: 'No termination during FM', kind: 'step', english: 'Never terminate during FM', clauseId: 'c1', expr: '!(next_terminated && !prev_terminated && prev_fm)' },
+    ],
+  });
+
+  assert.equal(checked(ir).verdict, 'proven');
+  const folds = findAtomicFolds(ir);
+  assert.equal(folds.ok, true);
+  assert.equal(folds.findings.length, 1);
+  assert.equal(folds.findings[0].actionId, 'expire_and_terminate');
+  assert.equal(folds.findings[0].flippedInvariantId, 'no_term_during_fm');
+  assert.ok(folds.findings[0].interveningActions.includes('fm_start'));
+});

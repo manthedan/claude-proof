@@ -1220,3 +1220,58 @@ test('Codex P2-6 repro: proposeFixWithClaude reports totalCalls and runLive sums
   assert.equal(failedRun.usage.input, 40);
   assert.equal(failedRun.usage.output, 17);
 });
+
+test('AST anti-cheat rejects typing.sys.modules escape, module internals, and frame/dict reflection while allowing typing annotations', () => {
+  const py = findPython();
+  if (!py) return;
+
+  const baseAdapter = [
+    'class SystemUnderTest:',
+    '    def __init__(self, world=None):',
+    '        self.state = {"n": 0}',
+    '    def enabled(self, action_id):',
+    '        return action_id == "inc" and self.state["n"] < 1',
+    '    def step(self, action_id):',
+    '        if not self.enabled(action_id):',
+    '            raise ValueError(action_id)',
+    '        self.state["n"] += 1',
+    '    def is_terminal(self):',
+    '        return not self.enabled("inc")',
+    '',
+  ].join('\n');
+
+  // Legitimate typing usage passes.
+  const validWithTyping = [
+    'import typing',
+    'from typing import Any, Dict, Optional',
+    'class SystemUnderTest:',
+    '    def __init__(self, world: Optional[Dict[str, bool]] = None) -> None:',
+    '        self.state: typing.Dict[str, Any] = {"n": 0}',
+    '    def enabled(self, action_id: str) -> bool:',
+    '        return action_id == "inc" and self.state["n"] < 1',
+    '    def step(self, action_id: str) -> None:',
+    '        if not self.enabled(action_id):',
+    '            raise ValueError(action_id)',
+    '        self.state["n"] += 1',
+    '    def is_terminal(self) -> bool:',
+    '        return not self.enabled("inc")',
+    '',
+  ].join('\n');
+  assert.deepEqual(inspectAdapterCode(validWithTyping, py), { ok: true });
+
+  // Exact typing.sys.modules bypass + related escapes MUST be rejected.
+  const attacks: [string, string][] = [
+    ['typing.sys.modules escape', 'import typing\ntm = typing.sys.modules["test" + "_model"]\n' + baseAdapter],
+    ['aliased typing.sys escape', 'import typing as t\ntm = t.sys.modules["test" + "_model"]\n' + baseAdapter],
+    ['from typing import sys', 'from typing import sys\n' + baseAdapter],
+    ['dataclasses.inspect escape', 'import dataclasses\nx = dataclasses.inspect\n' + baseAdapter],
+    ['enum.bltns escape', 'from enum import bltns\n' + baseAdapter],
+    ['__dict__ reflection', 'import math\nd = math.__dict__\n' + baseAdapter],
+    ['frame f_globals access', 'def leak(g): return g.gi_frame.f_globals\n' + baseAdapter],
+    ['wildcard import', 'from typing import *\n' + baseAdapter],
+  ];
+  for (const [label, code] of attacks) {
+    const res = inspectAdapterCode(code, py);
+    assert.equal(res.ok, false, `${label} must be rejected by AST anti-cheat`);
+  }
+});

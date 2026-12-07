@@ -1555,6 +1555,8 @@ export function generateZ3(sourceIr: IR, opts: VerifyOptions = {}, snap: ReturnT
   L.push('        return True');
   L.push('    if expected == "incomplete" and verdict == "bounded" and not ASSUMPTIONS_TRUNCATED:');
   L.push('        return True');
+  L.push('    if expected == "incomplete" and verdict == "broken" and not ASSUMPTIONS_TRUNCATED:');
+  L.push('        return True');
   L.push('    return False');
   L.push('');
   L.push('');
@@ -1619,10 +1621,13 @@ export function generateZ3(sourceIr: IR, opts: VerifyOptions = {}, snap: ReturnT
   L.push('        print("note: %d of %d world(s) clipped an int/enum effect (out-of-domain or non-integer): BOUNDED means blocked transitions may hide violations, not a proof" % (clipped_worlds, len(worlds)))');
   L.push('    proved_stronger = [inv_id for inv_id in stronger if verdicts[inv_id] in ("proven", "ambiguous")]');
   L.push('    bounded_stronger = [inv_id for inv_id in stronger if verdicts[inv_id] == "bounded"]');
+  L.push('    broken_stronger = [inv_id for inv_id in stronger if verdicts[inv_id] == "broken"]');
   L.push('    if proved_stronger:');
   L.push('        print("note: Z3 proved %s outright where the explicit-state search was only depth-bounded" % ", ".join(proved_stronger))');
   L.push('    if bounded_stronger:');
   L.push('        print("note: Z3 symbolically covered all paths up to depth %d for %s where the explicit-state search hit its state cap (closure remains unknown)" % (DEPTH, ", ".join(bounded_stronger)))');
+  L.push('    if broken_stronger:');
+  L.push('        print("note: Z3 found a counterexample within depth %d for %s where the explicit-state search hit its state cap" % (DEPTH, ", ".join(broken_stronger)))');
   L.push('    return 0 if agrees else 1');
   L.push('');
   L.push('');
@@ -1903,6 +1908,21 @@ function renderPytestBody({ ir, result, vacuity, open, fixed, worldKey, violatio
   L.push('');
   L.push('');
   L.push('# -- property-based contract ---------------------------------------------------');
+  L.push('def _assert_state_match(actual, expected, context="SUT state"):');
+  L.push('    """Strict state dict equality checking exact keys, exact Python types (bool vs int), and values."""');
+  L.push('    assert isinstance(actual, dict), (');
+  L.push('        "%s disagreed with ReferenceModel: expected dict, got %s (%r)"');
+  L.push('        % (context, type(actual).__name__, actual))');
+  L.push('    assert set(actual.keys()) == set(expected.keys()), (');
+  L.push('        "%s disagreed with ReferenceModel: keys %r vs %r"');
+  L.push('        % (context, sorted(actual.keys()), sorted(expected.keys())))');
+  L.push('    for k, exp_val in expected.items():');
+  L.push('        act_val = actual[k]');
+  L.push('        assert type(act_val) is type(exp_val) and act_val == exp_val, (');
+  L.push('            "%s disagreed with ReferenceModel on %r (%r [%s] vs %r [%s])"');
+  L.push('            % (context, k, act_val, type(act_val).__name__, exp_val, type(exp_val).__name__))');
+  L.push('');
+  L.push('');
   L.push('class ContractMachine(RuleBasedStateMachine):');
   L.push('    """Random walks over the enabled actions; invariants are asserted throughout."""');
   L.push('');
@@ -1911,6 +1931,7 @@ function renderPytestBody({ ir, result, vacuity, open, fixed, worldKey, violatio
   L.push('        self.world = tuple(False for _ in OPEN_ASSUMPTIONS)');
   L.push('        self.A = dict(FIXED_ASSUMPTIONS)');
   L.push('        self.A.update(zip(OPEN_ASSUMPTIONS, self.world))');
+  L.push('        self.ref = ReferenceModel(dict(zip(OPEN_ASSUMPTIONS, self.world)))');
   L.push('        self.sut = _load_sut()(dict(zip(OPEN_ASSUMPTIONS, self.world)))');
   L.push('        self.steps = 0');
   L.push('');
@@ -1919,51 +1940,67 @@ function renderPytestBody({ ir, result, vacuity, open, fixed, worldKey, violatio
   L.push('        self.world = tuple(answers)');
   L.push('        self.A = dict(FIXED_ASSUMPTIONS)');
   L.push('        self.A.update(zip(OPEN_ASSUMPTIONS, self.world))');
+  L.push('        self.ref = ReferenceModel(dict(zip(OPEN_ASSUMPTIONS, self.world)))');
   L.push('        self.sut = _load_sut()(dict(zip(OPEN_ASSUMPTIONS, self.world)))');
-  L.push('        assert self.sut.state == INIT, (');
-  L.push('            "SUT initial state disagreed with ReferenceModel (%r vs %r)" % (self.sut.state, INIT))');
+  L.push('        _assert_state_match(self.sut.state, self.ref.state, "SUT initial state")');
+  L.push('        self._check_enabledness()');
+  L.push('        self._probe_disabled_actions()');
   L.push('        self.steps = 0');
   L.push('');
   L.push('    def _ref_enabled(self, action_id):');
-  L.push('        try:');
-  L.push('            apply_action(self.sut.state, action_id, self.A)');
-  L.push('        except Blocked:');
-  L.push('            return False');
-  L.push('        return True');
+  L.push('        return self.ref.enabled(action_id)');
   L.push('');
   L.push('    def _ref_is_terminal(self):');
-  L.push('        return is_genuine_terminal(self.sut.state, self.A)');
+  L.push('        return self.ref.is_terminal()');
   L.push('');
   L.push('    def _check_enabledness(self):');
+  L.push('        _assert_state_match(self.sut.state, self.ref.state, "SUT state")');
   L.push('        for aid in ACTIONS:');
   L.push('            ref_enabled = self._ref_enabled(aid)');
   L.push('            sut_enabled = self.sut.enabled(aid)');
-  L.push('            assert sut_enabled == ref_enabled, (');
+  L.push('            assert type(sut_enabled) is bool and sut_enabled == ref_enabled, (');
   L.push('                "SUT enabled(%r) disagreed with ReferenceModel (%r vs %r) in state %r"');
   L.push('                % (aid, sut_enabled, ref_enabled, self.sut.state))');
   L.push('        ref_term = self._ref_is_terminal()');
   L.push('        sut_term = self.sut.is_terminal()');
-  L.push('        assert sut_term == ref_term, (');
+  L.push('        assert type(sut_term) is bool and sut_term == ref_term, (');
   L.push('            "SUT is_terminal() disagreed with ReferenceModel (%r vs %r) in state %r"');
   L.push('            % (sut_term, ref_term, self.sut.state))');
+  L.push('');
+  L.push('    def _probe_disabled_actions(self):');
+  L.push('        """Calling step(action) on any disabled action must never mutate SUT state."""');
+  L.push('        for aid in ACTIONS:');
+  L.push('            if not self._ref_enabled(aid):');
+  L.push('                try:');
+  L.push('                    self.sut.step(aid)');
+  L.push('                except Exception:');
+  L.push('                    pass');
+  L.push('                _assert_state_match(');
+  L.push('                    self.sut.state,');
+  L.push('                    self.ref.state,');
+  L.push('                    "SUT state after disabled action %r" % (aid,),');
+  L.push('                )');
   L.push('');
   L.push('    def _can(self, action_id):');
   L.push('        return self.steps < DEPTH and self.sut.enabled(action_id)');
   L.push('');
   L.push('    def _fire(self, action_id):');
   L.push('        self._check_enabledness()');
-  L.push('        prev = dict(self.sut.state)');
-  L.push('        expected = apply_action(prev, action_id, self.A)');
+  L.push('        prev = dict(self.ref.state)');
+  L.push('        self.ref.step(action_id)');
   L.push('        self.sut.step(action_id)');
-  L.push('        assert self.sut.state == expected, (');
-  L.push('            "SUT state after %r disagreed with ReferenceModel (%r vs %r) from %r"');
-  L.push('            % (action_id, self.sut.state, expected, prev))');
+  L.push('        _assert_state_match(');
+  L.push('            self.sut.state,');
+  L.push('            self.ref.state,');
+  L.push('            "SUT state after %r from %r" % (action_id, prev),');
+  L.push('        )');
   L.push('        self.steps += 1');
   L.push('        for inv_id, fn in STEP_INVARIANTS.items():');
   L.push('            if self.world in KNOWN_VIOLATIONS[inv_id]:');
   L.push('                continue');
   L.push('            assert _holds(fn, prev, self.sut.state, action_id, PARAMS, self.A), (');
   L.push('                "step invariant %s violated by %s: %r -> %r" % (inv_id, action_id, prev, self.sut.state))');
+  L.push('        self._probe_disabled_actions()');
   L.push('');
   L.push('    def _check(self, inv_id, table):');
   L.push('        if self.world in KNOWN_VIOLATIONS[inv_id]:');
@@ -1973,8 +2010,9 @@ function renderPytestBody({ ir, result, vacuity, open, fixed, worldKey, violatio
   L.push('');
   L.push('    @rule()');
   L.push('    def observe(self):');
-  L.push('        """No action: lets Hypothesis re-check invariants, and keeps finished runs valid."""');
+  L.push('        """No action: lets Hypothesis re-check invariants, enabledness, and disabled-action rejection."""');
   L.push('        self._check_enabledness()');
+  L.push('        self._probe_disabled_actions()');
   L.push('');
   L.push('    @invariant()');
   L.push('    def inv_sut_enabledness(self):');
@@ -2164,8 +2202,12 @@ export function generateSutAdapter(sourceIr: IR, opts: VerifyOptions = {}, snap:
       'with an adapter class implementing four members:',
       '',
       '  state              dict mapping every state variable name to its current value',
+      '                     (exact Python types: bool for bools, int for ints, str for enums;',
+      '                     0/1 may not substitute for False/True or vice versa)',
       '  enabled(action_id) bool: whether action_id can fire in the current state',
-      '  step(action_id)    execute action_id and update state (or raise Blocked)',
+      '  step(action_id)    execute action_id and update state; when action_id is disabled,',
+      '                     step(action_id) MUST leave state unchanged (either raise',
+      '                     Blocked/ValueError without mutating state, or no-op)',
       '  is_terminal()      bool: true iff no action fires and none was clipped/errored',
       '',
       'Run the locked contract tests against your adapter:',

@@ -225,6 +225,58 @@ function rewriteAst(node: Expression, map: Record<string, string>): Expression {
 
 const rewriteExpr = (src: string, map: Record<string, string>) => toSource(rewriteAst(parse(src), map));
 
+function mayProduceNonInteger(node: Expression): boolean {
+  switch (node.t) {
+    case 'num': return !Number.isInteger(node.v);
+    case 'un': return mayProduceNonInteger(node.a);
+    case 'bin': return node.op === '/' || mayProduceNonInteger(node.a) || mayProduceNonInteger(node.b);
+    case 'cond': return mayProduceNonInteger(node.a) || mayProduceNonInteger(node.b);
+    case 'call':
+      if (node.fn === 'floor' || node.fn === 'ceil') return false;
+      if (node.fn === 'if') return mayProduceNonInteger(node.args[1]) || mayProduceNonInteger(node.args[2]);
+      return node.args.some(mayProduceNonInteger);
+    default: return false;
+  }
+}
+
+function actionDomainFitExpr(
+  act: IR['actions'][number] | undefined,
+  vars: Map<string, VarDef>,
+  map: Record<string, string>,
+): string | null {
+  if (!act || !act.effects.length) return null;
+  const checks: string[] = [];
+  for (const eff of act.effects) {
+    const v = vars.get(eff.var);
+    if (!v) continue;
+    if (v.type === 'int') {
+      const ast = parse(eff.expr);
+      const rhs = toSource(rewriteAst(ast, map));
+      checks.push(`((${rhs}) >= ${v.min}) && ((${rhs}) <= ${v.max})`);
+      if (mayProduceNonInteger(ast)) {
+        checks.push(`(floor(${rhs}) == (${rhs}))`);
+      }
+    } else if (v.type === 'enum') {
+      const ast = parse(eff.expr);
+      if (ast.t === 'str') {
+        if (!v.values.includes(ast.v)) checks.push('false');
+      } else if (ast.t === 'id') {
+        const src = vars.get(ast.name);
+        if (src?.type === 'enum') {
+          const allowed = src.values.filter((val) => v.values.includes(val));
+          if (allowed.length === 0) {
+            checks.push('false');
+          } else if (allowed.length < src.values.length) {
+            const rhs = toSource(rewriteAst(ast, map));
+            checks.push(`(${allowed.map((val) => `(${rhs}) == ${JSON.stringify(val)}`).join(' || ')})`);
+          }
+        }
+      }
+    }
+  }
+  return checks.length ? checks.join(' && ') : null;
+}
+
 function prefixVar(v: VarDef, prefix: 'a_' | 'b_', paramMap: Record<string, string>): VarDef {
   const name = `${prefix}${v.name}`;
   const init = isInitExpr(v) ? rewriteExpr(String(v.init), paramMap) : v.init;
@@ -413,7 +465,15 @@ export function diffIR(rawA: IR, rawB: IR, options: DiffOptions = {}): DiffResul
     const actB = actionsB.get(id);
     const gA = actA ? rewriteExpr(actA.guardExpr, mapA) : 'false';
     const gB = actB ? rewriteExpr(actB.guardExpr, mapB) : 'false';
-    guardClauses.push(`((${gA}) == (${gB}))`);
+    const fitA = actionDomainFitExpr(actA, varsA, mapA);
+    const fitB = actionDomainFitExpr(actB, varsB, mapB);
+    if (actA && actB && (fitA || fitB)) {
+      const fA = fitA ?? 'true';
+      const fB = fitB ?? 'true';
+      guardClauses.push(`(((${gA}) == (${gB})) && (!(${gA}) || ((${fA}) == (${fB}))))`);
+    } else {
+      guardClauses.push(`((${gA}) == (${gB}))`);
+    }
     const effects = [
       ...(actA?.effects ?? []).map((e) => ({
         var: `a_${e.var}`,

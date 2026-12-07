@@ -494,10 +494,21 @@ function readVerifyOptions(args: Record<string, unknown>): { ok: true; opts: Ver
   return { ok: true, opts };
 }
 
-function prepareConfiguredIr(args: Record<string, unknown>) {
+function missingIrError(field: 'ir' | 'irA' | 'irB' = 'ir') {
+  const message = `"${field}" is required and must be a JSON object describing a Claude Proof IR.`;
+  return {
+    ok: false as const,
+    error: 'missing_ir' as const,
+    message,
+    diagnostics: [{ path: field, code: 'missing_ir', message }],
+  };
+}
+
+function prepareConfiguredIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 'ir') {
+  if (!isPlainObject(args[field])) return missingIrError(field);
   const parsedOpts = readVerifyOptions(args);
   if (!parsedOpts.ok) return { ok: false as const, diagnostics: parsedOpts.diagnostics };
-  const ir = normalizeIR(args.ir);
+  const ir = normalizeIR(args[field]);
   const baseValidation = validateIR(ir);
   if (!baseValidation.ok) return { ok: false as const, diagnostics: baseValidation.errors };
   const opts = parsedOpts.opts;
@@ -537,7 +548,7 @@ function runZ3InductiveCheck(ir: IR) {
 async function runTool(name: string, args: Record<string, unknown>) {
   if (name === 'verify_ir') {
     const prepared = prepareConfiguredIr(args);
-    if (!prepared.ok) return { ok: false, diagnostics: prepared.diagnostics };
+    if (!prepared.ok) return prepared;
     const vacuity = checkVacuity(prepared.ir, {});
     const result = vacuity.result ?? verify(prepared.ir);
     if (!result.ok) return { ok: false, diagnostics: result.errors };
@@ -634,6 +645,7 @@ async function runTool(name: string, args: Record<string, unknown>) {
     };
   }
   if (name === 'gate_spec') {
+    if (!isPlainObject(args.ir)) return missingIrError('ir');
     const parsedOpts = readVerifyOptions(args);
     if (!parsedOpts.ok) return { ok: false, diagnostics: parsedOpts.diagnostics };
     const opts = parsedOpts.opts;
@@ -657,7 +669,7 @@ async function runTool(name: string, args: Record<string, unknown>) {
   }
   if (name === 'propose_fix') {
     const prepared = prepareConfiguredIr(args);
-    if (!prepared.ok) return { ok: false, diagnostics: prepared.diagnostics };
+    if (!prepared.ok) return prepared;
     const proposal = proposeFix(prepared.ir);
     return {
       ok: true,
@@ -703,7 +715,7 @@ async function runTool(name: string, args: Record<string, unknown>) {
   }
   if (name === 'generate_handoff') {
     const prepared = prepareConfiguredIr(args);
-    if (!prepared.ok) return { ok: false, diagnostics: prepared.diagnostics };
+    if (!prepared.ok) return prepared;
     const opts: HandoffOptions = {
       ...(Array.isArray(args.omittedSentences) ? { omittedSentences: args.omittedSentences.filter((s): s is string => typeof s === 'string') } : {}),
     };
@@ -726,10 +738,10 @@ async function runTool(name: string, args: Record<string, unknown>) {
   if (name === 'diff_specs') {
     const parsedOpts = readVerifyOptions(args);
     if (!parsedOpts.ok) return { ok: false, diagnostics: parsedOpts.diagnostics };
-    const prepA = prepareConfiguredIr({ ...args, ir: args.irA });
-    if (!prepA.ok) return { ok: false, diagnostics: prepA.diagnostics };
-    const prepB = prepareConfiguredIr({ ...args, ir: args.irB });
-    if (!prepB.ok) return { ok: false, diagnostics: prepB.diagnostics };
+    const prepA = prepareConfiguredIr(args, 'irA');
+    if (!prepA.ok) return prepA;
+    const prepB = prepareConfiguredIr(args, 'irB');
+    if (!prepB.ok) return prepB;
     const opts = parsedOpts.opts;
     const observableVars = Array.isArray(args.observableVars)
       ? args.observableVars.filter((v): v is string => typeof v === 'string')
@@ -753,11 +765,12 @@ async function runTool(name: string, args: Record<string, unknown>) {
     return { ok: true, ...diff };
   }
   if (name === 'must_reach') {
+    if (!isPlainObject(args.ir)) return missingIrError('ir');
     if (typeof args.expr !== 'string' || !args.expr.trim()) {
       return { ok: false, error: 'invalid_expr', message: '"expr" must be a non-empty boolean state expression string.' };
     }
     const prepared = prepareConfiguredIr(args);
-    if (!prepared.ok) return { ok: false, diagnostics: prepared.diagnostics };
+    if (!prepared.ok) return prepared;
     const res = mustReach(prepared.ir, args.expr);
     if (res.status === 'inconclusive' && res.error) {
       return { ok: false, error: 'invalid_expr', message: res.error };

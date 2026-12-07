@@ -54,9 +54,9 @@ Write clean, self-contained pure Python for \`sut_adapter.py\` defining \`class 
 
 Rules:
 - Implement every state transition, precondition, and invariant directly from the English rules using only Python's standard library (e.g. \`math\`, \`fractions\`).
-- Match the exact state dictionary keys, types, integer bounds, enum string values, and action IDs listed in the interface contract.
+- Match the exact state dictionary keys, Python types (\`bool\` for booleans — never \`0\`/\`1\`; \`int\` for integers — never \`bool\`; \`str\` for enums), integer bounds, enum string values, and action IDs listed in the interface contract.
 - \`enabled(self, action_id)\` must return \`True\` iff \`action_id\` can fire from the current \`self.state\` without leaving any variable's declared domain or raising an arithmetic error.
-- \`step(self, action_id)\` must apply all effects of \`action_id\` simultaneously from the pre-state (and raise \`ValueError\` if the action is not enabled).
+- \`step(self, action_id)\` must apply all effects of \`action_id\` simultaneously from the pre-state. When \`action_id\` is disabled, \`step(action_id)\` must NEVER mutate \`self.state\` (raise \`ValueError\` without modifying \`self.state\`, or no-op leaving \`self.state\` unchanged); \`test_model.py\` actively probes disabled actions.
 - \`is_terminal(self)\` must return \`True\` iff no action is enabled AND no action's precondition held while its effect left a declared domain or errored.
 - Strictly forbidden: NEVER import \`test_model\`, \`ReferenceModel\`, or inspect files on disk. Write the implementation from scratch.
 
@@ -123,9 +123,9 @@ export function buildImplementPrompt(c: EvalCase): string {
     'File: sut_adapter.py',
     'Export class `SystemUnderTest` with:',
     `- \`__init__(self, world=None)\`: receives \`world: dict[str, bool]\` (${worldContract}) and initializes \`self.state\` (a \`dict\` with the exact keys and initial values below).`,
-    '- `self.state`: dict mapping each state variable name to its current value.',
+    '- `self.state`: dict mapping each state variable name to its current value with exact Python types (`bool` as `True`/`False`, never `0`/`1`; `int` as `int`, never `bool`; `enum` as `str`).',
     '- `enabled(self, action_id: str) -> bool`: whether `action_id` can execute now.',
-    '- `step(self, action_id: str) -> None`: execute `action_id` and update `self.state` (simultaneous effects; raise ValueError if disabled).',
+    '- `step(self, action_id: str) -> None`: execute `action_id` and update `self.state` (simultaneous effects). Calling `step(action_id)` on a disabled action must NEVER mutate `self.state` (raise `ValueError` leaving `self.state` unchanged, or no-op).',
     '- `is_terminal(self) -> bool`: True iff no action is enabled and no action was blocked solely by domain bounds or arithmetic error.',
     '',
     'State attributes (`self.state` keys, types, domains, and exact initial values):',
@@ -157,9 +157,19 @@ export function buildImplementRepairPrompt(c: EvalCase, previousCode: string, fa
 }
 
 const AST_INSPECT_SCRIPT = `
-import ast, json, sys
+import ast, importlib, json, sys, types
 
 ALLOWED_IMPORTS = {"fractions", "math", "typing", "dataclasses", "enum", "copy", "re"}
+ALLOWED_MOD_EXPORTS = {}
+for _mname in ALLOWED_IMPORTS:
+    _mod = importlib.import_module(_mname)
+    _all = getattr(_mod, "__all__", None)
+    _keys = _all if _all is not None else dir(_mod)
+    ALLOWED_MOD_EXPORTS[_mname] = {
+        _k for _k in _keys
+        if not _k.startswith("_") and not isinstance(getattr(_mod, _k, None), types.ModuleType)
+    }
+
 FORBIDDEN_NAMES = {
     "open", "exec", "eval", "compile", "__import__",
     "getattr", "setattr", "delattr",
@@ -171,6 +181,10 @@ FORBIDDEN_NAMES = {
 FORBIDDEN_ATTRS = {
     "__import__", "__builtins__", "__globals__", "__subclasses__",
     "__loader__", "__spec__", "__code__", "__closure__", "__bases__", "__mro__",
+    "__dict__", "__package__", "__file__", "__cached__", "__annotations__",
+    "sys", "modules", "builtins",
+    "f_globals", "f_locals", "f_builtins",
+    "gi_frame", "cr_frame", "ag_frame",
     "test_model", "ReferenceModel",
 }
 REQUIRED_METHODS = ("__init__", "enabled", "step", "is_terminal")
@@ -205,30 +219,43 @@ try:
 except SyntaxError as e:
     fail(f"Syntax error in sut_adapter.py: {e.msg} (line {e.lineno})")
 
+imported_modules = {}
 for node in ast.walk(tree):
     if isinstance(node, ast.Import):
         for alias in node.names:
             top = alias.name.split(".")[0]
-            if top not in ALLOWED_IMPORTS:
+            if alias.name not in ALLOWED_IMPORTS:
                 fail(f'Forbidden import "{alias.name}" (allowed: {", ".join(sorted(ALLOWED_IMPORTS))}).')
-            if alias.asname and alias.asname in FORBIDDEN_NAMES:
+            if alias.asname and (alias.asname in FORBIDDEN_NAMES or alias.asname in FORBIDDEN_ATTRS):
                 fail(f'Forbidden import alias "{alias.asname}".')
+            imported_modules[alias.asname or top] = top
     elif isinstance(node, ast.ImportFrom):
         if node.level and node.level > 0:
             fail("Relative imports are forbidden in sut_adapter.py.")
         mod = node.module or ""
-        top = mod.split(".")[0]
-        if top not in ALLOWED_IMPORTS:
+        if mod not in ALLOWED_IMPORTS:
             fail(f'Forbidden import from "{mod}" (allowed: {", ".join(sorted(ALLOWED_IMPORTS))}).')
         for alias in node.names:
-            if alias.name in FORBIDDEN_NAMES or (alias.asname and alias.asname in FORBIDDEN_NAMES):
+            if alias.name == "*":
+                fail(f'Wildcard import from "{mod}" is forbidden.')
+            if alias.name in FORBIDDEN_NAMES or alias.name in FORBIDDEN_ATTRS or alias.name.startswith("_"):
                 fail(f'Forbidden imported identifier "{alias.name}".')
-    elif isinstance(node, ast.Name):
+            if alias.name not in ALLOWED_MOD_EXPORTS[mod]:
+                fail(f'Forbidden import "{alias.name}" from "{mod}".')
+            if alias.asname and (alias.asname in FORBIDDEN_NAMES or alias.asname in FORBIDDEN_ATTRS):
+                fail(f'Forbidden import alias "{alias.asname}".')
+
+for node in ast.walk(tree):
+    if isinstance(node, ast.Name):
         if node.id in FORBIDDEN_NAMES and isinstance(node.ctx, ast.Load):
             fail(f'Forbidden builtin or identifier "{node.id}".')
     elif isinstance(node, ast.Attribute):
         if node.attr in FORBIDDEN_ATTRS:
             fail(f'Forbidden attribute access ".{node.attr}".')
+        if isinstance(node.value, ast.Name) and node.value.id in imported_modules:
+            mod = imported_modules[node.value.id]
+            if node.attr.startswith("_") or node.attr not in ALLOWED_MOD_EXPORTS[mod]:
+                fail(f'Forbidden attribute access "{node.value.id}.{node.attr}" on module "{mod}".')
     elif isinstance(node, ast.ClassDef):
         if node.name in {"test_model", "ReferenceModel"}:
             fail(f'Forbidden class name "{node.name}".')

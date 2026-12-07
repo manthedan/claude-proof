@@ -4,6 +4,7 @@ node_modules/
 !.env.example
 .venv/
 dist/
+.dist-tmp-*/
 .vercel/
 *.log
 .DS_Store

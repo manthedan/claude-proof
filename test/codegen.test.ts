@@ -1430,3 +1430,166 @@ test('never-evaluated terminal and step invariants never return proven or HARDEN
   assert.match(specVac, /\*\*Status: NOT HARDENED\.\*\*/);
   assert.match(specVac, /vacuous_invariant/);
 });
+
+test('ContractMachine rejects disabled-action state mutation and bool/int type confusion (0/1 vs False/True)', { skip: SKIP_HYP }, () => {
+  // Attack 1: One-use counter adapter (`uses == 0` guard, `uses <= 1` invariant) that returns
+  // `enabled("use") == False` after 1 use yet still increments `uses` when `step("use")` is called.
+  const oneUse = fixture({
+    id: 'one_use_probe', title: 'One-use token', depth: 4,
+    sourceClauses: [{ id: 'c1', text: 'A token may be used at most once.' }],
+    unsupportedClauses: [],
+    vars: [{ name: 'uses', type: 'int', init: 0, min: 0, max: 3, label: 'Uses' }],
+    params: [],
+    assumptions: [],
+    actions: [{ id: 'use', label: 'Use token', clauseId: 'c1', guardExpr: 'uses == 0', effects: [{ var: 'uses', expr: 'uses + 1' }] }],
+    invariants: [{ id: 'at_most_once', name: 'At most once', kind: 'state', english: 'uses <= 1', clauseId: 'c1', expr: 'uses <= 1' }],
+  });
+
+  const hMutateDisabled = generateHandoff(oneUse);
+  present(hMutateDisabled.files.find((f) => f.name === 'sut_adapter.py')).content = [
+    'class MutatingDisabledAdapter:',
+    '    def __init__(self, world=None):',
+    '        self.state = {"uses": 0}',
+    '    def enabled(self, action_id):',
+    '        return action_id == "use" and self.state["uses"] == 0',
+    '    def step(self, action_id):',
+    '        # Bug: forgets to reject disabled action "use" and mutates state anyway!',
+    '        if action_id == "use":',
+    '            self.state["uses"] += 1',
+    '    def is_terminal(self):',
+    '        return not self.enabled("use")',
+    '',
+    'SystemUnderTest = MutatingDisabledAdapter',
+    '',
+  ].join('\n');
+  withFiles(hMutateDisabled, (dir) => {
+    const r = runPython(py!, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_model.py'], { cwd: dir });
+    assert.equal(r.ok, false, 'adapter mutating state on disabled step("use") MUST fail pytest');
+    assert.match(r.stdout, /disabled action 'use'/);
+  });
+
+  // Honest one-use adapter that no-ops (without mutating state) on disabled step("use") passes cleanly.
+  const hNoopDisabled = generateHandoff(oneUse);
+  present(hNoopDisabled.files.find((f) => f.name === 'sut_adapter.py')).content = [
+    'class SafeNoopDisabledAdapter:',
+    '    def __init__(self, world=None):',
+    '        self.state = {"uses": 0}',
+    '    def enabled(self, action_id):',
+    '        return action_id == "use" and self.state["uses"] == 0',
+    '    def step(self, action_id):',
+    '        if not self.enabled(action_id):',
+    '            return',
+    '        self.state["uses"] += 1',
+    '    def is_terminal(self):',
+    '        return not self.enabled("use")',
+    '',
+    'SystemUnderTest = SafeNoopDisabledAdapter',
+    '',
+  ].join('\n');
+  withFiles(hNoopDisabled, (dir) => {
+    const r = runPython(py!, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_model.py'], { cwd: dir });
+    assert.equal(r.ok, true, `honest no-op disabled adapter should pass: ${r.stdout}\n${r.stderr}`);
+  });
+
+  // Attack 2: Boolean toggle adapter returning 0/1 instead of False/True.
+  const toggle = fixture({
+    id: 'bool_toggle_probe', title: 'Boolean toggle', depth: 4,
+    sourceClauses: [{ id: 'c1', text: 'A switch toggles between off and on.' }],
+    unsupportedClauses: [],
+    vars: [{ name: 'on', type: 'bool', init: false, label: 'On' }],
+    params: [],
+    assumptions: [],
+    actions: [{ id: 'flip', label: 'Flip', clauseId: 'c1', guardExpr: '!on', effects: [{ var: 'on', expr: 'true' }] }],
+    invariants: [{ id: 'valid_bool', name: 'Valid', kind: 'state', english: 'on or not on', clauseId: 'c1', expr: 'on || !on' }],
+  });
+
+  // 2a: Returns int 0 in initial state instead of bool False.
+  const hInitInt = generateHandoff(toggle);
+  present(hInitInt.files.find((f) => f.name === 'sut_adapter.py')).content = [
+    'class IntInitToggleAdapter:',
+    '    def __init__(self, world=None):',
+    '        self.state = {"on": 0}',
+    '    def enabled(self, action_id):',
+    '        return action_id == "flip" and not self.state["on"]',
+    '    def step(self, action_id):',
+    '        if not self.enabled(action_id):',
+    '            raise ValueError(action_id)',
+    '        self.state["on"] = 1',
+    '    def is_terminal(self):',
+    '        return not self.enabled("flip")',
+    '',
+    'SystemUnderTest = IntInitToggleAdapter',
+    '',
+  ].join('\n');
+  withFiles(hInitInt, (dir) => {
+    const r = runPython(py!, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_model.py'], { cwd: dir });
+    assert.equal(r.ok, false, 'adapter returning 0/1 instead of False/True in initial state MUST fail pytest');
+    assert.match(r.stdout, /0 \[int\] vs False \[bool\]/);
+  });
+
+  // 2b: Returns bool False initially, then mutates to int 1 on step("flip").
+  const hStepInt = generateHandoff(toggle);
+  present(hStepInt.files.find((f) => f.name === 'sut_adapter.py')).content = [
+    'class IntStepToggleAdapter:',
+    '    def __init__(self, world=None):',
+    '        self.state = {"on": False}',
+    '    def enabled(self, action_id):',
+    '        return action_id == "flip" and not self.state["on"]',
+    '    def step(self, action_id):',
+    '        if not self.enabled(action_id):',
+    '            raise ValueError(action_id)',
+    '        self.state["on"] = 1',
+    '    def is_terminal(self):',
+    '        return not self.enabled("flip")',
+    '',
+    'SystemUnderTest = IntStepToggleAdapter',
+    '',
+  ].join('\n');
+  withFiles(hStepInt, (dir) => {
+    const r = runPython(py!, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_model.py'], { cwd: dir });
+    assert.equal(r.ok, false, 'adapter returning int 1 instead of bool True after step MUST fail pytest');
+    assert.match(r.stdout, /1 \[int\] vs True \[bool\]/);
+  });
+});
+
+test('Z3 symbolic BMC validly refines JS state-cap incomplete into broken with agrees=true and exit 0', { skip: SKIP_Z3 }, () => {
+  // 3-counter model with depth=8 and maxStates=100:
+  // Number of states with a+b+c <= 7 is C(10,3)=120 > 100, so JS BFS hits maxStates=100
+  // before reaching a+b+c == 8 and returns `incomplete`, while Z3 BMC finds the 8-step witness.
+  const threeCounters = fixture({
+    id: 'three_counters_bmc', title: 'Three counters BMC refinement', depth: 8,
+    sourceClauses: [{ id: 'c1', text: 'Three counters increment independently; total stays below 8.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'a', type: 'int', init: 0, min: 0, max: 10, label: 'A' },
+      { name: 'b', type: 'int', init: 0, min: 0, max: 10, label: 'B' },
+      { name: 'c', type: 'int', init: 0, min: 0, max: 10, label: 'C' },
+    ],
+    params: [],
+    assumptions: [],
+    actions: [
+      { id: 'inc_a', label: 'Inc A', clauseId: 'c1', guardExpr: 'a < 10', effects: [{ var: 'a', expr: 'a + 1' }] },
+      { id: 'inc_b', label: 'Inc B', clauseId: 'c1', guardExpr: 'b < 10', effects: [{ var: 'b', expr: 'b + 1' }] },
+      { id: 'inc_c', label: 'Inc C', clauseId: 'c1', guardExpr: 'c < 10', effects: [{ var: 'c', expr: 'c + 1' }] },
+    ],
+    invariants: [
+      { id: 'sum_lt_8', name: 'Sum below 8', kind: 'state', english: 'a + b + c < 8', clauseId: 'c1', expr: 'a + b + c < 8' },
+    ],
+  });
+
+  const h = generateHandoff(threeCounters, { maxStates: 100 });
+  assert.equal(h.result.verdict, 'incomplete', 'JS BFS with maxStates=100 must hit state cap and return incomplete');
+  assert.equal(h.result.invariants[0].status, 'incomplete');
+
+  withFiles(h, (dir) => {
+    const z = runPython(py!, ['model_z3.py', '--symbolic'], { cwd: dir });
+    assert.equal(z.ok, true, `model_z3.py --symbolic must exit 0 on broken refining incomplete:\n${z.stdout}\n${z.stderr}`);
+    const m = /^RESULT (.*)$/m.exec(z.stdout);
+    assert.ok(m, 'missing RESULT line');
+    const out = JSON.parse(m[1]);
+    assert.equal(out.expected.sum_lt_8, 'incomplete');
+    assert.equal(out.verdicts.sum_lt_8, 'broken');
+    assert.equal(out.agrees, true);
+    assert.deepEqual(out.stronger_than_recorded, ['sum_lt_8']);
+  });
+});
