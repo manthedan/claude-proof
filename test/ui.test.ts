@@ -1,0 +1,236 @@
+import { present, checked } from './helpers.ts';
+// Unit tests for the DOM-free parts of the front end: who is blamed for a
+// violation, the words a verdict is given, the upload rules, and the handoff
+// banner. The browser modules import `../shared/…` relative to public/, so the
+// same remap as in state.test.ts applies.
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('../shared/') && context.parentURL?.includes('/public/src/')) {
+      return { url: pathToFileURL(path.join(ROOT, 'shared', specifier.slice('../shared/'.length))).href, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { S, activeResult, activeIR, loadSpec, loadIRJson } = await import('../public/src/state.ts');
+const { blame, blameStep } = await import('../public/src/blame.ts');
+const { verdictWord, previewContext, auditSummary } = await import('../public/src/words.ts');
+const { readSpecFile } = await import('../public/src/upload.ts');
+const { remaining, nextStep, formalizeGapSummary } = await import('../public/src/overlays.ts');
+const { passLabel } = await import('../public/src/view-audit.ts');
+const { getPreset } = await import('../shared/presets/index.ts');
+const { normalizeIR, renderClause, hasTrailingUnit } = await import('../shared/ir.ts');
+
+beforeEach(() => { S.custom = []; loadSpec('iam'); });
+
+const names = (set: Iterable<string>) => [...set].sort();
+const step = (state: Record<string, import('../shared/types.ts').Value>, actionId: string | null = null) => ({ state, actionId, violated: [] });
+
+// --- blame -----------------------------------------------------------------------------
+
+test('IAM: the contractor\'s expiry is the trigger, the agent still being active is the offence', () => {
+  const inv = present(activeResult().invariants.find((v) => v.id === 'expiry_ends_downstream'));
+  assert.ok(inv.counterexample, 'the preset violates it');
+  const steps = inv.counterexample.steps;
+  const last = present(steps.at(-1));
+  const prev = present(steps.at(-2)).state;
+  assert.equal(prev.contractor, 'active');
+  assert.equal(last.state.contractor, 'expired');
+  assert.equal(last.state.agent, 'active');
+  const b = blame(present(activeIR().invariants.find((v) => v.id === inv.id)), last, prev, inv.counterexample.assign);
+  assert.deepEqual(names(b.offending), ['agent'], 'only the agent is marked as the violation');
+  assert.ok(b.through.has('contractor') && b.through.has('agent'), 'the contractor is still part of how it fails');
+  assert.ok(!b.offending.has('contractor'));
+  // The whole step agrees with the single guarantee.
+  assert.deepEqual(names(blameStep({ ...last, violated: [inv.id] }, prev, inv.counterexample.assign).offending), ['agent']);
+});
+
+test('symmetric conditions keep both operands as offending; only a real implication has a trigger', () => {
+  const vars: import('../shared/types.ts').VarDef[] = [
+    { name: 'locked', label: 'locked', type: 'bool', init: false }, { name: 'paid', label: 'paid', type: 'bool', init: false },
+    { name: 'status', label: 'status', type: 'enum', values: ['open', 'terminated'], init: 'open' }, { name: 'fm_active', label: 'fm_active', type: 'bool', init: false },
+    { name: 'fee', label: 'fee', type: 'int', min: 0, max: 5, init: 0 }, { name: 'a', label: 'a', type: 'int', min: -5, max: 5, init: 0 }, { name: 'b', label: 'b', type: 'int', min: -5, max: 5, init: 0 },
+  ];
+  S.ir = { ...activeIR(), vars, params: [], assumptions: [] };
+  const state = { locked: false, paid: false, status: 'terminated', fm_active: true, fee: 3, a: -1, b: -2 };
+  const at = (expr: string, s = state) => blame({ expr }, step(s), null, {});
+  const both = (expr: string, expected: string[], s = state) => {
+    const r = at(expr, s);
+    assert.deepEqual(names(r.offending), expected, expr);
+    assert.deepEqual(names(r.through), expected, expr);
+  };
+
+  // `a || b`: no side is the occasion. Before, only the right-hand operand was blamed.
+  both('locked || paid', ['locked', 'paid']);
+  both('paid || locked', ['locked', 'paid']);
+  both('a >= 0 || b >= 0', ['a', 'b']);
+  both('fee == 0 || status == \'open\'', ['fee', 'status']);
+  // "Never both": written as two negatives, or as one negated conjunction. Still symmetric.
+  both('status != \'terminated\' || !fm_active', ['fm_active', 'status']);
+  both('!(status == \'terminated\' && fm_active)', ['fm_active', 'status']);
+  both('!(locked && paid)', ['locked', 'paid'], { ...state, locked: true, paid: true });
+  // `a && b`: every part that failed offends, and a part that held does not.
+  both('a >= 0 && b >= 0', ['a', 'b']);
+  assert.deepEqual(names(at('a >= 0 && b >= 0', { ...state, b: 2 }).offending), ['a']);
+
+  // An implication keeps trigger and offender apart, whichever side it is written on.
+  const implied = (expr: string, trigger: string | string[], offender: string) => {
+    const r = at(expr);
+    assert.deepEqual(names(r.offending), [offender], expr);
+    assert.deepEqual(names(r.through), [offender, ...[trigger].flat()].sort(), expr);
+  };
+  implied('status != \'terminated\' || fee == 0', 'status', 'fee');
+  implied('fee == 0 || status != \'terminated\'', 'status', 'fee');
+  implied('!fm_active || a >= 0', 'fm_active', 'a');
+  implied('a >= 0 || !fm_active', 'fm_active', 'a');
+  implied('!(fm_active && !(fee == 0))', 'fm_active', 'fee');
+  implied('!(status == \'terminated\' && fm_active) || a >= 0', ['fm_active', 'status'], 'a');
+});
+
+// --- words -----------------------------------------------------------------------------
+
+test('bounded is its own word and never reads as ambiguous or proven', () => {
+  assert.equal(verdictWord('bounded'), 'bounded');
+  assert.equal(verdictWord('broken'), 'violated');
+  assert.equal(verdictWord('proven'), 'proven');
+});
+
+test('an ambiguity preview names the other open questions it holds fixed', () => {
+  const assumptions = [{ id: 'stacking', label: 'Promo stacking allowed?' }, { id: 'grace', label: 'Grace period' }, { id: 'x', label: '' }];
+  assert.equal(previewContext({}, assumptions), null);
+  assert.equal(previewContext(undefined, assumptions), null);
+  const one = present(previewContext({ stacking: false }, assumptions));
+  assert.equal(one.text, 'with Promo stacking allowed = No');
+  assert.match(one.title, /locks only this question; the other stays open/);
+  const many = present(previewContext({ stacking: false, grace: true, x: true }, assumptions));
+  assert.equal(many.text, 'with Promo stacking allowed = No, Grace period = Yes +1 more');
+  assert.match(many.title, /x = Yes/);
+});
+
+test('an audit with open findings is summarised as a warning, a clean one is not', () => {
+  assert.equal(auditSummary(null).warning, null);
+  const clean = auditSummary({ ran: true, candidates: 2, unresolved: [], unresolvedCount: 0 });
+  assert.equal(clean.warning, null);
+  assert.equal(clean.status, 'reviewed 2 candidates');
+  const open = auditSummary({ ran: true, candidates: 3, unresolvedCount: 2, truncated: true, unresolved: [
+    { reason: 'unverified_quote', guard: 'x > 0', actionId: 'pay' },
+    { reason: 'conversion_rejected', detail: 'gate_failed', guard: 'y', actionId: 'ship' },
+  ] });
+  assert.equal(open.unresolved, 2);
+  assert.equal(open.warning, 'audit: 2 unresolved, probe cut short');
+  assert.match(open.details[0], /guard "x > 0" on pay: supporting quote is not in the spec/);
+  assert.match(open.details[1], /could not be added to the model \(gate_failed\)/);
+  // Records written before `unresolved` existed still count what they recorded.
+  const legacy = auditSummary({ ran: true, candidates: 2, unverifiedQuotes: [{ guard: 'g' }], rejected: [{ guard: 'h', reason: 'gate_failed' }] });
+  assert.equal(legacy.unresolved, 2);
+  assert.equal(legacy.warning, 'audit: 2 unresolved');
+  assert.equal(auditSummary({ skipped: 'audit_call_failed', candidates: 1 }).warning, 'audit: failed');
+});
+
+// --- upload ----------------------------------------------------------------------------
+
+test('an uploaded spec must be clean, non-blank UTF-8 text', async () => {
+  const file = (name: string, parts: BlobPart[]) => new File(parts, name);
+  assert.equal(await readSpecFile(file('rules.md', ['Refunds never exceed the charge — ever. ✓']), 100), 'Refunds never exceed the charge — ever. ✓');
+  assert.equal(await readSpecFile(file('RULES.TXT', [new Uint8Array([0xEF, 0xBB, 0xBF]), 'A rule.']), 100), 'A rule.', 'a UTF-8 byte-order mark is not content');
+
+  await assert.rejects(readSpecFile(file('rules.pdf', ['A rule.']), 100), /Choose a \.md or \.txt file/);
+  // Latin-1 "é" (0xE9) and a UTF-16 file are not UTF-8: refused, never loaded with replacement characters.
+  await assert.rejects(readSpecFile(file('latin1.txt', [new Uint8Array([0x52, 0xE9, 0x66, 0x75, 0x6E, 0x64])]), 100), /latin1\.txt is not UTF-8 text/);
+  await assert.rejects(readSpecFile(file('utf16.txt', [new Uint8Array([0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00])]), 100), /not UTF-8 text/);
+  await assert.rejects(readSpecFile(file('cut.md', [new Uint8Array([0x41, 0xE2, 0x82])]), 100), /not UTF-8 text/, 'a truncated multi-byte sequence');
+  await assert.rejects(readSpecFile(file('binary.txt', ['A rule.\0\0more']), 100), /binary\.txt contains binary data/);
+  for (const blank of ['', '   \n\t \r\n', '﻿']) await assert.rejects(readSpecFile(file('blank.md', [blank]), 100), /blank\.md is empty/);
+  await assert.rejects(readSpecFile(file('long.md', ['x'.repeat(101)]), 100), /at most 100 characters/);
+  await assert.rejects(readSpecFile(file('huge.md', ['x'.repeat(401)]), 100), /at most 100 characters/);
+});
+
+// --- handoff banner --------------------------------------------------------------------
+
+test('the handoff banner counts bounded guarantees and never dereferences an empty list', () => {
+  assert.equal(remaining({ broken: 2, ambiguous: 1 }), '2 violated and 1 ambiguous guarantee remain');
+  assert.equal(remaining({ bounded: 1 }), '1 bounded guarantee remains');
+  assert.equal(remaining({ broken: 1, bounded: 2 }), '1 violated and 2 bounded guarantees remain');
+  for (const empty of [{}, { proven: 3 }, { bounded: 0, broken: 0 }, undefined]) assert.equal(remaining(empty), 'Not every guarantee is proven');
+  assert.match(nextStep({ depth: 5, counts: { bounded: 2 } }), /Checked to 5 steps only, not proven/);
+  assert.equal(nextStep({ depth: 5, counts: { bounded: 2, broken: 1 } }), 'Fix the spec before handing off.');
+});
+
+test('a depth-bounded model is summarised as bounded, not as "0 guarantees ambiguous"', () => {
+  const ir = normalizeIR({
+    id: 'counter', title: 'Counter', depth: 5,
+    sourceClauses: [{ id: 'c1', text: 'The counter goes up one at a time and stays in range.' }],
+    vars: [{ name: 'n', type: 'int', min: 0, max: 40, init: 0, clauseId: 'c1' }],
+    actions: [{ id: 'inc', label: 'increment', guardExpr: 'n < 40', effects: [{ var: 'n', expr: 'n + 1' }], clauseId: 'c1' }],
+    invariants: [{ id: 'in_range', name: 'In range', expr: 'n <= 40', clauseId: 'c1' }],
+  });
+  const result = checked(ir);
+  assert.equal(result.invariants[0].status, 'bounded');
+  assert.equal(result.counts.bounded, 1);
+  assert.equal(result.counts.ambiguous ?? 0, 0);
+  loadIRJson(JSON.stringify(ir));
+  assert.equal(activeResult().verdict, 'bounded');
+  assert.equal(remaining(activeResult().counts), '1 bounded guarantee remains');
+  assert.ok(getPreset('iam'));
+});
+
+test('formalizeGapSummary groups blocking errors and warnings by plain-English category', () => {
+  assert.equal(formalizeGapSummary([]), null);
+  assert.equal(formalizeGapSummary(null), null);
+
+  const mixed = present(formalizeGapSummary([
+    { code: 'unknown_identifier', path: 'invariants[0].expr', message: 'unknown x', blocking: true },
+    { code: 'parse', path: 'actions[0].guardExpr', message: 'bad syntax', blocking: true },
+    { code: 'dead_model', path: '', message: 'single state', blocking: true },
+    { code: 'unaccounted_clause', path: 'sourceClauses.c3', message: 'not modeled', blocking: false },
+  ]));
+  assert.equal(mixed.blocking, 3);
+  assert.equal(mixed.warnings, 1);
+  assert.equal(mixed.text, 'Blocked by expression or type errors (2) and vacuity or reachability issues (1); also noted unmodeled or missing rules (1).');
+
+  const warningsOnly = present(formalizeGapSummary([
+    { code: 'dropped_sentence', path: 'sourceClauses', message: 'missing', blocking: false },
+    { code: 'state_limit', path: 'vars', message: 'too big', blocking: false },
+  ]));
+  assert.equal(warningsOnly.blocking, 0);
+  assert.equal(warningsOnly.text, 'Could not complete cleanly: unmodeled or missing rules (1) and state-space or range limits (1).');
+
+  const missingReq = present(formalizeGapSummary([
+    { code: 'missing_requirement_invariant', path: 'invariants', message: 'missing req', blocking: true },
+  ]));
+  assert.equal(missingReq.blocking, 1);
+  assert.equal(missingReq.text, 'Blocked by unmodeled or missing rules (1).');
+});
+
+test('Audit passLabel maps every repairLog pass kind cleanly without mislabeling faithfulness or roundtrip_repair', () => {
+  assert.equal(passLabel('formalize'), 'First draft');
+  assert.equal(passLabel('repair'), 'Repair pass');
+  assert.equal(passLabel('roundtrip_repair'), 'Round-trip revision');
+  assert.equal(passLabel('faithfulness'), 'Faithfulness check');
+  assert.equal(passLabel('skipped'), 'Skipped');
+  assert.equal(passLabel('unknown_kind'), 'Skipped');
+});
+
+test('hasTrailingUnit & renderClause deduplicate trailing parameter unit words (fixing "2 times times")', () => {
+  assert.equal(hasTrailingUnit('times', ' times.'), true);
+  assert.equal(hasTrailingUnit('visits', ' visits per member'), true);
+  assert.equal(hasTrailingUnit('days', '.'), false);
+  assert.equal(hasTrailingUnit('$', ' dollars'), false);
+  const ir = {
+    params: [
+      { name: 'max_notices', value: 2, unit: 'times' },
+      { name: 'cure_days', value: 3, unit: 'days' },
+      { name: 'price', value: 100, unit: '$' },
+    ],
+  };
+  assert.equal(renderClause(ir, 'Deliver up to {max_notices} times.'), 'Deliver up to 2 times.');
+  assert.equal(renderClause(ir, 'Cure within {cure_days}.'), 'Cure within 3 days.');
+  assert.equal(renderClause(ir, 'Order costs {price}.'), 'Order costs $100.');
+});
