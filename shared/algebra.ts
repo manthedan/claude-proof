@@ -5,7 +5,7 @@
 
 import type { Expression } from './expr.ts';
 import type { IR, ParamDef, Trace, VarDef, VerifyOptions } from './types.ts';
-import { MAX_EXPR_LENGTH, check, parse, toSource } from './expr.ts';
+import { MAX_EXPR_LENGTH, check, evalExprExact, parse, toSource } from './expr.ts';
 import { IDENT_RE, LIMITS, applyConfig, cloneIR, isInitExpr, normalizeIR, typeEnv, validateIR, validateParamOverrides } from './ir.ts';
 import { replay, verify } from './solver.ts';
 
@@ -227,7 +227,10 @@ const rewriteExpr = (src: string, map: Record<string, string>) => toSource(rewri
 
 function mayProduceNonInteger(node: Expression): boolean {
   switch (node.t) {
-    case 'num': return !Number.isInteger(node.v);
+    case 'num': {
+      const exact = evalExprExact(node, {});
+      return exact.kind !== 'rat' || exact.den !== 1n;
+    }
     case 'un': return mayProduceNonInteger(node.a);
     case 'bin': return node.op === '/' || mayProduceNonInteger(node.a) || mayProduceNonInteger(node.b);
     case 'cond': return mayProduceNonInteger(node.a) || mayProduceNonInteger(node.b);

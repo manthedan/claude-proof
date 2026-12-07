@@ -13,7 +13,7 @@ import { applyConfig, normalizeIR, validateIR, validateParamOverrides } from '..
 import { runGate } from '../shared/gate.ts';
 import { checkVacuity, findDistinguishingQuestion, proposeFix, verify } from '../shared/solver.ts';
 import { diffIR, mustReach, reconcile, type BackendResult, type ReconcileVerdict } from '../shared/algebra.ts';
-import { base64ToUtf8, extractContractDigestHeader, extractSpecDigest, generateHandoff, generateZ3, sha256Hex, type HandoffOptions } from '../shared/codegen.ts';
+import { Z3_SYMBOLIC_BUDGET_S, base64ToUtf8, extractContractDigestHeader, extractSpecDigest, generateHandoff, generateZ3, sha256Hex, type HandoffOptions } from '../shared/codegen.ts';
 import { callClaude, isLive } from '../server/lib/claude.ts';
 import { formalizePipeline, MAX_SPEC_CHARS } from '../server/lib/formalize.ts';
 import { findPython, runPython } from './python-env.ts';
@@ -520,13 +520,17 @@ function prepareConfiguredIr(args: Record<string, unknown>, field: 'ir' | 'irA' 
   return { ok: true as const, ir: effective, warnings: effectiveValidation.warnings };
 }
 
+// Keep the MCP subprocess timeout safely above model_z3.py's internal SYMBOLIC_BUDGET_S
+// so Z3 can finish its symbolic budget and fall back to explicit mode cleanly.
+export const MCP_Z3_TIMEOUT_MS = Z3_SYMBOLIC_BUDGET_S * 1000 + 10_000;
+
 function runZ3InductiveCheck(ir: IR) {
   const py = findPython();
   if (!py?.z3) return { available: false as const, reason: 'z3-solver is not installed.' };
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-proof-mcp-z3-'));
   try {
     writeFileSync(path.join(dir, 'model_z3.py'), generateZ3(ir));
-    const r = runPython(py, ['model_z3.py', '--inductive'], { cwd: dir, timeout: 15_000 });
+    const r = runPython(py, ['model_z3.py', '--inductive'], { cwd: dir, timeout: MCP_Z3_TIMEOUT_MS });
     const m = /^RESULT (.*)$/m.exec(r.stdout);
     if (!m) return { available: true as const, ok: false as const, reason: (r.stderr || r.stdout || 'Z3 returned no RESULT line.').slice(0, 400) };
     const out = JSON.parse(m[1]) as {

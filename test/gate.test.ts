@@ -2,7 +2,7 @@ import { present } from './helpers.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hasTrailingUnit, normalizeIR, renderClause } from '../shared/ir.ts';
-import { runGate, abstainOnUnaccounted, splitSentences, clauseAccounting, uncoveredSentences } from '../shared/gate.ts';
+import { runGate, abstainOnUnaccounted, splitSentences, clauseAccounting, uncoveredSentences, isNormativeRequirementClause } from '../shared/gate.ts';
 import { LIMITS } from '../shared/ir.ts';
 import { FORMALIZE_EXAMPLE, FORMALIZE_SYSTEM } from '../server/lib/prompts.ts';
 import { PRESETS } from '../shared/presets/index.ts';
@@ -485,4 +485,65 @@ test('Codex P2-8 repro: hasTrailingUnit handles multiword units and does not tre
   assert.equal(hasTrailingUnit('business days', ' business days/month'), false);
   assert.equal(hasTrailingUnit('days/year', ' days/year.'), true);
   assert.equal(hasTrailingUnit('days', ' days.'), true);
+});
+
+test('isNormativeRequirementClause catches conditional prohibitions and everyday bounds without flagging action-precondition guards', () => {
+  for (const normative of [
+    'When a contractor is removed, no job must read project files.',
+    'When a contractor is removed, no job may read project files.',
+    'When a contractor is removed, no job can read project files.',
+    'If a contractor is removed, jobs must never read project files.',
+    'When the period is closed, the total must always match the reported total.',
+    'The balance cannot go below $0.',
+    'When an account is active, the balance cannot go below $0.',
+    'At most 3 retries are allowed.',
+    'When locked, at most 3 retries are allowed.',
+    'Total disbursed is capped at $400.',
+    'If the contract is terminated, total disbursed is capped at $400.',
+    'Refunds never exceed the order price.',
+    'When a claim is disputed, the payout cannot exceed $500.',
+    'No job must read project files.',
+    'No job can read project files.',
+  ]) {
+    assert.equal(isNormativeRequirementClause(normative), true, `should require invariant: "${normative}"`);
+  }
+
+  for (const nonNormative of [
+    'To increment, the counter must not already be at two.',
+    'Before incrementing, the counter must not exceed one.',
+    'When incrementing, the counter must remain below two.',
+    'If the counter increments, it must not already be at two.',
+    'Only when the counter is below two may it increment.',
+    'After paying, the customer may request a refund of $90, never more than the order price.',
+    'When no worker holds the lease and the epoch is below 2, Worker A or Worker B may acquire the lease.',
+    'A customer may submit a $11 partial payment (at most 3 times) if total paid would not exceed $100.',
+  ]) {
+    assert.equal(isNormativeRequirementClause(nonNormative), false, `should not false-flag: "${nonNormative}"`);
+  }
+
+  // End-to-end runGate check: conditional safety obligation without an invariant blocks with missing_requirement_invariant.
+  const ir = normalizeIR({
+    id: 'cond_norm', title: 'Conditional obligation', depth: 4,
+    sourceClauses: [
+      { id: 'c1', text: 'A contractor can be removed and jobs can read files.' },
+      { id: 'c2', text: 'When a contractor is removed, no job must read project files.' },
+    ],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'removed', type: 'bool', init: false, label: 'Removed', clauseId: 'c1' },
+      { name: 'read', type: 'bool', init: false, label: 'Read', clauseId: 'c1' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 'remove', label: 'Remove', clauseId: 'c2', guardExpr: '!removed', effects: [{ var: 'removed', expr: 'true' }] },
+      { id: 'job_read', label: 'Read', clauseId: 'c1', guardExpr: '!read', effects: [{ var: 'read', expr: 'true' }] },
+    ],
+    invariants: [{ id: 'other', name: 'Other', kind: 'state', english: 'removed or !removed', clauseId: 'c1', expr: 'removed || !removed' }],
+  });
+  const gate = runGate(ir);
+  assert.equal(gate.ok, false);
+  assert.ok(
+    gate.diagnostics.some((d) => d.code === 'missing_requirement_invariant' && d.blocking && d.path === 'sourceClauses.c2'),
+    JSON.stringify(gate.diagnostics),
+  );
 });

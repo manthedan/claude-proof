@@ -16,6 +16,8 @@ import { parse, stringLiterals } from './expr.ts';
 import { applyConfig, renderClause, formatValue, isInitExpr, resolveInitValues } from './ir.ts';
 import { verify, checkVacuity, narrate, MAX_STATES } from './solver.ts';
 
+export const Z3_SYMBOLIC_BUDGET_S = 20;
+
 // ---------------------------------------------------------------------------
 // Small emit helpers
 // ---------------------------------------------------------------------------
@@ -870,7 +872,7 @@ export function generateZ3(sourceIr: IR, opts: VerifyOptions = {}, snap: ReturnT
   L.push('');
   L.push(`DEPTH = ${result.depth}  # longest run considered, in steps`);
   L.push(`DEFAULT_MODE = ${pyStr(mode)}`);
-  L.push('SYMBOLIC_BUDGET_S = 20  # per world, before falling back to the explicit strategy');
+  L.push(`SYMBOLIC_BUDGET_S = ${Z3_SYMBOLIC_BUDGET_S}  # per world, before falling back to the explicit strategy`);
   L.push('INDUCTIVE_MAX_K = 3  # maximum k for unbounded k-induction');
   L.push('INDUCTIVE_CHECK_MS = 1500  # per-query timeout (ms) for k-induction');
   L.push(`MAX_EXPLICIT_STATES = ${maxExplicitStates}  # state cap for explicit reachability`);

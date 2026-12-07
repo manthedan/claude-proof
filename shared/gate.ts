@@ -76,11 +76,13 @@ export function splitSentences(text: string) {
 
 const LABEL_RE = /^[A-Za-z][\w .#-]{0,23}:\s+(?=\S)/;
 const ACTION_PRECONDITION_FRAME_RE = /^\s*(?:to\s+\w+|before\s+\w+|when\s+\w+|if\s+\w+|only\s+(?:when|if|after))\b/i;
-const NORMATIVE_CLAUSE_RE = /\b(?:(?:must|shall)\s+(?:never|not|always|(?:stay|remain)\s+(?:below|under|above|within|non-?negative|at\s+(?:most|least|or\s+(?:below|above)))|be\s+(?:at\s+(?:most|least)|below|under|above|within|non-?negative|no\s+(?:more|less|greater)\s+than))|(?:can|may)\s*not\s+exceed|cannot\s+exceed|never\s+exceeds?|is\s+ever\s+negative|never\s+go(?:es)?\s+negative)\b|(?:^|[.;:!?\n]\s+)no\s+(?:[a-z0-9'-]+\s+){1,6}may\b/i;
+const STRONG_NORMATIVE_RE = /\b(?:(?:must|shall)\s+(?:never|always)|(?:(?:can|may)\s*not|cannot)\s+(?:exceed|go\s+below|fall\s+below|drop\s+below|go\s+negative)|never\s+(?:exceeds?|go(?:es)?\s+(?:below|negative))|is\s+ever\s+negative|capped\s+at|(?:is|are|be)\s+(?:allowed|permitted)\s+at\s+most|at\s+most\s+(?:[a-z0-9$%,.'’-]+\s+){1,5}(?:is|are|may\s+be|can\s+be)\s+(?:allowed|permitted))\b|(?:^|[.;:!?\n]\s+)at\s+most\b|(?:^|[.;:!?,]\s+)no\s+(?:[a-z0-9'’-]+\s+){1,6}(?:may|can|must|shall)\b/i;
+const NORMATIVE_CLAUSE_RE = /\b(?:(?:must|shall)\s+(?:not|(?:stay|remain)\s+(?:below|under|above|within|non-?negative|at\s+(?:most|least|or\s+(?:below|above)))|be\s+(?:at\s+(?:most|least)|below|under|above|within|non-?negative|no\s+(?:more|less|greater)\s+than)))\b/i;
 
 /** True when a clause states a prohibition or mandatory requirement that must be backed by an invariant (or explicit abstention). */
 export function isNormativeRequirementClause(text: string): boolean {
   const cleaned = String(text ?? '').trim().replace(LABEL_RE, '');
+  if (STRONG_NORMATIVE_RE.test(cleaned)) return true;
   if (ACTION_PRECONDITION_FRAME_RE.test(cleaned)) return false;
   return NORMATIVE_CLAUSE_RE.test(cleaned);
 }

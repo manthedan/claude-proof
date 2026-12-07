@@ -605,3 +605,33 @@ test('diffIR() detects single-sided domain-clipping enabledness divergence as gu
   assert.equal(diff.witness.steps.at(-1)?.state.a_x, 2);
   assert.equal(diff.witness.steps.at(-1)?.state.b_x, 2);
 });
+
+test('diffIR() uses exact rational integrality for high-precision literals instead of IEEE-754 Number.isInteger', () => {
+  const makeCounter = (id: string, rhs: string) => normalizeIR({
+    id, title: id, depth: 4,
+    sourceClauses: [{ id: 'c1', text: `Set counter to ${rhs}.` }],
+    vars: [{ name: 'x', type: 'int', init: 0, min: 0, max: 5, label: 'X', clauseId: 'c1' }],
+    actions: [{ id: 'set', label: 'Set', clauseId: 'c1', guardExpr: 'true', effects: [{ var: 'x', expr: rhs }] }],
+    invariants: [{ id: 'ok', name: 'Ok', kind: 'state', clauseId: 'c1', english: 'x >= 0', expr: 'x >= 0' }],
+  }) as IR;
+
+  // 1.00000000000000000001 rounds to 1 in IEEE-754 Number, so both literals and `/ 1` are
+  // identically non-integer and domain-blocked: must NOT report a false guard divergence!
+  // (Status stays 'bounded' rather than 'equivalent' because both sides clip on non-integer assignment.)
+  const litNonInt = makeCounter('exact_lit', '1.00000000000000000001');
+  const divNonInt = makeCounter('exact_div', '1.00000000000000000001 / 1');
+  const sameBlocked = diffIR(litNonInt, divNonInt);
+  assert.notEqual(sameBlocked.status, 'diverges', 'identically blocked high-precision non-integers must not falsely diverge');
+  assert.equal(sameBlocked.status, 'bounded');
+
+  // Conversely, comparing non-integer 1.00000000000000000001 against exact integer 1 MUST report guard divergence.
+  const exactOne = makeCounter('exact_one', '1');
+  const blockedVsEnabled = diffIR(litNonInt, exactOne);
+  assert.equal(blockedVsEnabled.status, 'diverges');
+  assert.equal(blockedVsEnabled.divergenceKind, 'guard');
+
+  // Exact integer written with trailing decimal zeros (1.00000000000000000000) is equivalent to 1.
+  const exactOneDec = makeCounter('exact_one_dec', '1.00000000000000000000');
+  const equivOne = diffIR(exactOneDec, exactOne);
+  assert.equal(equivOne.status, 'equivalent');
+});

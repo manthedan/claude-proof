@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleRpc, verifyContractDigest } from '../scripts/mcp-server.ts';
+import { MCP_Z3_TIMEOUT_MS, handleRpc, verifyContractDigest } from '../scripts/mcp-server.ts';
+import { Z3_SYMBOLIC_BUDGET_S } from '../shared/codegen.ts';
 import { setClaudeTransport } from '../server/lib/claude.ts';
 import { MAX_SPEC_CHARS } from '../server/lib/formalize.ts';
 import { fixedOverrides, getPreset } from '../shared/presets/index.ts';
@@ -715,4 +716,11 @@ test('MCP IR-taking tools return crisp missing_ir error when ir (or irA/irB) is 
     assert.match(String(out.message), new RegExp(`"${field}" is required`, 'i'));
     assert.doesNotMatch(JSON.stringify(out), /needs at least one state variable/i);
   }
+});
+
+test('MCP Z3 inductive subprocess timeout leaves headroom above SYMBOLIC_BUDGET_S for explicit fallback', () => {
+  assert.ok(
+    MCP_Z3_TIMEOUT_MS >= Z3_SYMBOLIC_BUDGET_S * 1000 + 10_000,
+    `MCP_Z3_TIMEOUT_MS (${MCP_Z3_TIMEOUT_MS}) must exceed SYMBOLIC_BUDGET_S (${Z3_SYMBOLIC_BUDGET_S}s) with fallback headroom`,
+  );
 });
