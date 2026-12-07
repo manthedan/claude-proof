@@ -106,7 +106,7 @@ export interface FaithfulnessAudit {
 }
 export interface RoundTripDiscrepancy {
   ref: string;
-  kind: 'wrong_rule' | 'missing_condition' | 'hardcoded_ambiguity' | 'wrong_invariant';
+  kind: 'wrong_rule' | 'missing_condition' | 'hardcoded_ambiguity' | 'wrong_invariant' | 'invented_rule';
   detail: string;
   clauseId: string;
 }

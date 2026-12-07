@@ -17,6 +17,7 @@ import type { Expression } from './expr.ts';
 
 import { check, parse, walk, evalExprExact, RESERVED_WORDS, ExprError } from './expr.ts';
 
+export const MAX_ID_LEN = 48;
 export const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
 export const MAX_BRANCH_ASSUMPTIONS = 6;
 export const DEFAULT_DEPTH = 10;

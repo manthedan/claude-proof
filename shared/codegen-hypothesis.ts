@@ -5,8 +5,8 @@ import { isInitExpr } from './ir.ts';
 // ---------------------------------------------------------------------------
 // test_model.py
 // ---------------------------------------------------------------------------
-export function renderPytestBody({ ir, result, vacuity, open, fixed, worldKey, violations, lock }: BaseSnapshot, specMdSha256: string) {
-  const hardened = isHardened(result, vacuity);
+export function renderPytestBody({ ir, result, vacuity, provenance, open, fixed, worldKey, violations, lock }: BaseSnapshot, specMdSha256: string) {
+  const hardened = isHardened(result, vacuity, provenance);
   const lines: (string | null)[] = [];
   lines.push(...header([
     `${oneLine(ir.title)}: executable contract (pytest + Hypothesis).`,

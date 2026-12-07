@@ -1,5 +1,5 @@
 import type { IR, Verdict, VerifyOptions } from './types.ts';
-import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened } from './codegen-spec.ts';
+import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance } from './codegen-spec.ts';
 import { applyConfig } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
 import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX } from './contract-lock.ts';
@@ -37,7 +37,8 @@ function snapshot(sourceIr: IR, opts: HandoffOptions) {
   const status: Record<string, Verdict> = Object.create(null);
   for (const v of result.invariants) status[v.id] = v.status;
   const lock = contractStatementLock(ir);
-  const baseSnap: BaseSnapshot = { ir, result, vacuity, open, fixed, worldKey, violations, status, lock };
+  const provenance = resolveHandoffProvenance(sourceIr, opts);
+  const baseSnap: BaseSnapshot = { ir, result, vacuity, provenance, open, fixed, worldKey, violations, status, lock };
   const draftSpecMd = renderSpecMarkdown(baseSnap, opts, '0'.repeat(16));
   const specExtracted = extractSpecDigest(draftSpecMd);
   const specMdSha256 = sha256Hex(specExtracted.ok ? specExtracted.canonicalSpec : draftSpecMd);
@@ -104,7 +105,7 @@ export function generateSutAdapter(sourceIr: IR, opts: VerifyOptions = {}, snap:
 export function generateHandoff(sourceIr: IR, opts: HandoffOptions = {}) {
   const snap = snapshot(sourceIr, opts);
   return {
-    hardened: isHardened(snap.result, snap.vacuity),
+    hardened: isHardened(snap.result, snap.vacuity, snap.provenance),
     result: snap.result,
     contractDigest: snap.contractSha256,
     contractDigestShort: snap.contractShort,

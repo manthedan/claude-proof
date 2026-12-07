@@ -1,4 +1,4 @@
-import { type Expression, toSource, parse, ExprError, identifiers } from './expr.ts';
+import { type Expression, toSource, parse, ExprError, identifiers, walk } from './expr.ts';
 import type { ActionDef, VarDef, InvariantVerdict, IR, CheckResult, VerifyOptions } from './types.ts';
 import { now, verify, MAX_STATES } from './solver-core.ts';
 import { validateIR, cloneIR } from './ir.ts';
@@ -42,7 +42,80 @@ function isBoolLiteral(expr: string, expected: boolean) {
   }
 }
 
-function isSelfLifecycleGuard(conj: Expression, action: ActionDef, varByName: Map<string, VarDef>) {
+function enumExprOutcomes(ast: Expression, varName: string, out: { literals: Set<string>; stutters: boolean }): boolean {
+  if (ast.t === 'str') {
+    out.literals.add(ast.v);
+    return true;
+  }
+  if (ast.t === 'id' && ast.name === varName) {
+    out.stutters = true;
+    return true;
+  }
+  if (ast.t === 'cond') {
+    return enumExprOutcomes(ast.a, varName, out) && enumExprOutcomes(ast.b, varName, out);
+  }
+  if (ast.t === 'call' && ast.fn === 'if' && ast.args.length === 3) {
+    return enumExprOutcomes(ast.args[1], varName, out) && enumExprOutcomes(ast.args[2], varName, out);
+  }
+  return false;
+}
+
+function analyzeEnumEffect(eff: ActionDef['effects'][number]) {
+  try {
+    const out = { literals: new Set<string>(), stutters: false };
+    const known = enumExprOutcomes(parse(eff.expr), eff.var, out);
+    return known ? out : null;
+  } catch (e) {
+    if (!(e instanceof ExprError)) throw e;
+    return null;
+  }
+}
+
+function transitionsEnumAwayFrom(eff: ActionDef['effects'][number], initVal: string): boolean {
+  const res = analyzeEnumEffect(eff);
+  if (!res || res.stutters || res.literals.size === 0) return false;
+  return !res.literals.has(initVal);
+}
+
+function enumLeavesInitMonotonically(v: Extract<VarDef, { type: 'enum' }>, actions: ActionDef[]): boolean {
+  let leavesInit = false;
+  for (const act of actions) {
+    for (const eff of act.effects) {
+      if (eff.var !== v.name) continue;
+      const res = analyzeEnumEffect(eff);
+      if (!res || res.literals.has(v.init)) return false;
+      if (res.literals.size > 0) leavesInit = true;
+    }
+  }
+  return leavesInit;
+}
+
+function matchEnumInitEq(conj: Expression, varByName: Map<string, VarDef>): Extract<VarDef, { type: 'enum' }> | null {
+  if (conj.t !== 'bin' || conj.op !== '==') return null;
+  let idNode: Extract<Expression, { t: 'id' }> | null = null;
+  let strNode: Extract<Expression, { t: 'str' }> | null = null;
+  if (conj.a.t === 'id' && conj.b.t === 'str') { idNode = conj.a; strNode = conj.b; }
+  else if (conj.b.t === 'id' && conj.a.t === 'str') { idNode = conj.b; strNode = conj.a; }
+  if (!idNode || !strNode) return null;
+  const v = varByName.get(idNode.name);
+  if (!v || v.type !== 'enum' || v.init !== strNode.v) return null;
+  return v;
+}
+
+function isEnumSetupPhaseGuard(
+  conj: Expression,
+  action: ActionDef,
+  varByName: Map<string, VarDef>,
+  allActions: ActionDef[],
+): boolean {
+  const v = matchEnumInitEq(conj, varByName);
+  if (!v) return false;
+  const eff = action.effects.find((e) => e.var === v.name);
+  if (eff) return transitionsEnumAwayFrom(eff, v.init);
+  return action.effects.length > 0 && enumLeavesInitMonotonically(v, allActions);
+}
+
+function isSelfLifecycleGuard(conj: Expression, action: ActionDef, varByName: Map<string, VarDef>, allActions: ActionDef[]) {
   if (conj.t === 'un' && conj.op === '!' && conj.a.t === 'id') {
     const v = varByName.get(conj.a.name);
     if (v && v.type === 'bool' && v.init === false) {
@@ -57,6 +130,7 @@ function isSelfLifecycleGuard(conj: Expression, action: ActionDef, varByName: Ma
       if (eff && isBoolLiteral(eff.expr, false)) return true;
     }
   }
+  if (isEnumSetupPhaseGuard(conj, action, varByName, allActions)) return true;
   return false;
 }
 
@@ -66,12 +140,19 @@ function isSelfLifecycleGuard(conj: Expression, action: ActionDef, varByName: Ma
  *  2. Pure parameter/literal conjuncts referencing no state variable (explicit boolean switches).
  *  3. Pure finite-horizon loop-overflow bounds (`c < c.max` or `c <= K` where `c` is an int
  *     counter not referenced in any invariant and incremented by this action toward its domain max).
+ *  4. Enum lifecycle/setup-phase locks (`v == '<initVal>'` where the action transitions `v` away
+ *     from `'<initVal>'` or only mutates non-`v` setup inputs while another action leaves `'<initVal>'` monotonically).
  */
-function isTrivialGuardConjunct(conj: Expression, action: ActionDef, { varByName, assumptionIds, invVarNames }: { varByName: Map<string, VarDef>; assumptionIds: Set<string>; invVarNames: Set<string> }) {
+function isTrivialGuardConjunct(
+  conj: Expression,
+  action: ActionDef,
+  { varByName, assumptionIds, invVarNames, actions }: { varByName: Map<string, VarDef>; assumptionIds: Set<string>; invVarNames: Set<string>; actions: ActionDef[] },
+) {
   const ids = [...identifiers(conj)];
   if (ids.some((id) => assumptionIds.has(id))) return true;
   const stateIds = ids.filter((id) => varByName.has(id));
   if (stateIds.length === 0) return true;
+  if (isEnumSetupPhaseGuard(conj, action, varByName, actions)) return true;
 
   if (conj.t === 'bin' && COMP_OPS.has(conj.op)) {
     const isOverflowCap = (varNode: Expression, numNode: Expression, op: string) => {
@@ -152,7 +233,7 @@ export function findSensitiveGuards(ir: IR, opts: ProbeOptions = {}) {
   const maxProbes = opts.maxProbes ?? 60;
   const maxMs = opts.maxMs ?? 3000;
   const probeMaxStates = Math.min(opts.maxStates ?? MAX_STATES, opts.probeMaxStates ?? 6000);
-  const ctx = { varByName, assumptionIds, invVarNames };
+  const ctx = { varByName, assumptionIds, invVarNames, actions: ir.actions };
 
   const findings = [];
   // Invariants some probe could neither falsify nor soundly re-prove (state cap, depth
@@ -185,7 +266,7 @@ export function findSensitiveGuards(ir: IR, opts: ProbeOptions = {}) {
 
       const remaining = conjuncts.filter((_, idx) => idx !== ci);
       const remainingGuard = joinConjuncts(remaining);
-      const selfLifecycle = isSelfLifecycleGuard(conj, action, varByName);
+      const selfLifecycle = isSelfLifecycleGuard(conj, action, varByName, ir.actions);
 
       const mutated = cloneIR(ir);
       mutated.actions[ai].guardExpr = remainingGuard;
@@ -250,7 +331,7 @@ export function findSensitiveGuards(ir: IR, opts: ProbeOptions = {}) {
         droppedConjunct,
         conjunctIndex: -1,
         remainingGuard: '',
-        selfLifecycle: distinctActions.every((s) => isSelfLifecycleGuard(s.conj, s.action, varByName)),
+        selfLifecycle: distinctActions.every((s) => isSelfLifecycleGuard(s.conj, s.action, varByName, ir.actions)),
         ...violationDetails(inv, inv.violation, witnessTrace),
       });
     }
@@ -495,85 +576,190 @@ export function checkSpecTeeth(ir: IR, opts: ProbeOptions = {}) {
     return true;
   };
 
+  // Precompute per-invariant relevance metadata (step-action targets + referenced state vars)
+  // so mutation budget targets actions/effects relevant to the remaining unchecked invariants first.
+  const invMeta = new Map<string, { stepActions: Set<string>; writeVars: Set<string>; allVars: Set<string> }>();
+  for (const inv of ir.invariants) {
+    const stepActions = new Set<string>();
+    const writeVars = new Set<string>();
+    const allVars = new Set<string>();
+    try {
+      const ast = parse(inv.expr);
+      walk(ast, (node) => {
+        if (node.t === 'bin' && (node.op === '==' || node.op === '!=')) {
+          if (node.a.t === 'id' && node.a.name === 'action' && node.b.t === 'str') stepActions.add(node.b.v);
+          else if (node.b.t === 'id' && node.b.name === 'action' && node.a.t === 'str') stepActions.add(node.a.v);
+        }
+      });
+      for (const id of identifiers(ast)) {
+        if (id.startsWith('next_')) {
+          const base = id.slice(5);
+          if (varByName.has(base)) { writeVars.add(base); allVars.add(base); }
+        } else if (id.startsWith('prev_')) {
+          const base = id.slice(5);
+          if (varByName.has(base)) allVars.add(base);
+        } else if (varByName.has(id)) {
+          writeVars.add(id);
+          allVars.add(id);
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof ExprError)) throw e;
+    }
+    invMeta.set(inv.id, { stepActions, writeVars, allVars });
+  }
+
+  const actionPriority = (ai: number) => {
+    const action = ir.actions[ai];
+    let best = 3;
+    for (const invId of remaining) {
+      const meta = invMeta.get(invId);
+      if (!meta) continue;
+      if (meta.stepActions.has(action.id)) return 0;
+      if (best > 1 && action.effects.some((e) => meta.writeVars.has(e.var))) best = 1;
+      else if (best > 2 && action.effects.some((e) => meta.allVars.has(e.var))) best = 2;
+    }
+    return best;
+  };
+
+  const effectPriority = (ai: number, varName: string) => {
+    const action = ir.actions[ai];
+    let best = 3;
+    for (const invId of remaining) {
+      const meta = invMeta.get(invId);
+      if (!meta) continue;
+      const matchesAction = meta.stepActions.has(action.id);
+      const matchesWrite = meta.writeVars.has(varName);
+      if (matchesAction && matchesWrite) return 0;
+      if (best > 1 && matchesWrite) best = 1;
+      else if (best > 2 && (matchesAction || meta.allVars.has(varName) || action.effects.some((e) => meta.writeVars.has(e.var)))) best = 2;
+    }
+    return best;
+  };
+
+  const runPhase = <T>(
+    items: T[],
+    phaseCap: number,
+    priorityOf: (item: T) => number,
+    buildMutant: (item: T) => { mutated: IR; desc: Mutation },
+  ) => {
+    const pending = items.slice();
+    let used = 0;
+    while (pending.length && remaining.size) {
+      if (used >= phaseCap || mutationsTried >= maxMutations || now() - t0 > maxMs) {
+        budgetExhausted = true;
+        break;
+      }
+      let bestPos = 0;
+      let bestPri = priorityOf(pending[0]);
+      for (let i = 1; i < pending.length && bestPri > 0; i++) {
+        const pri = priorityOf(pending[i]);
+        if (pri < bestPri) { bestPri = pri; bestPos = i; }
+      }
+      const [item] = pending.splice(bestPos, 1);
+      const { mutated, desc } = buildMutant(item);
+      used++;
+      if (!tryMutation(mutated, desc)) break;
+    }
+  };
+
   // Dedicated per-phase budgets so guard relaxation cannot starve effect perturbation.
   const phase1Cap = Math.max(1, Math.floor(maxMutations * 0.4));
   const phase2Cap = Math.max(1, Math.floor(maxMutations * 0.4));
 
-  // Phase 1: Guard relaxation (drop each top-level conjunct).
-  let p1Used = 0;
-  for (let ai = 0; ai < ir.actions.length && remaining.size && !budgetExhausted; ai++) {
-    const action = ir.actions[ai];
-    let conjuncts;
-    try { conjuncts = topConjuncts(parse(action.guardExpr)); } catch { continue; }
-    for (let ci = 0; ci < conjuncts.length && remaining.size; ci++) {
-      if (p1Used >= phase1Cap) { budgetExhausted = true; break; }
-      const kept = conjuncts.filter((_, idx) => idx !== ci);
-      const mutated = cloneIR(ir);
-      mutated.actions[ai].guardExpr = joinConjuncts(kept);
-      p1Used++;
-      if (!tryMutation(mutated, {
-        kind: 'guard_relaxation',
-        actionId: action.id,
-        mutation: `drop guard conjunct "${toSource(conjuncts[ci])}"`,
-      })) break;
+  // Phase 1: Guard relaxation (drop each top-level conjunct, prioritizing actions relevant to remaining invariants).
+  if (remaining.size && maxMutations > 0) {
+    const p1Items: { ai: number; ci: number; conjuncts: Expression[] }[] = [];
+    for (let ai = 0; ai < ir.actions.length; ai++) {
+      let conjuncts: Expression[];
+      try { conjuncts = topConjuncts(parse(ir.actions[ai].guardExpr)); } catch { continue; }
+      for (let ci = 0; ci < conjuncts.length; ci++) p1Items.push({ ai, ci, conjuncts });
     }
+    runPhase(
+      p1Items,
+      phase1Cap,
+      (item) => actionPriority(item.ai),
+      ({ ai, ci, conjuncts }) => {
+        const action = ir.actions[ai];
+        const kept = conjuncts.filter((_, idx) => idx !== ci);
+        const mutated = cloneIR(ir);
+        mutated.actions[ai].guardExpr = joinConjuncts(kept);
+        return {
+          mutated,
+          desc: {
+            kind: 'guard_relaxation',
+            actionId: action.id,
+            mutation: `drop guard conjunct "${toSource(conjuncts[ci])}"`,
+          },
+        };
+      },
+    );
   }
 
   // Phase 2: In-domain effect perturbation (reserved budget, runs even if Phase 1 hit its cap).
-  let p2Used = 0;
   if (remaining.size && maxMutations > 0) {
-    for (let ai = 0; ai < ir.actions.length && remaining.size; ai++) {
+    const p2Items: { ai: number; ei: number; expr: string }[] = [];
+    for (let ai = 0; ai < ir.actions.length; ai++) {
       const action = ir.actions[ai];
-      for (let ei = 0; ei < action.effects.length && remaining.size; ei++) {
+      for (let ei = 0; ei < action.effects.length; ei++) {
+        for (const expr of effectCandidatesFor(action.effects[ei])) {
+          p2Items.push({ ai, ei, expr });
+        }
+      }
+    }
+    runPhase(
+      p2Items,
+      phase2Cap,
+      ({ ai, ei }) => effectPriority(ai, ir.actions[ai].effects[ei].var),
+      ({ ai, ei, expr }) => {
+        const action = ir.actions[ai];
         const eff = action.effects[ei];
-        for (const expr of effectCandidatesFor(eff)) {
-          if (!remaining.size) break;
-          if (p2Used >= phase2Cap || mutationsTried >= maxMutations || now() - t0 > maxMs) {
-            budgetExhausted = true;
-            break;
-          }
-          const mutated = cloneIR(ir);
-          mutated.actions[ai].effects[ei].expr = expr;
-          p2Used++;
-          tryMutation(mutated, {
+        const mutated = cloneIR(ir);
+        mutated.actions[ai].effects[ei].expr = expr;
+        return {
+          mutated,
+          desc: {
             kind: 'effect_perturbation',
             actionId: action.id,
             mutation: `set ${eff.var} = ${expr}`,
-          });
-        }
-        if (p2Used >= phase2Cap || mutationsTried >= maxMutations || now() - t0 > maxMs) break;
-      }
-      if (p2Used >= phase2Cap || mutationsTried >= maxMutations || now() - t0 > maxMs) break;
-    }
+          },
+        };
+      },
+    );
   }
 
   // Phase 3: Combined guard relaxation (`true`) + effect perturbation on the same action
   // (catches invariants guarded by actions whose original guard prevented the perturbed effect from firing).
   if (remaining.size && maxMutations > 0) {
-    for (let ai = 0; ai < ir.actions.length && remaining.size; ai++) {
+    const p3Items: { ai: number; ei: number; expr: string }[] = [];
+    for (let ai = 0; ai < ir.actions.length; ai++) {
       const action = ir.actions[ai];
-      for (let ei = 0; ei < action.effects.length && remaining.size; ei++) {
+      for (let ei = 0; ei < action.effects.length; ei++) {
+        for (const expr of effectCandidatesFor(action.effects[ei]).slice(0, 2)) {
+          p3Items.push({ ai, ei, expr });
+        }
+      }
+    }
+    runPhase(
+      p3Items,
+      maxMutations,
+      ({ ai, ei }) => effectPriority(ai, ir.actions[ai].effects[ei].var),
+      ({ ai, ei, expr }) => {
+        const action = ir.actions[ai];
         const eff = action.effects[ei];
-        const cands = effectCandidatesFor(eff).slice(0, 2);
-        for (const expr of cands) {
-          if (!remaining.size) break;
-          if (mutationsTried >= maxMutations || now() - t0 > maxMs) {
-            budgetExhausted = true;
-            break;
-          }
-          const mutated = cloneIR(ir);
-          mutated.actions[ai].guardExpr = 'true';
-          mutated.actions[ai].effects[ei].expr = expr;
-          tryMutation(mutated, {
+        const mutated = cloneIR(ir);
+        mutated.actions[ai].guardExpr = 'true';
+        mutated.actions[ai].effects[ei].expr = expr;
+        return {
+          mutated,
+          desc: {
             kind: 'combined_guard_effect',
             actionId: action.id,
             mutation: `set guardExpr = true and ${eff.var} = ${expr}`,
-          });
-        }
-        if (mutationsTried >= maxMutations || now() - t0 > maxMs) break;
-      }
-      if (mutationsTried >= maxMutations || now() - t0 > maxMs) break;
-    }
+          },
+        };
+      },
+    );
   }
 
   const truncated = remaining.size > 0 && budgetExhausted;

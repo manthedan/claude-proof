@@ -1,7 +1,7 @@
 // Pure state machine for the closed-loop formalization CEGIS pipeline.
 //
 // Phases:
-//   formalize -> repair* -> abstain -> faithfulness_probe -> faithfulness_audit? -> spec_teeth -> succeeded
+//   formalize -> repair* -> abstain -> faithfulness_probe -> faithfulness_audit? -> round_trip? -> spec_teeth -> succeeded
 //                         \-> failed (when no pass clears the deterministic gate, or abstention re-gate fails)
 //
 // Every phase transition, repair-pass budget/error recovery rule, best-attempt
@@ -20,10 +20,10 @@ type Pass = { pass: number; kind: string; unresolved?: number; candidates?: numb
 type Best = { ir: Normalized; gate: GateResult; pass: number; wire?: unknown };
 type Probe = { candidates: Candidate[]; guardCandidates: number; foldCandidates: number; beyondAudit: FaithfulnessAudit['unresolved']; probeTruncated: boolean };
 type Teeth = NonNullable<Provenance['specTeeth']>;
-type Phase = 'formalize' | 'repair' | 'abstain' | 'faithfulness_probe' | 'faithfulness_audit' | 'spec_teeth' | 'succeeded' | 'failed';
-type Context = { maxRepairs?: number; checkFaithfulness?: boolean };
+type Phase = 'formalize' | 'repair' | 'abstain' | 'faithfulness_probe' | 'faithfulness_audit' | 'round_trip' | 'spec_teeth' | 'succeeded' | 'failed';
+type Context = { maxRepairs?: number; checkFaithfulness?: boolean; checkRoundTrip?: boolean };
 type PipelineState = {
-  phase: Phase; pass: number; maxRepairs: number; checkFaithfulness: boolean;
+  phase: Phase; pass: number; maxRepairs: number; checkFaithfulness: boolean; checkRoundTrip: boolean;
   usage: Usage; totalCalls: number; model: string | null; repairLog: Pass[]; best: Best | null;
   previousWire: unknown; previousGate: GateResult | null; ir: IR | null; finalGate: GateResult | null;
   abstained: string[]; omittedSentences: string[]; probeContext: Probe | null; faithfulnessProbe: FaithfulnessAudit;
@@ -31,13 +31,22 @@ type PipelineState = {
   specTeeth: Teeth | null; diagnostics: Diagnostic[]; failure: { error: string; message: string } | null;
 };
 type PassResult = { type: 'PASS_RESULT'; wire: unknown; ir: Normalized; gate: GateResult; reply: Reply };
+type RoundTripAdopted = {
+  ir: IR;
+  gate: GateResult;
+  added: string[];
+  omitted: string[];
+  reply: { model?: string | null; ms?: number | null; fallback?: boolean } | null;
+};
 export type PipelineEvent = PassResult
   | { type: 'PASS_SKIPPED'; reason: string; callAttempted?: boolean }
-  | { type: 'ABSTAIN_RESULT'; ir: IR; finalGate: GateResult; added?: string[]; omitted?: string[]; canProbe?: boolean; roundTripCheck?: RoundTripCheck; extraUsage?: Usage; extraCalls?: number; roundTripReply?: { model?: string | null; ms?: number | null; fallback?: boolean } | null }
+  | { type: 'ABSTAIN_RESULT'; ir: IR; finalGate: GateResult; added?: string[]; omitted?: string[]; canProbe?: boolean }
   | { type: 'PROBE_SKIPPED' }
   | ({ type: 'PROBE_RESULT' } & Partial<Probe>)
   | { type: 'AUDIT_RESULT'; res: ReturnType<typeof applyGuardFaithfulnessJudgements>; reply: Reply }
   | { type: 'AUDIT_FAILED'; reason: string; logReason?: string; callAttempted?: boolean }
+  | { type: 'ROUNDTRIP_SKIPPED' }
+  | { type: 'ROUNDTRIP_RESULT'; roundTripCheck: RoundTripCheck; extraUsage?: Usage; extraCalls?: number; adopted?: RoundTripAdopted | null }
   | { type: 'TEETH_RESULT'; specTeeth: Teeth; diagnostics: Diagnostic[]; ir: IR };
 
 export const slimDiagnostic = (d: Diagnostic) => ({ code: d.code, path: d.path, message: d.message, blocking: d.blocking });
@@ -130,6 +139,8 @@ function handlePassResult(state: PipelineState, { wire, ir, gate, reply }: PassR
   return { ...state, phase: 'abstain', usage, totalCalls, model, repairLog, best, previousWire: wire, previousGate: gate };
 }
 
+const nextAfterFaithfulness = (state: PipelineState): Phase => (state.checkRoundTrip ? 'round_trip' : 'spec_teeth');
+
 export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Context | undefined>({
   id: 'formalizePipeline',
   stateKey: 'phase',
@@ -139,6 +150,7 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
     'abstain',
     'faithfulness_probe',
     'faithfulness_audit',
+    'round_trip',
     'spec_teeth',
     'succeeded',
     'failed',
@@ -151,13 +163,16 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
     'PROBE_RESULT',
     'AUDIT_RESULT',
     'AUDIT_FAILED',
+    'ROUNDTRIP_SKIPPED',
+    'ROUNDTRIP_RESULT',
     'TEETH_RESULT',
   ],
-  initial: ({ maxRepairs = 2, checkFaithfulness = true } = {}) => ({
+  initial: ({ maxRepairs = 2, checkFaithfulness = true, checkRoundTrip = false } = {}) => ({
     phase: 'formalize',
     pass: 0,
     maxRepairs,
     checkFaithfulness,
+    checkRoundTrip,
     usage: { input: 0, output: 0 },
     totalCalls: 0,
     model: null,
@@ -192,21 +207,15 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
       },
     },
     abstain: {
-      ABSTAIN_RESULT: (state, { ir, finalGate, added = [], omitted = [], canProbe = false, roundTripCheck, extraUsage, extraCalls = 0, roundTripReply }) => {
-        const usage = addUsage(state.usage, extraUsage);
-        const totalCalls = state.totalCalls + extraCalls;
-        const rt = roundTripCheck ?? state.roundTripCheck;
+      ABSTAIN_RESULT: (state, { ir, finalGate, added = [], omitted = [], canProbe = false }) => {
         if (!finalGate.ok) {
           return {
             ...state,
             phase: 'failed',
-            usage,
-            totalCalls,
             ir,
             finalGate,
             abstained: added,
             omittedSentences: omitted,
-            roundTripCheck: rt,
             diagnostics: finalGate.diagnostics.map(slimDiagnostic),
             failure: {
               error: 'formalization_failed',
@@ -214,41 +223,18 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
             },
           };
         }
-        const roundTripPass = state.repairLog.length;
-        const model = rt.repaired && roundTripReply?.model ? roundTripReply.model : state.model;
-        const repairLog = rt.repaired
-          ? [...state.repairLog, {
-              pass: roundTripPass,
-              kind: 'roundtrip_repair',
-              ok: finalGate.ok,
-              clean: finalGate.clean,
-              blocking: finalGate.diagnostics.filter((d) => d.blocking).length,
-              diagnostics: finalGate.diagnostics.map(slimDiagnostic),
-              ms: roundTripReply?.ms ?? null,
-              fallback: Boolean(roundTripReply?.fallback),
-            }]
-          : state.repairLog;
-        const best = rt.repaired && state.best
-          ? { ...state.best, ir, gate: finalGate, pass: roundTripPass }
-          : state.best;
         return {
           ...state,
-          phase: canProbe ? 'faithfulness_probe' : 'spec_teeth',
-          usage,
-          totalCalls,
-          model,
-          best,
-          repairLog,
+          phase: canProbe ? 'faithfulness_probe' : nextAfterFaithfulness(state),
           ir,
           finalGate,
           abstained: added,
           omittedSentences: omitted,
-          roundTripCheck: rt,
         };
       },
     },
     faithfulness_probe: {
-      PROBE_SKIPPED: (state) => ({ ...state, phase: 'spec_teeth' }),
+      PROBE_SKIPPED: (state) => ({ ...state, phase: nextAfterFaithfulness(state) }),
       PROBE_RESULT: (state, { candidates = [], guardCandidates = 0, foldCandidates = 0, beyondAudit = [], probeTruncated = false }) => {
         const faithfulnessProbe = {
           ...state.faithfulnessProbe,
@@ -264,7 +250,7 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
             probeContext: { candidates, guardCandidates, foldCandidates, beyondAudit, probeTruncated },
           };
         }
-        return { ...state, phase: 'spec_teeth', faithfulnessProbe, probeContext: null };
+        return { ...state, phase: nextAfterFaithfulness(state), faithfulnessProbe, probeContext: null };
       },
     },
     faithfulness_audit: {
@@ -307,7 +293,7 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
             fallback: Boolean(reply?.fallback),
           },
         ];
-        return { ...state, phase: 'spec_teeth', usage, totalCalls, model, ir, finalGate, faithfulnessProbe, repairLog, probeContext: null };
+        return { ...state, phase: nextAfterFaithfulness(state), usage, totalCalls, model, ir, finalGate, faithfulnessProbe, repairLog, probeContext: null };
       },
       AUDIT_FAILED: (state, { reason, logReason = reason, callAttempted = true }) => {
         const { candidates, guardCandidates, foldCandidates, beyondAudit, probeTruncated } = state.probeContext!;
@@ -340,7 +326,49 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, Cont
           ...state.repairLog,
           { pass: state.repairLog.length, kind: 'skipped', reason: `faithfulness check failed: ${logReason}` },
         ];
-        return { ...state, phase: 'spec_teeth', totalCalls, faithfulnessProbe, repairLog, probeContext: null };
+        return { ...state, phase: nextAfterFaithfulness(state), totalCalls, faithfulnessProbe, repairLog, probeContext: null };
+      },
+    },
+    round_trip: {
+      ROUNDTRIP_SKIPPED: (state) => ({ ...state, phase: 'spec_teeth' }),
+      ROUNDTRIP_RESULT: (state, { roundTripCheck, extraUsage, extraCalls = 0, adopted = null }) => {
+        const usage = addUsage(state.usage, extraUsage);
+        const totalCalls = state.totalCalls + extraCalls;
+        if (!adopted) {
+          return { ...state, phase: 'spec_teeth', usage, totalCalls, roundTripCheck };
+        }
+        const roundTripPass = state.repairLog.length;
+        const model = adopted.reply?.model ? adopted.reply.model : state.model;
+        const repairLog = [
+          ...state.repairLog,
+          {
+            pass: roundTripPass,
+            kind: 'roundtrip_repair',
+            ok: adopted.gate.ok,
+            clean: adopted.gate.clean,
+            blocking: adopted.gate.diagnostics.filter((d) => d.blocking).length,
+            diagnostics: adopted.gate.diagnostics.map(slimDiagnostic),
+            ms: adopted.reply?.ms ?? null,
+            fallback: Boolean(adopted.reply?.fallback),
+          },
+        ];
+        const best = state.best
+          ? { ...state.best, ir: adopted.ir, gate: adopted.gate, pass: roundTripPass }
+          : state.best;
+        return {
+          ...state,
+          phase: 'spec_teeth',
+          usage,
+          totalCalls,
+          model,
+          best,
+          repairLog,
+          ir: adopted.ir,
+          finalGate: adopted.gate,
+          abstained: adopted.added,
+          omittedSentences: adopted.omitted,
+          roundTripCheck,
+        };
       },
     },
     spec_teeth: {

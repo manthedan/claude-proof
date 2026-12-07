@@ -104,6 +104,8 @@ It starts from the initial values and fires every enabled action in every order,
 - When the text leaves a genuine policy or mechanism gap — two reasonable engineers reading all clauses together could implement different behaviour, and that difference changes whether an invariant holds — do not pick a reading. Add an assumption and use its id in the guard or effect, e.g. (refund_needs_purchase ? refunds < purchases : true). Set "lean" to the answer the author most probably intends. Every assumption must actually be used in an expression.
 - An empty assumptions list ([]) is the right answer when the spec already settles how the rules work. Do not invent assumptions to question something already stated or clarified elsewhere in the spec, to permit absurd behaviour (such as acting on an item or record that was never created or is already closed, or repeating a single-lifecycle event the spec describes in the singular), or merely to make a parameter-disabled action fire. Keep assumptions to the 0–3 genuinely open policy questions, if any.
 - Never drop a rule. A clause that cannot be expressed here (wall-clock time, probabilities, human discretion, quality goals, anything about systems outside the model) goes into unsupportedClauses with a specific reason. Do not model it loosely instead.
+- Partial-abstraction abstention: if a clause mixes a modelable state transition with an unmodeled qualifier (such as a specific duration like "within 30 minutes" or "after 45 days", geographic scope like "48 contiguous States", or an exclusion like "not including pending amounts"), you may model the abstract event or deadline transition, and you MUST also record the unmodeled qualifier explicitly in unsupportedClauses rather than silently omitting it.
+- Respect "MAY" vs "MUST": do not invent mandatory or terminal invariants forcing an outcome that the source text only permits with "may" or leaves optional.
 - Every clause must be referenced by at least one variable, action, invariant, parameter or assumption (through clauseId), or appear in unsupportedClauses. A clause that only sets a starting value is referenced by the variable it initialises.
 
 # Invariants
@@ -121,7 +123,7 @@ It starts from the initial values and fires every enabled action in every order,
 ${DSL}
 
 # Output format details
-Typed values travel as strings: a variable's "init" and a parameter's "value" are "12", "true" or "pending". A variable's "init" may also be an expression referencing declared parameters (e.g. "starting_cash") so every parameter is live. Every declared parameter must be referenced in at least one variable init, action guard, effect, or invariant, and must match the literal number in the source text verbatim. Fields that do not apply still have to be present: use 0 for min/max of non-int variables, [] for values of non-enum variables, 1 for step, "" for an empty unit or clauseId. For int parameters give a sensible min, max and step for a slider. Use unit "$" for money and "%" for percentages; otherwise a short word such as "days".
+Typed values travel as strings: a variable's "init" and a parameter's "value" are "12", "true" or "pending". A variable's "init" may also be an expression referencing declared parameters (e.g. "starting_cash") so every parameter is live. Every declared parameter must be referenced in at least one variable init, action guard, effect, or invariant, and must match the literal number in the source text verbatim. Parameter-coupled thresholds: whenever numeric params are declared, express boundary/test actions, guards, effects, and invariants in terms of those params (never hardcode derived constants like 1632 that go stale when a user scrubs a slider). Fields that do not apply still have to be present: use 0 for min/max of non-int variables, [] for values of non-enum variables, 1 for step, "" for an empty unit or clauseId. For int parameters give a sensible min, max and step for a slider. Use unit "$" for money and "%" for percentages; otherwise a short word such as "days".
 
 # Example
 Spec:
@@ -189,10 +191,11 @@ A model checker has already identified a small list of sensitive modeling choice
 
 For each candidate_id decide ONE of three verdicts:
 - "explicitly_mandated": the English specification (reading all rules and clarifications together) explicitly states this precondition, dependency, prohibition, or atomicity rule (e.g. "only after ...", "cannot ... while ...", "once ... is closed", "in a single atomic step", or an explicit Clarification settling the point). You MUST copy a verbatim substring (at least 3 words) from <spec> into "supporting_quote". Leave assumption_id, clause_id, label, question, yes_label, no_label as "".
-- "physically_absurd": the prose does not explicitly write a separate guard sentence for this check, BUT relaxing the guard or splitting the step would permit logically or physically absurd behaviour that no reasonable engineer would implement (such as acting on a record or item that was never created or is already closed/finished, repeating a single-lifecycle event described in the singular, or interleaving inside a single instantaneous state update). Leave "supporting_quote" and assumption fields as "", and briefly explain why in "explanation".
+- "physically_absurd": the prose does not explicitly write a separate guard sentence for this check, BUT relaxing the guard or splitting the step would permit logically or physically absurd behaviour that no reasonable engineer would implement (such as acting on a record or item that was never created or is already closed/finished, repeating a single-lifecycle event described in the singular, mutating inputs after a decision/determination has already been made — i.e. input-setup or decision-phase locks like \`status == 'pending'\`, \`decision == 'pending'\`, \`phase == 'setup'\` — or interleaving inside a single instantaneous state update). Leave "supporting_quote" and assumption fields as "", and briefly explain why in "explanation".
 - "unstated_open": the English specification does NOT explicitly state that action A must check/wait for G (or that A's phases must happen atomically without B intervening), AND relaxing G / allowing B to interleave is NOT absurd — two reasonable engineers reading all clauses together could implement different behaviour, and that difference flips invariant V.
 
 Calibration (crucial — avoid false alarms):
+- Always classify input-setup and decision-phase locks (such as \`status == 'pending'\`, \`decision == 'pending'\`, \`phase == 'setup'\`) as "physically_absurd", never "unstated_open": mutating model inputs after a final decision/determination is a modeling artifact, not a real policy ambiguity.
 - Distinguish a stated REQUIREMENT/PROPERTY ("X must never happen", "no finalization may occur while...") from an IMPLEMENTATION RULE/MECHANISM ("action A only runs when G holds", "finalization cannot run while..."): a requirement states what is being checked, not an unstated guard or atomicity guarantee that prevents it.
 - Treat single-event atomic state updates explicitly described as one transition — such as closing a ticket and recording its outcome, or updating a record's fields in a single step in a settled spec — as "physically_absurd" (or "explicitly_mandated" when stated verbatim), NOT "unstated_open". Reserve "unstated_open" for genuine multi-actor or cross-step race ambiguities where two reasonable engineers reading the spec together could disagree on interleaving or gating.
 - Do NOT fabricate or paraphrase "supporting_quote": if you choose "explicitly_mandated", "supporting_quote" must appear verbatim in <spec> (checked deterministically). If no verbatim mechanism rule exists and the relaxed behaviour is absurd, choose "physically_absurd". If no verbatim mechanism rule exists and the relaxed/interleaved behaviour is a plausible reading, choose "unstated_open".
@@ -290,7 +293,7 @@ export function backtranslateUser(ir: IR) {
 export const ROUNDTRIP_DIFF_SCHEMA = requiredObject({
   discrepancies: arrayOf(requiredObject({
     ref: str,
-    kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant'] },
+    kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant', 'invented_rule'] },
     detail: str,
     clause_id: str,
   })),
@@ -303,6 +306,9 @@ Flag ONLY concrete, high-confidence semantic discrepancies:
 - "missing_condition": an explicit rule condition, trigger, or effect from the spec was dropped from the model (and not listed as unsupported).
 - "hardcoded_ambiguity": the model hard-codes a policy choice that the original prose explicitly leaves open or unspecified, instead of modelling it as an open assumption.
 - "wrong_invariant": a stated requirement is negated, weakened, or checks the wrong condition.
+- "invented_rule": the model adds a constraint, precondition, or mandatory obligation that the source text does not state (e.g. turning a permissive "MAY" into a mandatory "MUST" invariant).
+
+Ambiguity-hinge convention: modeling a "SHOULD" or optional policy rule with an open assumption in actions plus an unconditional invariant (so the solver surfaces AMBIGUOUS and asks the author to decide) is INTENDED — do NOT flag it as "wrong_invariant". Only flag if the open assumption is missing from the actions.
 
 Do NOT flag stylistic paraphrasing, wording differences, harmless variable or action naming, finite repetition counters added solely to keep exploration bounded, or clauses explicitly marked unsupported.
 

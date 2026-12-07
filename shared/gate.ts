@@ -482,6 +482,10 @@ export function clauseAccounting(ir: NormalizedIR) {
   return { formal, unsupported, unaccounted };
 }
 
+// Static advisory warnings from checkVacuity() that are surfaced in checkVacuity/SPEC.md
+// without triggering extra CEGIS repair passes or failing gate cleanliness on existing models.
+const ADVISORY_VACUITY_CODES = new Set(['domain_trapped_invariant', 'guard_echo_invariant', 'non_hinging_assumption']);
+
 /** Run the full gate.
 
 Returns { ok, clean, diagnostics, validation, vacuity, result } where each
@@ -498,7 +502,7 @@ export function runGate(ir: ReturnType<typeof normalizeIR>, { sourceText = null,
 
   const vacuity = checkVacuity(ir as IR, { maxStates, maxTotalStates, probeBudget });
   for (const issue of vacuity.issues) {
-    if (issue.severity === 'info') continue;
+    if (issue.severity === 'info' || ADVISORY_VACUITY_CODES.has(issue.code)) continue;
     add(issue.code, issue.target, issue.message, issue.severity === 'error');
   }
   const result = vacuity.result;

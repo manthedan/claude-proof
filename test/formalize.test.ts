@@ -13,6 +13,7 @@ import {
   FORMALIZE_EXAMPLE,
   FORMALIZE_SYSTEM,
   DIAGRAM_SYSTEM,
+  GUARD_FAITHFULNESS_SYSTEM,
   GUARD_FAITHFULNESS_SCHEMA,
   BACKTRANSLATE_SYSTEM,
   BACKTRANSLATE_SCHEMA,
@@ -25,7 +26,7 @@ import { createSpecStore } from '../server/lib/spec-store.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { WIRE_SCHEMA, DIAGRAM_SCHEMA, normalizeIR } from '../shared/ir.ts';
+import { WIRE_SCHEMA, DIAGRAM_SCHEMA, normalizeIR, IDENT_RE, MAX_ID_LEN } from '../shared/ir.ts';
 import { findDistinguishingQuestion, findSensitiveGuards } from '../shared/solver.ts';
 
 const good = () => JSON.parse(JSON.stringify(FORMALIZE_EXAMPLE.ir));
@@ -1159,4 +1160,135 @@ test('Codex P1-3 repro: round-trip refinement re-verifies discrepancies instead 
     assert.equal(out.roundTripCheck.unresolved.length, 1, 'unverified finding preserved on verification failure');
     assert.equal(out.ir.actions[1].effects[0].expr, 'balance + price * 2', 'unverified candidate not adopted');
   });
+});
+
+test('faithfulness sanitizeIdentifier allows up to 48-char assumption IDs without mid-word truncation at 40', () => {
+  const ir = fixture(orderingWire());
+  const cands = groupSensitiveGuardCandidates(findSensitiveGuards(ir).findings);
+  const g1 = cands.find((c) => c.droppedConjunct === 'reversed')!;
+  const longId = 'elderly_status_frozen_after_determination'; // 41 chars (previously truncated to 40!)
+  assert.equal(longId.length, 41);
+  const res = applyGuardFaithfulnessJudgements(ir, [g1], [{
+    candidate_id: g1.candidateId,
+    verdict: 'unstated_open',
+    assumption_id: longId,
+    clause_id: 'c3',
+    label: 'Frozen after determination',
+    question: 'Must status remain frozen?',
+    yes_label: 'Yes',
+    no_label: 'No',
+  }], { sourceText: orderingSpec });
+  assert.equal(res.applied.length, 1);
+  assert.equal(res.applied[0].assumptionId, longId);
+  assert.equal(res.ir.assumptions[0].id, longId);
+  assert.match(res.ir.assumptions[0].id, IDENT_RE);
+
+  // Over-48-char IDs are clamped to MAX_ID_LEN (48) and stay valid identifiers.
+  const hugeId = 'a'.repeat(60);
+  const resHuge = applyGuardFaithfulnessJudgements(ir, [g1], [{
+    candidate_id: g1.candidateId,
+    verdict: 'unstated_open',
+    assumption_id: hugeId,
+    clause_id: 'c3',
+  }], { sourceText: orderingSpec });
+  assert.equal(resHuge.applied.length, 1);
+  assert.equal(resHuge.applied[0].assumptionId.length, MAX_ID_LEN);
+  assert.match(resHuge.applied[0].assumptionId, IDENT_RE);
+});
+
+test('round-trip audit runs AFTER faithfulness rewrites and preserves invented_rule discrepancies', async () => {
+  const callOrder: string[] = [];
+  let backtranslatePrompt = '';
+  await withStubbedTransport(async (req) => {
+    if (req.system === FORMALIZE_SYSTEM) {
+      callOrder.push('formalize');
+      return { json: orderingWire() };
+    }
+    if (req.system === GUARD_FAITHFULNESS_SYSTEM) {
+      callOrder.push('faithfulness');
+      return {
+        json: {
+          judgements: [
+            {
+              candidate_id: 'g1',
+              verdict: 'unstated_open',
+              supporting_quote: '',
+              assumption_id: 'invoice_waits_for_reversal',
+              clause_id: 'c3',
+              label: 'Invoice waits for reversal',
+              question: 'Must the initial credit be reversed before the final invoice is posted?',
+              yes_label: 'Yes, reversed first.',
+              no_label: 'No, either order.',
+              explanation: 'Order not stated.',
+            },
+            {
+              candidate_id: 'g2',
+              verdict: 'physically_absurd',
+              supporting_quote: '',
+              assumption_id: '',
+              clause_id: '',
+              label: '',
+              question: '',
+              yes_label: '',
+              no_label: '',
+              explanation: 'Single final invoice cannot be posted twice.',
+            },
+          ],
+        },
+      };
+    }
+    if (req.system === BACKTRANSLATE_SYSTEM) {
+      callOrder.push('backtranslate');
+      backtranslatePrompt = req.user;
+      return {
+        json: {
+          items: [
+            { ref: 'action:post_invoice', english: 'Posts invoice if invoice_waits_for_reversal is false or reversed is true.' },
+            { ref: 'invariant:no_double', english: 'Total posted credits never exceed $100.' },
+          ],
+        },
+      };
+    }
+    if (req.system === ROUNDTRIP_DIFF_SYSTEM) {
+      callOrder.push('roundtrip_diff');
+      return {
+        json: {
+          discrepancies: [{
+            ref: 'invariant:no_double',
+            kind: 'invented_rule',
+            detail: 'Model enforces mandatory constraint not stated in text.',
+            clause_id: 'c4',
+          }],
+        },
+      };
+    }
+    throw new Error(`unexpected call: ${req.system.slice(0, 40)}`);
+  }, async () => {
+    const out = await formalizePipeline({
+      spec: orderingSpec,
+      callModel: callClaude,
+      includeDiagram: false,
+      checkFaithfulness: true,
+      roundTrip: true,
+    });
+    assert.equal(out.ok, true);
+    // Faithfulness MUST run BEFORE blind back-translation and round-trip diff!
+    assert.deepEqual(callOrder.slice(0, 4), ['formalize', 'faithfulness', 'backtranslate', 'roundtrip_diff']);
+    // The blind back-translator MUST see the post-faithfulness rewritten guard and assumption!
+    assert.match(backtranslatePrompt, /invoice_waits_for_reversal/);
+    // `invented_rule` kind must be preserved verbatim (not coerced to `wrong_rule`).
+    assert.equal(out.roundTripCheck.ran, true);
+    assert.equal(out.roundTripCheck.unresolved.length, 1);
+    assert.equal(out.roundTripCheck.unresolved[0].kind, 'invented_rule');
+  });
+
+  // Verify schema and prompt hygiene rules are present.
+  const kindEnum = (ROUNDTRIP_DIFF_SCHEMA as { properties: { discrepancies: { items: { properties: { kind: { enum: string[] } } } } } }).properties.discrepancies.items.properties.kind.enum;
+  assert.ok(kindEnum.includes('invented_rule'));
+  assert.match(ROUNDTRIP_DIFF_SYSTEM, /invented_rule/);
+  assert.match(ROUNDTRIP_DIFF_SYSTEM, /SHOULD/);
+  assert.match(GUARD_FAITHFULNESS_SYSTEM, /decision == 'pending'/);
+  assert.match(FORMALIZE_SYSTEM, /Parameter-coupled thresholds/);
+  assert.match(FORMALIZE_SYSTEM, /Partial-abstraction abstention/);
+  assert.match(FORMALIZE_SYSTEM, /MAY.*MUST/);
 });

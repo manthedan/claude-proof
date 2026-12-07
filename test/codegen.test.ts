@@ -1593,3 +1593,92 @@ test('Z3 symbolic BMC validly refines JS state-cap incomplete into broken with a
     assert.deepEqual(out.stronger_than_recorded, ['sum_lt_8']);
   });
 });
+
+test('isHardened and SPEC.md block HARDENED on unresolved audit caveats / survivedMutations and surface static warnings', () => {
+  const p = getPreset('payments');
+  const cleanOpts = fixedOverrides(p);
+
+  // Backward-compatible: pure IR without provenance is still HARDENED.
+  const pure = generateHandoff(p, cleanOpts);
+  assert.equal(pure.hardened, true);
+  assert.match(present(pure.files.find((f) => f.name === 'SPEC.md')).content, /\*\*Status: HARDENED\b/);
+
+  // 1) Unresolved round-trip discrepancy -> hardened=false, NOT HARDENED in SPEC.md & Open problems.
+  const hRt = generateHandoff(p, {
+    ...cleanOpts,
+    provenance: {
+      roundTripCheck: {
+        ran: true, discrepanciesFound: 1, repaired: false,
+        unresolved: [{ ref: 'invariant:card_never_negative', kind: 'invented_rule', detail: 'Model enforces MUST where text says MAY.', clauseId: 'c4' }],
+      },
+    },
+  });
+  assert.equal(hRt.hardened, false);
+  const specRt = present(hRt.files.find((f) => f.name === 'SPEC.md')).content;
+  assert.match(specRt, /\*\*Status: NOT HARDENED\.\*\*/);
+  assert.match(specRt, /### Audit caveats and mutation warnings/);
+  assert.match(specRt, /invented_rule/);
+  assert.equal(verifyContractDigest(specRt, present(hRt.files.find((f) => f.name === 'test_model.py')).content, hRt.contractDigest).valid, true);
+
+  // 2) Unresolved faithfulness audit item -> hardened=false.
+  const hFaith = generateHandoff(p, {
+    ...cleanOpts,
+    provenance: {
+      faithfulnessAudit: {
+        ran: true, candidates: 1, guardCandidates: 1, foldCandidates: 0,
+        converted: [], rejected: [], statedDefaults: [], unverifiedQuotes: [], truncated: false,
+        unresolved: [{ candidateId: 'g1', kind: 'guard_drop', actionId: 'refund', guard: 'balance > 0', reason: 'missing_judgement' }],
+        unresolvedCount: 1,
+      },
+    },
+  });
+  assert.equal(hFaith.hardened, false);
+  assert.match(present(hFaith.files.find((f) => f.name === 'SPEC.md')).content, /\*\*Status: NOT HARDENED\.\*\*/);
+
+  // 3) Surviving mutations in specTeeth -> hardened=false + surfaced in collectAuditWarnings and SPEC.md.
+  const teethProv = {
+    specTeeth: {
+      checked: 2, truncated: false, withTeeth: ['single_refund_within_capture'], survivedMutations: ['card_never_negative'], inconclusive: [], ms: 10,
+    },
+  };
+  assert.equal(collectAuditWarnings(teethProv).length, 1);
+  assert.match(collectAuditWarnings(teethProv)[0], /card_never_negative/);
+  const hTeeth = generateHandoff(p, { ...cleanOpts, provenance: teethProv });
+  assert.equal(hTeeth.hardened, false);
+  const specTeethMd = present(hTeeth.files.find((f) => f.name === 'SPEC.md')).content;
+  assert.match(specTeethMd, /\*\*Status: NOT HARDENED\.\*\*/);
+  assert.match(specTeethMd, /Mutation check warning \(invariant card_never_negative\)/);
+
+  // 4) Provenance attached directly on the IR object is respected too.
+  const irWithProv = Object.assign(structuredClone(p), { provenance: teethProv });
+  const hAttached = generateHandoff(irWithProv, cleanOpts);
+  assert.equal(hAttached.hardened, false);
+
+  // 5) Static warnings (domain_trapped_invariant, guard_echo_invariant, non_hinging_assumption) appear in SPEC.md Open problems.
+  const warnedIr = fixture({
+    id: 'spec_md_static_warns', title: 'Static warning handoff', depth: 4,
+    sourceClauses: [{ id: 'c1', text: 'Refund at most twice.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'refunded', type: 'int', init: 0, min: 0, max: 2, label: 'Refunded' },
+      { name: 'flag', type: 'bool', init: false, label: 'Flag' },
+    ],
+    params: [],
+    assumptions: [
+      { id: 'noop_policy', clauseId: 'c1', label: 'No-op policy', question: 'Flip flag?', yesLabel: 'Yes', noLabel: 'No', lean: true, defaultState: 'unknown' },
+    ],
+    actions: [
+      { id: 'refund', label: 'Refund', clauseId: 'c1', guardExpr: 'refunded < 2', effects: [{ var: 'refunded', expr: 'refunded + 1' }, { var: 'flag', expr: 'noop_policy' }] },
+    ],
+    invariants: [
+      { id: 'trapped_cap', name: 'Trapped cap', kind: 'state', english: 'refunded <= 2', clauseId: 'c1', expr: 'refunded <= 2' },
+      { id: 'echo_guard', name: 'Echo guard', kind: 'step', english: 'refunded < 2 before refund', clauseId: 'c1', expr: "action != 'refund' || prev_refunded < 2" },
+    ],
+  });
+  const hWarned = generateHandoff(warnedIr);
+  const specWarned = present(hWarned.files.find((f) => f.name === 'SPEC.md')).content;
+  assert.match(specWarned, /### Vacuity and model warnings/);
+  assert.match(specWarned, /\*\*domain_trapped_invariant\*\*/);
+  assert.match(specWarned, /\*\*guard_echo_invariant\*\*/);
+  assert.match(specWarned, /\*\*non_hinging_assumption\*\*/);
+});

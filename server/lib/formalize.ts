@@ -10,7 +10,7 @@ import {
   GUARD_FAITHFULNESS_SCHEMA, DIAGRAM_SYSTEM, diagramUser,
 } from './prompts.ts';
 import { runGate, abstainOnUnaccounted } from '../../shared/gate.ts';
-import type { RoundTripCheck, IR } from '../../shared/types.ts';
+import type { IR } from '../../shared/types.ts';
 import { findSensitiveGuards, findAtomicFolds, checkSpecTeeth } from '../../shared/solver.ts';
 import { groupSensitiveGuardCandidates, applyGuardFaithfulnessJudgements } from './faithfulness.ts';
 export { verifySupportingQuote, type Candidate, groupSensitiveGuardCandidates, applyGuardFaithfulnessJudgements } from './faithfulness.ts';
@@ -49,7 +49,7 @@ export async function formalizePipeline({
 }) {
   const started = now();
   const maxTotalAssumptions = Math.min(LIMITS.assumptions, MAX_BRANCH_ASSUMPTIONS);
-  let st = formalizeMachine.initial({ maxRepairs, checkFaithfulness });
+  let st = formalizeMachine.initial({ maxRepairs, checkFaithfulness, checkRoundTrip: roundTrip });
   const dispatch = (event: PipelineEvent) => { st = formalizeMachine.transition(st, event); };
 
   while (st.phase !== 'succeeded' && st.phase !== 'failed') {
@@ -89,37 +89,10 @@ export async function formalizePipeline({
 
     if (st.phase === 'abstain') {
       // Whatever is still unaccounted for becomes an explicit abstention.
-      let { ir, added, omitted } = abstainOnUnaccounted(st.best!.ir, { sourceText: spec });
-      let finalGate = added.length ? runGate(ir, { sourceText: spec }) : st.best!.gate;
-      let roundTripCheck: RoundTripCheck = { ran: false, discrepanciesFound: 0, repaired: false, unresolved: [] };
-      let extraUsage = { input: 0, output: 0 };
-      let extraCalls = 0;
-      let roundTripReply: { model?: string | null; ms?: number | null; fallback?: boolean } | null = null;
-      if (roundTrip && finalGate.ok && !signal?.aborted) {
-        const rt = await runRoundTripCheck({
-          spec,
-          ir: ir as IR,
-          gate: finalGate,
-          baselineOmitted: omitted,
-          previousWire: st.best!.wire ?? ir,
-          callModel,
-          budgetRemaining: () => budgetMs - (now() - started),
-          callTimeoutMs,
-          signal,
-        });
-        roundTripCheck = rt.check;
-        extraUsage = rt.usage;
-        extraCalls = rt.calls;
-        if (rt.adopted) {
-          ir = rt.adopted.ir;
-          finalGate = rt.adopted.gate;
-          added = rt.adopted.added;
-          omitted = rt.adopted.omitted;
-          roundTripReply = rt.adopted.reply;
-        }
-      }
+      const { ir, added, omitted } = abstainOnUnaccounted(st.best!.ir, { sourceText: spec });
+      const finalGate = added.length ? runGate(ir, { sourceText: spec }) : st.best!.gate;
       const canProbe = checkFaithfulness && ir.assumptions.length < maxTotalAssumptions && !signal?.aborted;
-      dispatch({ type: 'ABSTAIN_RESULT', ir: ir as IR, finalGate, added, omitted, canProbe, roundTripCheck, extraUsage, extraCalls, roundTripReply });
+      dispatch({ type: 'ABSTAIN_RESULT', ir: ir as IR, finalGate, added, omitted, canProbe });
       continue;
     }
 
@@ -179,6 +152,32 @@ export async function formalizePipeline({
           logReason: String(message || 'upstream error'),
         });
       }
+      continue;
+    }
+
+    if (st.phase === 'round_trip') {
+      if (signal?.aborted || !st.finalGate?.ok) {
+        dispatch({ type: 'ROUNDTRIP_SKIPPED' });
+        continue;
+      }
+      const rt = await runRoundTripCheck({
+        spec,
+        ir: st.ir!,
+        gate: st.finalGate,
+        baselineOmitted: st.omittedSentences,
+        previousWire: st.faithfulnessProbe.converted.length > 0 ? st.ir! : (st.best!.wire ?? st.ir!),
+        callModel,
+        budgetRemaining: () => budgetMs - (now() - started),
+        callTimeoutMs,
+        signal,
+      });
+      dispatch({
+        type: 'ROUNDTRIP_RESULT',
+        roundTripCheck: rt.check,
+        extraUsage: rt.usage,
+        extraCalls: rt.calls,
+        adopted: rt.adopted,
+      });
       continue;
     }
 

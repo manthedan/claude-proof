@@ -1365,3 +1365,184 @@ test('findAtomicFolds allocates a collision-free pending variable when IR alread
   assert.equal(folds.findings[0].flippedInvariantId, 'no_term_during_fm');
   assert.ok(folds.findings[0].interveningActions.includes('fm_start'));
 });
+
+test('findSensitiveGuards excludes enum setup-phase locks while preserving genuine domain guards and non-monotonic checks', () => {
+  // Enum decision-phase model: setup actions mutate inputs while decision == 'pending',
+  // evaluate transitions decision away from 'pending' monotonically via a ternary,
+  // and execute checks a non-init enum value (cond == 'true').
+  const ir = fixture({
+    id: 'enum_phase_locks', title: 'Enum setup-phase locks', depth: 8,
+    sourceClauses: [{ id: 'c1', text: 'Inputs set before evaluation; execution only when allowed.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'decision', type: 'enum', values: ['pending', 'allowed', 'denied'], init: 'pending', label: 'Decision' },
+      { name: 'income', type: 'int', init: 100, min: 0, max: 300, label: 'Income' },
+      { name: 'deny_flag', type: 'bool', init: false, label: 'Explicit deny' },
+      { name: 'performed', type: 'bool', init: false, label: 'Performed' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 'raise_income', label: 'Raise income', clauseId: 'c1', guardExpr: "decision == 'pending' && income < 200", effects: [{ var: 'income', expr: '200' }] },
+      { id: 'set_deny', label: 'Set deny', clauseId: 'c1', guardExpr: "decision == 'pending' && !deny_flag", effects: [{ var: 'deny_flag', expr: 'true' }] },
+      { id: 'evaluate', label: 'Evaluate', clauseId: 'c1', guardExpr: "decision == 'pending'", effects: [{ var: 'decision', expr: "(!deny_flag && income <= 150) ? 'allowed' : 'denied'" }] },
+      { id: 'perform', label: 'Perform', clauseId: 'c1', guardExpr: "decision == 'allowed' && !performed", effects: [{ var: 'performed', expr: 'true' }] },
+    ],
+    invariants: [
+      { id: 'no_allow_on_deny', name: 'Explicit deny blocks allow', kind: 'state', english: 'Never allowed when denied', clauseId: 'c1', expr: "decision != 'allowed' || (!deny_flag && income <= 150)" },
+      { id: 'perform_only_allowed', name: 'Perform only when allowed', kind: 'state', english: 'Only perform if allowed', clauseId: 'c1', expr: "!performed || decision == 'allowed'" },
+    ],
+  });
+  assert.equal(checked(ir).verdict, 'proven');
+  const probe = findSensitiveGuards(ir);
+  assert.equal(probe.ok, true);
+  // None of the `decision == 'pending'` setup or evaluate locks should be flagged!
+  assert.ok(!probe.findings.some((f) => f.droppedConjunct === "decision == 'pending'"),
+    `setup/decision phase lock must be excluded, got: ${JSON.stringify(probe.findings.map((f) => [f.actionId, f.droppedConjunct]))}`);
+  // Non-init enum domain guard `decision == 'allowed'` on `perform` MUST still be flagged!
+  assert.ok(probe.findings.some((f) => f.actionId === 'perform' && f.droppedConjunct === "decision == 'allowed'" && f.selfLifecycle === false));
+
+  // With includeTrivial: true, enum setup locks are flagged with selfLifecycle: true.
+  const withTrivial = findSensitiveGuards(ir, { includeTrivial: true });
+  const pendingFindings = withTrivial.findings.filter((f) => f.droppedConjunct === "decision == 'pending'");
+  assert.ok(pendingFindings.length > 0);
+  assert.ok(pendingFindings.every((f) => f.selfLifecycle === true));
+
+  // Non-monotonic enum var: if another action can reset `status` back to `'pending'`,
+  // input-setup action `raise_income`'s `status == 'pending'` is NOT a monotonic setup lock.
+  const nonMono = fixture({
+    id: 'enum_non_mono', title: 'Non-monotonic enum', depth: 8,
+    sourceClauses: [{ id: 'c1', text: 'Status can reset back to pending.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'status', type: 'enum', values: ['pending', 'approved'], init: 'pending', label: 'Status' },
+      { name: 'high', type: 'bool', init: false, label: 'High' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 'mark_high', label: 'Mark high', clauseId: 'c1', guardExpr: "status == 'pending' && !high", effects: [{ var: 'high', expr: 'true' }] },
+      { id: 'approve', label: 'Approve', clauseId: 'c1', guardExpr: "status == 'pending' && !high", effects: [{ var: 'status', expr: "'approved'" }] },
+      { id: 'reopen', label: 'Reopen', clauseId: 'c1', guardExpr: "status == 'approved'", effects: [{ var: 'status', expr: "'pending'" }] },
+    ],
+    invariants: [
+      { id: 'never_approved_high', name: 'Never approved while high', kind: 'state', english: 'Never approved when high', clauseId: 'c1', expr: "!(status == 'approved' && high)" },
+    ],
+  });
+  assert.equal(checked(nonMono).verdict, 'proven');
+  const nmProbe = findSensitiveGuards(nonMono);
+  assert.ok(nmProbe.findings.some((f) => f.actionId === 'mark_high' && f.droppedConjunct === "status == 'pending'"),
+    'non-monotonic enum guard on non-mutating action must NOT be silently excluded');
+});
+
+test('checkSpecTeeth targets invariant-relevant actions first and never clears truncated on cap exhaustion', () => {
+  // 5 unrelated setup actions precede the relevant `evaluate` and `perform` actions.
+  const ir = fixture({
+    id: 'targeted_teeth', title: 'Targeted mutation teeth', depth: 8,
+    sourceClauses: [{ id: 'c1', text: 'Setup then evaluate then perform.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'phase', type: 'enum', values: ['setup', 'ready', 'done'], init: 'setup', label: 'Phase' },
+      { name: 'opt', type: 'enum', values: ['a', 'b', 'c', 'd', 'e'], init: 'a', label: 'Option' },
+      { name: 'cond', type: 'enum', values: ['unknown', 'ok', 'fail'], init: 'unknown', label: 'Cond' },
+      { name: 'performed', type: 'bool', init: false, label: 'Performed' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 's1', label: 'S1', clauseId: 'c1', guardExpr: "phase == 'setup'", effects: [{ var: 'opt', expr: "'b'" }, { var: 'phase', expr: "'ready'" }] },
+      { id: 's2', label: 'S2', clauseId: 'c1', guardExpr: "phase == 'setup'", effects: [{ var: 'opt', expr: "'c'" }, { var: 'phase', expr: "'ready'" }] },
+      { id: 's3', label: 'S3', clauseId: 'c1', guardExpr: "phase == 'setup'", effects: [{ var: 'opt', expr: "'d'" }, { var: 'phase', expr: "'ready'" }] },
+      { id: 's4', label: 'S4', clauseId: 'c1', guardExpr: "phase == 'setup'", effects: [{ var: 'opt', expr: "'e'" }, { var: 'phase', expr: "'ready'" }] },
+      { id: 'evaluate', label: 'Evaluate', clauseId: 'c1', guardExpr: "phase == 'ready' && cond == 'unknown'", effects: [{ var: 'cond', expr: "opt == 'b' ? 'ok' : 'fail'" }] },
+      { id: 'perform', label: 'Perform', clauseId: 'c1', guardExpr: "phase == 'ready' && cond == 'ok' && !performed", effects: [{ var: 'performed', expr: 'true' }, { var: 'phase', expr: "'done'" }] },
+    ],
+    invariants: [
+      { id: 'eval_before_perform', name: 'Eval before perform', kind: 'state', english: 'Never perform before eval', clauseId: 'c1', expr: "!performed || cond != 'unknown'" },
+      { id: 'eval_correct', name: 'Eval correct', kind: 'step', english: 'Evaluate computes cond', clauseId: 'c1', expr: "action != 'evaluate' || ((next_cond == 'ok') == (prev_opt == 'b'))" },
+    ],
+  });
+  assert.equal(checked(ir).verdict, 'proven');
+
+  // With a modest mutation budget, targeted mutation breaks BOTH invariants cleanly (0 false survivedMutations).
+  const targeted = checkSpecTeeth(ir, { maxMutations: 20 });
+  assert.equal(targeted.ok, true);
+  assert.equal(targeted.truncated, false);
+  assert.deepEqual(targeted.withTeeth.sort(), ['eval_before_perform', 'eval_correct']);
+  assert.deepEqual(targeted.survivedMutations, []);
+  assert.deepEqual(targeted.inconclusive, []);
+
+  // Budget exhaustion off-by-one check: test EVERY small cap from 1..15 on a model with a genuine
+  // domain-trapped invariant (`n >= 0`) so remaining.size > 0; whenever mutations are capped before
+  // all candidates finish, truncated MUST be true and survivedMutations MUST be empty!
+  const manyMutants = fixture({
+    id: 'cap_boundary', title: 'Cap boundary', depth: 4,
+    sourceClauses: [{ id: 'c1', text: 'Counters.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'n', type: 'int', init: 0, min: 0, max: 3, label: 'N' },
+      { name: 'e', type: 'enum', values: ['a', 'b', 'c', 'd'], init: 'a', label: 'E' },
+    ],
+    params: [], assumptions: [],
+    actions: [
+      { id: 'step1', label: 'Step 1', clauseId: 'c1', guardExpr: "n < 2 && e == 'a'", effects: [{ var: 'n', expr: 'n + 1' }, { var: 'e', expr: "'b'" }] },
+      { id: 'step2', label: 'Step 2', clauseId: 'c1', guardExpr: "n < 2 && e == 'b'", effects: [{ var: 'n', expr: 'n + 1' }, { var: 'e', expr: "'c'" }] },
+    ],
+    invariants: [
+      { id: 'nonneg', name: 'Non-negative', kind: 'state', english: 'n >= 0', clauseId: 'c1', expr: 'n >= 0' },
+    ],
+  });
+  // Total candidates across all 3 phases exceeds 15, so any maxMutations in 1..15 MUST set truncated=true.
+  for (let cap = 1; cap <= 15; cap++) {
+    const r = checkSpecTeeth(manyMutants, { maxMutations: cap });
+    assert.equal(r.truncated, true, `maxMutations=${cap} must report truncated=true (never falsely false)`);
+    assert.deepEqual(r.survivedMutations, [], `maxMutations=${cap} must mark remaining inconclusive, never survivedMutations`);
+    assert.deepEqual(r.inconclusive, ['nonneg']);
+  }
+});
+
+test('checkVacuity emits domain_trapped_invariant, guard_echo_invariant, and non_hinging_assumption warnings', () => {
+  const ir = fixture({
+    id: 'static_warnings_probe', title: 'Static warnings probe', depth: 6,
+    sourceClauses: [{ id: 'c1', text: 'Rules with domain-trapped, guard-echo, and non-hinging constructs.' }],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'refunded', type: 'int', init: 0, min: 0, max: 2, label: 'Refunded' },
+      { name: 'balance', type: 'int', init: 2, min: 0, max: 5, label: 'Balance' },
+      { name: 'used', type: 'bool', init: false, label: 'Used' },
+      { name: 'audit_flag', type: 'bool', init: false, label: 'Audit flag' },
+    ],
+    params: [
+      { name: 'max_refund', label: 'Max refund', type: 'int', value: 2, min: 1, max: 5, step: 1, clauseId: 'c1' },
+      { name: 'real_cap', label: 'Real cap', type: 'int', value: 3, min: 1, max: 5, step: 1, clauseId: 'c1' },
+    ],
+    assumptions: [
+      { id: 'unused_in_verdict', clauseId: 'c1', label: 'Extra flag', question: 'Set audit flag?', yesLabel: 'Yes', noLabel: 'No', lean: true, defaultState: 'unknown' },
+    ],
+    actions: [
+      {
+        id: 'refund', label: 'Refund', clauseId: 'c1',
+        guardExpr: '!used && balance >= 1 && refunded < max_refund',
+        effects: [
+          { var: 'refunded', expr: 'refunded + 1' },
+          { var: 'balance', expr: 'balance - 1' },
+          { var: 'used', expr: 'true' },
+          { var: 'audit_flag', expr: 'unused_in_verdict' },
+        ],
+      },
+    ],
+    invariants: [
+      { id: 'lit_trapped', name: 'Literal trapped', kind: 'state', english: 'refunded <= 2', clauseId: 'c1', expr: 'refunded <= 2' },
+      { id: 'param_trapped', name: 'Param trapped', kind: 'state', english: 'refunded <= max_refund', clauseId: 'c1', expr: 'refunded <= max_refund' },
+      { id: 'not_trapped', name: 'Not trapped', kind: 'state', english: 'balance <= real_cap', clauseId: 'c1', expr: 'balance <= real_cap' },
+      { id: 'echo_single', name: 'Echo single', kind: 'step', english: 'Refund needs balance >= 1', clauseId: 'c1', expr: "action != 'refund' || prev_balance >= 1" },
+      { id: 'echo_neg', name: 'Echo negated eq', kind: 'step', english: 'Refund only when unused', clauseId: 'c1', expr: "!(action == 'refund') || !prev_used" },
+      { id: 'real_step', name: 'Real step', kind: 'step', english: 'Refund decreases balance', clauseId: 'c1', expr: "action != 'refund' || next_balance == prev_balance - 1" },
+    ],
+  });
+
+  const vac = checkVacuity(ir);
+  assert.equal(vac.ok, true);
+  const byCode = (code: string) => vac.issues.filter((i) => i.code === code).map((i) => i.target).sort();
+  assert.deepEqual(byCode('domain_trapped_invariant'), ['invariant:lit_trapped', 'invariant:param_trapped']);
+  assert.deepEqual(byCode('guard_echo_invariant'), ['invariant:echo_neg', 'invariant:echo_single']);
+  assert.deepEqual(byCode('non_hinging_assumption'), ['assumption:unused_in_verdict']);
+  assert.ok(vac.issues.filter((i) => ['domain_trapped_invariant', 'guard_echo_invariant', 'non_hinging_assumption'].includes(i.code)).every((i) => i.severity === 'warning'));
+});

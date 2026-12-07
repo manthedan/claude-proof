@@ -1,7 +1,7 @@
 import { RESERVED_WORDS, parse, toSource } from '../../shared/expr.ts';
 import type { CheckResult, IR, FaithfulnessAudit } from '../../shared/types.ts';
 import { findSensitiveGuards, findAtomicFolds, topConjuncts, joinConjuncts, verify } from '../../shared/solver.ts';
-import { LIMITS, MAX_BRANCH_ASSUMPTIONS, cloneIR, DIAGRAM_MAX_EDGES } from '../../shared/ir.ts';
+import { LIMITS, MAX_BRANCH_ASSUMPTIONS, MAX_ID_LEN, cloneIR, DIAGRAM_MAX_EDGES } from '../../shared/ir.ts';
 import { runGate } from '../../shared/gate.ts';
 import { slimDiagnostic as slim } from './formalize-machine.ts';
 const MAX_FAITHFULNESS_CONVERSIONS_PER_PASS = 3;
@@ -160,11 +160,14 @@ function sanitizeIdentifier(raw: string, prefix: string, taken: Set<string>) {
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
   if (!id || !/^[a-z_]/.test(id) || id.startsWith('prev_') || id.startsWith('next_')) id = `${prefix}_${id || 'item'}`;
-  id = id.slice(0, 40);
-  if (RESERVED.has(id)) id = `${prefix}_${id}`;
+  id = id.slice(0, MAX_ID_LEN);
+  if (RESERVED.has(id)) id = `${prefix}_${id}`.slice(0, MAX_ID_LEN);
   let cand = id;
   let n = 2;
-  while (taken.has(cand) || RESERVED.has(cand)) { cand = `${id.slice(0, 36)}_${n++}`; }
+  while (taken.has(cand) || RESERVED.has(cand)) {
+    const suffix = `_${n++}`;
+    cand = `${id.slice(0, MAX_ID_LEN - suffix.length)}${suffix}`;
+  }
   taken.add(cand);
   return cand;
 }

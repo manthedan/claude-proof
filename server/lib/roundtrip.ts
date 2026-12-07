@@ -8,7 +8,7 @@ import {
   roundTripDiffUser, ROUNDTRIP_DIFF_SCHEMA, FORMALIZE_SYSTEM, repairUser,
 } from './prompts.ts';
 import { runGate, abstainOnUnaccounted } from '../../shared/gate.ts';
-const ROUNDTRIP_KINDS = new Set<RoundTripDiscrepancy['kind']>(['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant']);
+const ROUNDTRIP_KINDS = new Set<RoundTripDiscrepancy['kind']>(['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant', 'invented_rule']);
 
 export type ModelCall = (request: ClaudeRequest) => Promise<Pick<ClaudeReply, 'json'> & Partial<Omit<ClaudeReply, 'json'>>>;
 

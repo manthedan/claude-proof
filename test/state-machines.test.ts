@@ -545,6 +545,39 @@ test('formalizeMachine drives clean pass 0, repair degradation keeping best, bud
   const failOut = buildFormalizeOutcome(s3, 5);
   assert.equal(failOut.ok, false);
   assert.equal(failOut.error, 'formalization_failed');
+
+  // Path 4: checkRoundTrip=true routes faithfulness_audit -> round_trip -> spec_teeth -> succeeded
+  let s4 = formalizeMachine.initial({ maxRepairs: 1, checkFaithfulness: true, checkRoundTrip: true });
+  s4 = formalizeMachine.transition(s4, {
+    type: 'PASS_RESULT', wire: { id: 'w0' }, ir: normalizeIR(ir), gate: mkGate(true, true, 0, 0), reply: { model: 'm0', usage: { input: 5, output: 5 }, ms: 1 },
+  });
+  assert.equal(s4.phase, 'abstain');
+  s4 = formalizeMachine.transition(s4, {
+    type: 'ABSTAIN_RESULT', ir: fixture(present(s4.best).ir), finalGate: present(s4.best).gate, added: [], omitted: [], canProbe: true,
+  });
+  assert.equal(s4.phase, 'faithfulness_probe');
+  s4 = formalizeMachine.transition(s4, {
+    type: 'PROBE_RESULT', candidates: [], guardCandidates: 0, foldCandidates: 0, beyondAudit: [], probeTruncated: false,
+  });
+  assert.equal(s4.phase, 'round_trip', 'round_trip must run after faithfulness_probe/audit');
+  const adoptedIr = fixture(present(s4.ir));
+  const adoptedGate = mkGate(true, true, 0, 0);
+  s4 = formalizeMachine.transition(s4, {
+    type: 'ROUNDTRIP_RESULT',
+    roundTripCheck: { ran: true, discrepanciesFound: 1, repaired: true, unresolved: [] },
+    extraUsage: { input: 20, output: 10 },
+    extraCalls: 3,
+    adopted: { ir: adoptedIr, gate: adoptedGate, added: [], omitted: [], reply: { model: 'm-rt', ms: 4 } },
+  });
+  assert.equal(s4.phase, 'spec_teeth');
+  assert.equal(s4.model, 'm-rt');
+  assert.equal(s4.repairLog.at(-1)?.kind, 'roundtrip_repair');
+  s4 = formalizeMachine.transition(s4, { type: 'TEETH_RESULT', specTeeth, diagnostics: [], ir: adoptedIr });
+  assert.equal(s4.phase, 'succeeded');
+  const rtOut = buildFormalizeOutcome(s4, 15);
+  assert.equal(rtOut.ok, true);
+  assert.equal(rtOut.acceptedPass, 1);
+  assert.equal(rtOut.totalCalls, 4);
 });
 
 // --- 10. Cross-machine integration invariants in state.ts -------------------------

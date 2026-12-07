@@ -7,10 +7,13 @@ import { formatValue, renderClause, resolveInitValues, isInitExpr } from './ir.t
 // ---------------------------------------------------------------------------
 // Shared view of the verified model
 // ---------------------------------------------------------------------------
+export type HandoffProvenance = Pick<Provenance, 'faithfulnessAudit' | 'roundTripCheck' | 'specTeeth'>;
+
 export interface BaseSnapshot {
   ir: IR;
   result: CheckedModel;
   vacuity: ReturnType<typeof checkVacuity>;
+  provenance?: HandoffProvenance | null;
   open: string[];
   fixed: Record<string, boolean>;
   worldKey: (assign: Record<string, boolean>) => boolean[];
@@ -22,23 +25,48 @@ export interface BaseSnapshot {
 const STATUS_WORD = { proven: 'PROVEN', bounded: 'BOUNDED', broken: 'BROKEN', ambiguous: 'AMBIGUOUS', error: 'ERROR', incomplete: 'INCOMPLETE' };
 const HARDENING_BLOCKING_VACUITY = new Set(['vacuous_invariant', 'dead_model']);
 
-export function isHardened(result: CheckedModel, vacuity?: ReturnType<typeof checkVacuity> | null) {
+export function resolveHandoffProvenance(sourceIr: IR, opts?: HandoffOptions): HandoffProvenance | null {
+  if (opts && opts.provenance !== undefined) return opts.provenance ?? null;
+  const attached = (sourceIr as IR & { provenance?: HandoffProvenance | null }).provenance;
+  return attached && typeof attached === 'object' ? attached : null;
+}
+
+export function hasBlockingAuditCaveats(provenance?: HandoffProvenance | null): boolean {
+  if (!provenance) return false;
+  if ((provenance.roundTripCheck?.unresolved?.length ?? 0) > 0) return true;
+  const audit = provenance.faithfulnessAudit;
+  if (audit) {
+    const unresolvedCount = Array.isArray(audit.unresolved) && audit.unresolved.length
+      ? audit.unresolved.length
+      : (audit.unverifiedQuotes?.length ?? 0) + (audit.rejected?.length ?? 0);
+    if (unresolvedCount > 0) return true;
+  }
+  if ((provenance.specTeeth?.survivedMutations?.length ?? 0) > 0) return true;
+  return false;
+}
+
+export function isHardened(
+  result: CheckedModel,
+  vacuity?: ReturnType<typeof checkVacuity> | null,
+  provenance?: HandoffProvenance | null,
+) {
   if (!(result.verdict === 'proven' && result.exhaustive && result.complete && !result.truncated && !result.hasEvalErrors)) {
     return false;
   }
   if (result.invariants.some((inv) => inv.vacuous)) return false;
   if (vacuity?.issues.some((i) => HARDENING_BLOCKING_VACUITY.has(i.code))) return false;
+  if (hasBlockingAuditCaveats(provenance)) return false;
   return true;
 }
 
 export interface HandoffOptions extends VerifyOptions {
   omittedSentences?: string[];
   auditWarnings?: string[];
-  provenance?: Pick<Provenance, 'faithfulnessAudit' | 'roundTripCheck'> | null;
+  provenance?: HandoffProvenance | null;
 }
 
-/** Collect unresolved faithfulness and round-trip translation audit caveats for export into SPEC.md. */
-export function collectAuditWarnings(provenance?: Pick<Provenance, 'faithfulnessAudit' | 'roundTripCheck'> | null): string[] {
+/** Collect unresolved faithfulness, round-trip, and mutation-teeth audit caveats for export into SPEC.md. */
+export function collectAuditWarnings(provenance?: HandoffProvenance | null): string[] {
   if (!provenance) return [];
   const out: string[] = [];
   const audit = provenance.faithfulnessAudit;
@@ -64,6 +92,12 @@ export function collectAuditWarnings(provenance?: Pick<Provenance, 'faithfulness
     for (const d of rt.unresolved ?? []) {
       const loc = `${d.ref || 'model'}${d.clauseId ? `, ${d.clauseId}` : ''}`;
       out.push(`Round-trip audit discrepancy (${loc}, ${d.kind}): ${d.detail}`);
+    }
+  }
+  const teeth = provenance.specTeeth;
+  if (teeth) {
+    for (const invId of teeth.survivedMutations ?? []) {
+      out.push(`Mutation check warning (invariant ${invId}): survived all guard-relaxation and effect-perturbation mutants; verify it is not tautological or domain-trapped.`);
     }
   }
   return out;
@@ -92,10 +126,16 @@ function stateLine(ir: IR, state: Record<string, Value>, only: string[] | null =
 
 export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions, contractShort: string) {
   const { ir, result, vacuity, open, status } = baseSnap;
+  const provenance = baseSnap.provenance ?? resolveHandoffProvenance(ir, opts);
   const lines = [];
-  const hardened = isHardened(result, vacuity);
+  const hardened = isHardened(result, vacuity, provenance);
   const vacuityWarnings = vacuity.issues.filter((i) => i.severity !== 'info' && i.code !== 'range_clipped' && i.code !== 'eval_error');
   const blockingVacuity = vacuityWarnings.filter((i) => HARDENING_BLOCKING_VACUITY.has(i.code));
+  const auditWarnings = [...new Set([
+    ...(opts.auditWarnings ?? []),
+    ...collectAuditWarnings(provenance),
+  ].map((s) => mdLine(s)).filter(Boolean))];
+  const blockingAudit = hasBlockingAuditCaveats(provenance);
   const omittedSentences = (opts.omittedSentences ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0);
   const excludedCount = ir.unsupportedClauses.length + omittedSentences.length;
   const unsupportedIds = new Set(ir.unsupportedClauses.map((u) => u.clauseId));
@@ -113,6 +153,7 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
     result.counts.bounded ? `${result.counts.bounded} bounded` : null,
     `${result.counts.proven} proven`,
     blockingVacuity.length ? `${blockingVacuity.length} vacuity issue(s)` : null,
+    blockingAudit ? `${auditWarnings.length || 1} unresolved audit caveat(s)` : null,
   ].filter(Boolean).join(', ');
   lines.push(hardened
     ? (excludedCount > 0
@@ -148,7 +189,7 @@ Checked by Claude Proof: the rules below were compiled to a transition system an
   lines.push('## 2. Open problems');
   lines.push('');
   const problems = result.invariants.filter((v) => v.status !== 'proven');
-  if (!problems.length && !unresolved.length && !result.hasEvalErrors && !vacuityWarnings.length) {
+  if (!problems.length && !unresolved.length && !result.hasEvalErrors && !vacuityWarnings.length && !auditWarnings.length) {
     lines.push(excludedCount > 0
       ? `None in the modeled rules: every modeled invariant is proven and every assumption is resolved. However, ${excludedCount} excluded ${excludedCount === 1 ? 'rule' : 'rules'} in section 3 ${excludedCount === 1 ? 'was' : 'were'} not formalized and ${excludedCount === 1 ? 'requires' : 'require'} separate verification.`
       : 'None. Every invariant is proven and every assumption is resolved.');
@@ -279,6 +320,14 @@ Checked by Claude Proof: the rules below were compiled to a transition system an
       }
       lines.push('');
     }
+    if (auditWarnings.length) {
+      lines.push('### Audit caveats and mutation warnings');
+      lines.push('');
+      for (const w of auditWarnings) {
+        lines.push(`- ${w}`);
+      }
+      lines.push('');
+    }
   }
   lines.push('');
 
@@ -354,10 +403,6 @@ An action cannot fire when its result would leave a variable's declared range. E
     ? `- Unanswered assumptions explored both ways: ${open.map((id) => `\`${id}\``).join(', ')} (${result.branches.length} combinations).`
     : '- No unanswered assumptions: a single model was checked.');
   for (const w of result.warnings) lines.push(`- Warning: ${w.message}`);
-  const auditWarnings = [...new Set([
-    ...(opts.auditWarnings ?? []),
-    ...collectAuditWarnings(opts.provenance),
-  ].map((s) => mdLine(s)).filter(Boolean))];
   if (auditWarnings.length) {
     lines.push('- Translation audit caveats (unresolved — review before implementing):');
     for (const w of auditWarnings) lines.push(`  - ${w}`);

@@ -2,7 +2,8 @@ import type { IR, VerifyOptions, CheckResult, BranchResult } from './types.ts';
 import { verify, leanScore, MAX_STATES, vacuityProbes, referenceCounts } from './solver-core.ts';
 import { replay, cap, narrate } from './simulation.ts';
 import { formatValue, validateIR, resolveInitValues } from './ir.ts';
-import { identifiers, parse } from './expr.ts';
+import { identifiers, parse, evaluate, toSource, ExprError, type Expression } from './expr.ts';
+import { topConjuncts } from './probes.ts';
 
 /**
  * Rank the open assumptions by how many ambiguous invariants hinge on them,
@@ -114,8 +115,95 @@ export function findDistinguishingQuestion(ir: IR, opts: VerifyOptions = {}, res
 }
 
 // ---------------------------------------------------------------------------
-// Vacuity
+// Vacuity & static tautology / non-hinging diagnostics
 // ---------------------------------------------------------------------------
+
+const BOUND_FLIP: Record<string, string> = { '<=': '>=', '<': '>', '>=': '<=', '>': '<' };
+
+function evalConstantNum(node: Expression, params: Record<string, boolean | number>): number | null {
+  for (const id of identifiers(node)) {
+    if (!Object.hasOwn(params, id)) return null;
+  }
+  try {
+    const val = evaluate(node, params);
+    return typeof val === 'number' && Number.isFinite(val) ? val : null;
+  } catch (e) {
+    if (!(e instanceof ExprError)) throw e;
+    return null;
+  }
+}
+
+function isDomainTrappedComparison(
+  node: Expression,
+  varByName: Map<string, IR['vars'][number]>,
+  params: Record<string, boolean | number>,
+): boolean {
+  if (node.t !== 'bin' || !Object.hasOwn(BOUND_FLIP, node.op)) return false;
+  const checkSide = (varNode: Expression, constNode: Expression, op: string) => {
+    if (varNode.t !== 'id') return false;
+    const v = varByName.get(varNode.name);
+    if (!v || v.type !== 'int') return false;
+    const k = evalConstantNum(constNode, params);
+    if (k === null) return false;
+    if (op === '<=') return v.max <= k;
+    if (op === '<') return v.max < k;
+    if (op === '>=') return v.min >= k;
+    if (op === '>') return v.min > k;
+    return false;
+  };
+  return checkSide(node.a, node.b, node.op) || checkSide(node.b, node.a, BOUND_FLIP[node.op]);
+}
+
+function matchActionExclusion(node: Expression): string | null {
+  if (node.t === 'bin' && node.op === '!=') {
+    if (node.a.t === 'id' && node.a.name === 'action' && node.b.t === 'str') return node.b.v;
+    if (node.b.t === 'id' && node.b.name === 'action' && node.a.t === 'str') return node.a.v;
+  }
+  if (node.t === 'un' && node.op === '!' && node.a.t === 'bin' && node.a.op === '==') {
+    if (node.a.a.t === 'id' && node.a.a.name === 'action' && node.a.b.t === 'str') return node.a.b.v;
+    if (node.a.b.t === 'id' && node.a.b.name === 'action' && node.a.a.t === 'str') return node.a.a.v;
+  }
+  return null;
+}
+
+function stripPrevPrefix(ast: Expression, stateful: Set<string>): Expression {
+  switch (ast.t) {
+    case 'id':
+      return ast.name.startsWith('prev_') && stateful.has(ast.name.slice(5))
+        ? { t: 'id', name: ast.name.slice(5) }
+        : ast;
+    case 'un': return { t: 'un', op: ast.op, a: stripPrevPrefix(ast.a, stateful) };
+    case 'bin': return { t: 'bin', op: ast.op, a: stripPrevPrefix(ast.a, stateful), b: stripPrevPrefix(ast.b, stateful) };
+    case 'cond': return { t: 'cond', c: stripPrevPrefix(ast.c, stateful), a: stripPrevPrefix(ast.a, stateful), b: stripPrevPrefix(ast.b, stateful) };
+    case 'call': return { t: 'call', fn: ast.fn, args: ast.args.map((a) => stripPrevPrefix(a, stateful)) };
+    default: return ast;
+  }
+}
+
+function findGuardEchoAction(
+  ast: Expression,
+  actionById: Map<string, IR['actions'][number]>,
+  stateful: Set<string>,
+): string | null {
+  if (ast.t !== 'bin' || ast.op !== '||') return null;
+  let actionId = matchActionExclusion(ast.a);
+  let pred: Expression | null = actionId ? ast.b : null;
+  if (!actionId) {
+    actionId = matchActionExclusion(ast.b);
+    pred = actionId ? ast.a : null;
+  }
+  if (!actionId || !pred) return null;
+  const act = actionById.get(actionId);
+  if (!act) return null;
+  const guardAst = parse(act.guardExpr);
+  const normPred = stripPrevPrefix(pred, stateful);
+  const predSrc = toSource(normPred);
+  if (predSrc === toSource(guardAst)) return actionId;
+  const guardConjSrcs = new Set(topConjuncts(guardAst).map((c) => toSource(c)));
+  const predConjs = topConjuncts(normPred);
+  if (predConjs.length > 0 && predConjs.every((c) => guardConjSrcs.has(toSource(c)))) return actionId;
+  return null;
+}
 
 /**
  * Report models that verify for the wrong reason: actions that never fire,
@@ -193,12 +281,27 @@ export function checkVacuity(ir: IR, opts: VerifyOptions = {}) {
   for (const b of res.branches) for (const e of b.evalErrors) errs.set(e.message, e);
   for (const e of errs.values()) push('warning', 'eval_error', '', `Runtime evaluation error: ${e.message}.`);
 
+  const varByName = new Map(ir.vars.map((v) => [v.name, v]));
+  const actionById = new Map(ir.actions.map((a) => [a.id, a]));
   const terminalsSeen = res.branches.some((b) => b.terminals > 0);
   ir.invariants.forEach((inv, i) => {
     const target = `invariant:${inv.id}`;
-    const ids = [...identifiers(parse(inv.expr))].map((n) => n.replace(/^(prev|next)_/, ''));
+    const parsed = parse(inv.expr);
+    const ids = [...identifiers(parsed)].map((n) => n.replace(/^(prev|next)_/, ''));
     if (!ids.some((n) => stateful.has(n))) {
       push('warning', 'trivial_invariant', target, `Invariant "${inv.id}" does not reference any state variable, so it cannot depend on what the system does.`);
+    }
+    if (inv.kind === 'state') {
+      const conjs = topConjuncts(parsed);
+      if (conjs.length > 0 && conjs.every((c) => isDomainTrappedComparison(c, varByName, res.config.params))) {
+        push('warning', 'domain_trapped_invariant', target, `Invariant "${inv.id}" is trivially entailed by declared variable bounds alone, so the model cannot test whether rules enforce it.`);
+      }
+    }
+    if (inv.kind === 'step') {
+      const echoedAction = findGuardEchoAction(parsed, actionById, stateful);
+      if (echoedAction) {
+        push('warning', 'guard_echo_invariant', target, `Step invariant "${inv.id}" echoes the guard of action "${echoedAction}", so it holds by construction whenever "${echoedAction}" fires.`);
+      }
     }
     const verdict = res.invariants[i];
     if (inv.kind === 'terminal' && !terminalsSeen) {
@@ -214,7 +317,6 @@ export function checkVacuity(ir: IR, opts: VerifyOptions = {}) {
       return;
     }
     if (verdict.status !== 'proven') return;
-    const parsed = parse(inv.expr);
     const probes = vacuityProbes(parsed);
     probes.forEach((p, pi) => {
       let t = 0;
@@ -236,6 +338,19 @@ export function checkVacuity(ir: IR, opts: VerifyOptions = {}) {
   for (const p of ir.params) if (!used.get(p.name)) push('info', 'unused', `param:${p.name}`, `Parameter "${p.name}" is never referenced.`);
   for (const a of ir.assumptions) if (!used.get(a.id)) {
     push('warning', 'unused_assumption', `assumption:${a.id}`, `Assumption "${a.id}" is never referenced, so answering it cannot change any verdict.`);
+  }
+  if (res.exhaustive && !res.hasEvalErrors && !res.truncated && !res.assumptionsTruncated) {
+    const hingedAssumptions = new Set<string>();
+    for (const inv of res.invariants) {
+      for (const h of inv.hinges) hingedAssumptions.add(h.id);
+    }
+    for (const a of ir.assumptions) {
+      if (a.defaultState !== 'unknown') continue;
+      if (!res.branchOn.includes(a.id) || !used.get(a.id)) continue;
+      if (!hingedAssumptions.has(a.id)) {
+        push('warning', 'non_hinging_assumption', `assumption:${a.id}`, `Open assumption "${a.id}" is referenced in the model, but changes zero invariant verdicts across exhaustive exploration.`);
+      }
+    }
   }
 
   return { ok: !issues.some((x) => x.severity === 'error'), issues, result: res };
