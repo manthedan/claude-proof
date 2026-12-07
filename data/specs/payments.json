@@ -1,0 +1,461 @@
+{
+  "id": "payments",
+  "title": "Escrow order refunds and chargeback reversals",
+  "domain": "payments",
+  "order": 0,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "A buyer pays $80 on a card plus a $20 promotional credit toward a $100 escrow order, with webhook deduplication off by default. The merchant can release the order once delivery is confirmed. Support can refund an unreleased order up to $100. The bank may also reverse the payment after a dispute, and can deliver the reversal notice up to 2 times. The buyer must never receive more back than they paid. Disputed chargebacks must be reviewed by a fraud analyst within 5 business days.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-07T04:04:08.809Z",
+    "passes": 2,
+    "usage": {
+      "input": 4033,
+      "output": 6134
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 3,
+      "guardCandidates": 2,
+      "foldCandidates": 1,
+      "converted": [
+        {
+          "candidateId": "f1",
+          "kind": "atomic_fold",
+          "actionId": "refund",
+          "droppedConjunct": null,
+          "assumptionId": "refund_atomic_vs_release",
+          "clauseId": "c3",
+          "question": "Must support's refund check that the order is unreleased and complete the refund in one atomic step, so the merchant cannot release the order partway through?"
+        }
+      ],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0,
+      "ms": 6933
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 1,
+      "truncated": false,
+      "withTeeth": [
+        "release_needs_delivery"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [],
+      "ms": 3
+    }
+  },
+  "ir": {
+    "id": "custom_escrow_order_refunds_and_chargeback_reve",
+    "title": "Escrow order refunds and chargeback reversals",
+    "domain": "payments",
+    "summary": "A buyer funds a $100 escrow order with $80 on a card and a $20 promotional credit. The merchant can release the order, support can refund it, and the bank can reverse the card payment after a dispute. Reversal notices can arrive twice, and webhook deduplication is off by default. The key check is that the buyer never gets back more cash than they paid.",
+    "depth": 10,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "A buyer pays {card_amount} on a card plus a {credit_amount} promotional credit toward a {order_total} escrow order, with webhook deduplication off by default."
+      },
+      {
+        "id": "c2",
+        "text": "The merchant can release the order once delivery is confirmed."
+      },
+      {
+        "id": "c3",
+        "text": "Support can refund an unreleased order up to {refund_cap}."
+      },
+      {
+        "id": "c4",
+        "text": "The bank may also reverse the payment after a dispute, and can deliver the reversal notice up to {max_notices} times."
+      },
+      {
+        "id": "c5",
+        "text": "The buyer must never receive more back than they paid."
+      },
+      {
+        "id": "c6",
+        "text": "Disputed chargebacks must be reviewed by a fraud analyst within 5 business days."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c6",
+        "text": "Disputed chargebacks must be reviewed by a fraud analyst within 5 business days.",
+        "reason": "This deadline is measured in business days and depends on a human analyst. The model has events but no calendar or staff workflow, so this rule is not checked."
+      }
+    ],
+    "vars": [
+      {
+        "name": "delivery_confirmed",
+        "type": "bool",
+        "label": "Delivery confirmed",
+        "init": false,
+        "clauseId": "c2"
+      },
+      {
+        "name": "released",
+        "type": "bool",
+        "label": "Order released to merchant",
+        "init": false,
+        "clauseId": "c2"
+      },
+      {
+        "name": "refunded",
+        "type": "bool",
+        "label": "Order refunded by support",
+        "init": false,
+        "clauseId": "c3"
+      },
+      {
+        "name": "disputed",
+        "type": "bool",
+        "label": "Buyer opened a dispute",
+        "init": false,
+        "clauseId": "c4"
+      },
+      {
+        "name": "notices",
+        "type": "int",
+        "label": "Reversal notices delivered",
+        "init": 0,
+        "min": 0,
+        "max": 2,
+        "clauseId": "c4"
+      },
+      {
+        "name": "cash_back",
+        "type": "int",
+        "label": "Cash returned to buyer ($)",
+        "init": 0,
+        "min": 0,
+        "max": 300,
+        "clauseId": "c5"
+      },
+      {
+        "name": "refund_pending",
+        "type": "bool",
+        "label": "Support refunds the order pending",
+        "init": false,
+        "clauseId": "c3"
+      }
+    ],
+    "params": [
+      {
+        "id": "card_amount",
+        "name": "card_amount",
+        "label": "Amount paid on card",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 80,
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "credit_amount",
+        "name": "credit_amount",
+        "label": "Promotional credit used",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 20,
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "order_total",
+        "name": "order_total",
+        "label": "Escrow order total",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 100,
+        "min": 10,
+        "max": 200,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "dedup_enabled",
+        "name": "dedup_enabled",
+        "label": "Webhook deduplication enabled",
+        "type": "bool",
+        "clauseId": "c1",
+        "value": false
+      },
+      {
+        "id": "refund_cap",
+        "name": "refund_cap",
+        "label": "Maximum support refund",
+        "type": "int",
+        "clauseId": "c3",
+        "value": 100,
+        "min": 0,
+        "max": 200,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "max_notices",
+        "name": "max_notices",
+        "label": "Maximum reversal notice deliveries",
+        "type": "int",
+        "clauseId": "c4",
+        "value": 2,
+        "min": 1,
+        "max": 2,
+        "step": 1,
+        "unit": "times"
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "credit_restored_as_credit",
+        "clauseId": "c3",
+        "label": "Promotional part of a refund goes back as credit",
+        "question": "When support refunds the order, is the promotional-credit portion returned as credit rather than as cash to the card?",
+        "yesLabel": "Only the card-funded part of the refund goes back to the card as cash. The promotional part is restored as credit.",
+        "noLabel": "The whole refund amount is paid back to the card as cash.",
+        "defaultState": "unknown",
+        "lean": true
+      },
+      {
+        "id": "refund_atomic_vs_release",
+        "clauseId": "c3",
+        "label": "Refund atomic against release",
+        "question": "Must support's refund check that the order is unreleased and complete the refund in one atomic step, so the merchant cannot release the order partway through?",
+        "yesLabel": "Refund is atomic; release cannot interleave",
+        "noLabel": "Merchant release may happen between the refund check/payout and the refund commit",
+        "defaultState": "unknown",
+        "lean": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "confirm_delivery",
+        "name": "confirm_delivery",
+        "label": "Delivery is confirmed",
+        "clauseId": "c2",
+        "guardExpr": "!delivery_confirmed",
+        "effects": [
+          {
+            "var": "delivery_confirmed",
+            "expr": "true"
+          }
+        ],
+        "description": "Records that the goods were delivered."
+      },
+      {
+        "id": "release",
+        "name": "release",
+        "label": "Merchant releases the order",
+        "clauseId": "c2",
+        "guardExpr": "delivery_confirmed && !released && !refunded",
+        "effects": [
+          {
+            "var": "released",
+            "expr": "true"
+          }
+        ],
+        "description": "Escrow funds go to the merchant once delivery is confirmed."
+      },
+      {
+        "id": "refund_prepare",
+        "name": "refund_prepare",
+        "label": "Support refunds the order (pending)",
+        "clauseId": "c3",
+        "guardExpr": "!refund_atomic_vs_release && (!released && !refunded) && !refund_pending",
+        "effects": [
+          {
+            "var": "cash_back",
+            "expr": "cash_back + (credit_restored_as_credit ? max(0, min(order_total, refund_cap) - credit_amount) : min(order_total, refund_cap))"
+          },
+          {
+            "var": "refund_pending",
+            "expr": "true"
+          }
+        ],
+        "description": "Begins \"Support refunds the order\" when the step is not atomic, allowing intervening events before completion."
+      },
+      {
+        "id": "refund",
+        "name": "refund",
+        "label": "Support refunds the order",
+        "clauseId": "c3",
+        "guardExpr": "(refund_atomic_vs_release && (!released && !refunded)) || (!refund_atomic_vs_release && refund_pending)",
+        "effects": [
+          {
+            "var": "refunded",
+            "expr": "true"
+          },
+          {
+            "var": "cash_back",
+            "expr": "refund_atomic_vs_release ? (cash_back + (credit_restored_as_credit ? max(0, min(order_total, refund_cap) - credit_amount) : min(order_total, refund_cap))) : cash_back"
+          },
+          {
+            "var": "refund_pending",
+            "expr": "false"
+          }
+        ],
+        "description": "Refunds an unreleased order, up to the refund cap."
+      },
+      {
+        "id": "open_dispute",
+        "name": "open_dispute",
+        "label": "Buyer disputes the card payment",
+        "clauseId": "c4",
+        "guardExpr": "!disputed",
+        "effects": [
+          {
+            "var": "disputed",
+            "expr": "true"
+          }
+        ],
+        "description": "The buyer raises a dispute with the bank."
+      },
+      {
+        "id": "deliver_reversal_notice",
+        "name": "deliver_reversal_notice",
+        "label": "Bank delivers a reversal notice",
+        "clauseId": "c4",
+        "guardExpr": "disputed && notices < max_notices",
+        "effects": [
+          {
+            "var": "notices",
+            "expr": "notices + 1"
+          },
+          {
+            "var": "cash_back",
+            "expr": "cash_back + ((dedup_enabled && notices >= 1) ? 0 : card_amount)"
+          }
+        ],
+        "description": "Each delivered notice reverses the card payment unless deduplication is on and the notice is a repeat. Deliveries are bounded by the notice limit."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "no_over_return",
+        "name": "Buyer never gets back more than they paid",
+        "kind": "state",
+        "english": "The cash returned to the buyer never exceeds the amount they paid on the card.",
+        "clauseId": "c5",
+        "expr": "cash_back <= card_amount"
+      },
+      {
+        "id": "refund_only_unreleased",
+        "name": "Refunds only for unreleased orders",
+        "kind": "step",
+        "english": "A refund is only ever issued for an order that had not been released.",
+        "clauseId": "c3",
+        "expr": "action != 'refund' || !prev_released"
+      },
+      {
+        "id": "release_needs_delivery",
+        "name": "Release requires confirmed delivery",
+        "kind": "step",
+        "english": "The merchant only releases the order after delivery is confirmed.",
+        "clauseId": "c2",
+        "expr": "action != 'release' || prev_delivery_confirmed"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "buyer",
+          "label": "Buyer",
+          "role": "",
+          "vars": [
+            "cash_back",
+            "disputed"
+          ]
+        },
+        {
+          "id": "escrow_order",
+          "label": "Escrow Order",
+          "role": "",
+          "vars": [
+            "delivery_confirmed",
+            "released",
+            "refunded"
+          ]
+        },
+        {
+          "id": "support",
+          "label": "Support Desk",
+          "role": "",
+          "vars": [
+            "refund_pending"
+          ]
+        },
+        {
+          "id": "bank",
+          "label": "Card Bank",
+          "role": "",
+          "vars": [
+            "notices"
+          ]
+        },
+        {
+          "id": "merchant",
+          "label": "Merchant",
+          "role": "",
+          "vars": []
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "confirm_delivery",
+          "from": "merchant",
+          "to": "escrow_order",
+          "label": "confirm delivery",
+          "kind": "flow"
+        },
+        {
+          "actionId": "release",
+          "from": "escrow_order",
+          "to": "merchant",
+          "label": "release funds to merchant",
+          "kind": "flow"
+        },
+        {
+          "actionId": "refund_prepare",
+          "from": "support",
+          "to": "support",
+          "label": "begin pending refund",
+          "kind": "flow"
+        },
+        {
+          "actionId": "refund",
+          "from": "support",
+          "to": "buyer",
+          "label": "refund order to buyer",
+          "kind": "flow"
+        },
+        {
+          "actionId": "open_dispute",
+          "from": "buyer",
+          "to": "bank",
+          "label": "dispute card payment",
+          "kind": "flow"
+        },
+        {
+          "actionId": "deliver_reversal_notice",
+          "from": "bank",
+          "to": "buyer",
+          "label": "reverse card payment",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

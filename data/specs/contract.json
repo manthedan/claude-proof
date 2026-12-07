@@ -1,0 +1,285 @@
+{
+  "id": "contract",
+  "title": "Prepaid milestone with termination and late acceptance",
+  "domain": "contract",
+  "order": 4,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "A customer prepays a $100 milestone with a 3-day cure period and post-termination acceptance blocking off by default. The contractor may claim the milestone when the customer accepts delivery. The customer may terminate before acceptance and recover the $100 prepayment. An acceptance already in the mail can still be recorded after termination. The parties together must never receive more than the amount deposited. Termination notices must be delivered by certified mail with a 30-day calendar notice period.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-07T04:07:04.266Z",
+    "passes": 1,
+    "usage": {
+      "input": 2548,
+      "output": 3575
+    },
+    "faithfulnessAudit": {
+      "ran": false,
+      "candidates": 0,
+      "guardCandidates": 0,
+      "foldCandidates": 0,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 0,
+      "truncated": false,
+      "withTeeth": [],
+      "survivedMutations": [],
+      "inconclusive": [],
+      "ms": 0
+    }
+  },
+  "ir": {
+    "id": "custom_prepaid_milestone_with_termination_and_l",
+    "title": "Prepaid milestone with termination and late acceptance",
+    "domain": "contracts",
+    "summary": "A customer prepays a milestone. The contractor can claim it after acceptance, and the customer can terminate before acceptance and recover the prepayment. An acceptance already in the mail can still be recorded after termination unless post-termination blocking is switched on. With blocking off by default, the model can reach a state where both parties are paid.",
+    "depth": 6,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "A customer prepays a {deposit} milestone with a 3-day cure period and post-termination acceptance blocking off by default."
+      },
+      {
+        "id": "c2",
+        "text": "The contractor may claim the milestone when the customer accepts delivery."
+      },
+      {
+        "id": "c3",
+        "text": "The customer may terminate before acceptance and recover the {deposit} prepayment."
+      },
+      {
+        "id": "c4",
+        "text": "An acceptance already in the mail can still be recorded after termination."
+      },
+      {
+        "id": "c5",
+        "text": "The parties together must never receive more than the amount deposited."
+      },
+      {
+        "id": "c6",
+        "text": "Termination notices must be delivered by certified mail with a 30-day calendar notice period."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c1",
+        "text": "A customer prepays a $100 milestone with a 3-day cure period and post-termination acceptance blocking off by default.",
+        "reason": "The 3-day cure period depends on elapsed calendar time, and the model has no clock. Only the prepayment and the blocking switch are modelled."
+      },
+      {
+        "clauseId": "c6",
+        "text": "Termination notices must be delivered by certified mail with a 30-day calendar notice period.",
+        "reason": "The delivery method and the calendar notice period involve postal mechanics and wall-clock time, which this model cannot represent."
+      }
+    ],
+    "vars": [
+      {
+        "name": "acceptance_mailed",
+        "type": "bool",
+        "label": "Acceptance sent by mail",
+        "init": false,
+        "clauseId": "c4"
+      },
+      {
+        "name": "accepted",
+        "type": "bool",
+        "label": "Acceptance recorded",
+        "init": false,
+        "clauseId": "c2"
+      },
+      {
+        "name": "terminated",
+        "type": "bool",
+        "label": "Contract terminated",
+        "init": false,
+        "clauseId": "c3"
+      },
+      {
+        "name": "contractor_paid",
+        "type": "int",
+        "label": "Paid to contractor ($)",
+        "init": 0,
+        "min": 0,
+        "max": 200,
+        "clauseId": "c2"
+      },
+      {
+        "name": "customer_refund",
+        "type": "int",
+        "label": "Refunded to customer ($)",
+        "init": 0,
+        "min": 0,
+        "max": 200,
+        "clauseId": "c3"
+      }
+    ],
+    "params": [
+      {
+        "id": "deposit",
+        "name": "deposit",
+        "label": "Milestone prepayment",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 100,
+        "min": 10,
+        "max": 200,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "block_post_termination_acceptance",
+        "name": "block_post_termination_acceptance",
+        "label": "Block acceptance after termination",
+        "type": "bool",
+        "clauseId": "c1",
+        "value": false
+      }
+    ],
+    "assumptions": [],
+    "actions": [
+      {
+        "id": "mail_acceptance",
+        "name": "mail_acceptance",
+        "label": "Customer mails acceptance",
+        "clauseId": "c4",
+        "guardExpr": "!acceptance_mailed && !accepted && !terminated",
+        "effects": [
+          {
+            "var": "acceptance_mailed",
+            "expr": "true"
+          }
+        ],
+        "description": "The customer sends an acceptance of delivery that is now in the mail."
+      },
+      {
+        "id": "record_acceptance",
+        "name": "record_acceptance",
+        "label": "Acceptance is recorded",
+        "clauseId": "c4",
+        "guardExpr": "acceptance_mailed && !accepted && (!terminated || !block_post_termination_acceptance)",
+        "effects": [
+          {
+            "var": "accepted",
+            "expr": "true"
+          }
+        ],
+        "description": "A mailed acceptance is recorded. It can be recorded even after termination unless blocking is switched on."
+      },
+      {
+        "id": "terminate",
+        "name": "terminate",
+        "label": "Customer terminates and recovers prepayment",
+        "clauseId": "c3",
+        "guardExpr": "!terminated && !accepted",
+        "effects": [
+          {
+            "var": "terminated",
+            "expr": "true"
+          },
+          {
+            "var": "customer_refund",
+            "expr": "customer_refund + deposit"
+          }
+        ],
+        "description": "Before acceptance is recorded, the customer terminates and recovers the prepayment."
+      },
+      {
+        "id": "claim",
+        "name": "claim",
+        "label": "Contractor claims milestone",
+        "clauseId": "c2",
+        "guardExpr": "accepted && contractor_paid == 0",
+        "effects": [
+          {
+            "var": "contractor_paid",
+            "expr": "contractor_paid + deposit"
+          }
+        ],
+        "description": "Once acceptance is recorded, the contractor claims the milestone payment once."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "no_overpayment",
+        "name": "Payouts never exceed the deposit",
+        "kind": "state",
+        "english": "The amount paid to the contractor plus the amount refunded to the customer is never more than the deposit.",
+        "clauseId": "c5",
+        "expr": "contractor_paid + customer_refund <= deposit"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "customer",
+          "label": "Customer",
+          "role": "",
+          "vars": [
+            "acceptance_mailed",
+            "customer_refund"
+          ]
+        },
+        {
+          "id": "contract",
+          "label": "Milestone Contract",
+          "role": "",
+          "vars": [
+            "accepted",
+            "terminated"
+          ]
+        },
+        {
+          "id": "contractor",
+          "label": "Contractor",
+          "role": "",
+          "vars": [
+            "contractor_paid"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "mail_acceptance",
+          "from": "customer",
+          "to": "contract",
+          "label": "mails acceptance",
+          "kind": "flow"
+        },
+        {
+          "actionId": "record_acceptance",
+          "from": "contract",
+          "to": "contract",
+          "label": "records mailed acceptance",
+          "kind": "flow"
+        },
+        {
+          "actionId": "terminate",
+          "from": "customer",
+          "to": "contract",
+          "label": "terminates and recovers prepayment",
+          "kind": "flow"
+        },
+        {
+          "actionId": "claim",
+          "from": "contractor",
+          "to": "contract",
+          "label": "claims milestone payment",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

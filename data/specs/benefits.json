@@ -1,0 +1,420 @@
+{
+  "id": "benefits",
+  "title": "Quarterly covered visits with reservations and late claims",
+  "domain": "benefits",
+  "order": 2,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "Each member receives 2 covered visits per quarter, with strict late-claim rejection off by default. A clinic can reserve a covered visit before the appointment and claim it after treatment. Canceling a reservation restores the visit. A clinic may submit a late claim for a canceled appointment if treatment actually happened. The plan must never pay for more than 2 visits per member per quarter. Clinics must retain signed patient treatment records for seven years for compliance audits.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-07T04:05:55.233Z",
+    "passes": 2,
+    "usage": {
+      "input": 5710,
+      "output": 7583
+    },
+    "faithfulnessAudit": {
+      "ran": false,
+      "candidates": 0,
+      "guardCandidates": 0,
+      "foldCandidates": 0,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 1,
+      "truncated": false,
+      "withTeeth": [
+        "claim_needs_treatment"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [],
+      "ms": 124
+    }
+  },
+  "ir": {
+    "id": "custom_quarterly_covered_visits_with_reservatio",
+    "title": "Quarterly covered visits with reservations and late claims",
+    "domain": "health insurance",
+    "summary": "Members get a quarterly quota of covered visits. Clinics reserve visits, then claim them after treatment. Cancelling restores the visit, but a clinic can still late-claim a cancelled appointment that was actually treated. The model checks whether payments stay within the quarterly cap.",
+    "depth": 16,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "Each member receives {quota} covered visits per quarter, with strict late-claim rejection off by default."
+      },
+      {
+        "id": "c2",
+        "text": "A clinic can reserve a covered visit before the appointment and claim it after treatment."
+      },
+      {
+        "id": "c3",
+        "text": "Canceling a reservation restores the visit."
+      },
+      {
+        "id": "c4",
+        "text": "A clinic may submit a late claim for a canceled appointment if treatment actually happened."
+      },
+      {
+        "id": "c5",
+        "text": "The plan must never pay for more than {pay_cap} visits per member per quarter."
+      },
+      {
+        "id": "c6",
+        "text": "Clinics must retain signed patient treatment records for seven years for compliance audits."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c6",
+        "text": "Clinics must retain signed patient treatment records for seven years for compliance audits.",
+        "reason": "Record retention over calendar years and compliance audits are outside the model. It has no clock and no record storage."
+      }
+    ],
+    "vars": [
+      {
+        "name": "available",
+        "type": "int",
+        "label": "Covered visits remaining",
+        "init": "quota",
+        "min": 0,
+        "max": 4,
+        "clauseId": "c1"
+      },
+      {
+        "name": "reserved",
+        "type": "int",
+        "label": "Reserved, not yet treated",
+        "init": 0,
+        "min": 0,
+        "max": 4,
+        "clauseId": "c2"
+      },
+      {
+        "name": "treated",
+        "type": "int",
+        "label": "Treated, awaiting claim",
+        "init": 0,
+        "min": 0,
+        "max": 4,
+        "clauseId": "c2"
+      },
+      {
+        "name": "cancels",
+        "type": "int",
+        "label": "Cancellations made (bounded)",
+        "init": 0,
+        "min": 0,
+        "max": 2,
+        "clauseId": "c3"
+      },
+      {
+        "name": "canceled_open",
+        "type": "int",
+        "label": "Cancelled appointments not treated",
+        "init": 0,
+        "min": 0,
+        "max": 2,
+        "clauseId": "c3"
+      },
+      {
+        "name": "canceled_treated",
+        "type": "int",
+        "label": "Cancelled appointments treated anyway",
+        "init": 0,
+        "min": 0,
+        "max": 2,
+        "clauseId": "c4"
+      },
+      {
+        "name": "paid",
+        "type": "int",
+        "label": "Visits paid by plan",
+        "init": 0,
+        "min": 0,
+        "max": 6,
+        "clauseId": "c5"
+      }
+    ],
+    "params": [
+      {
+        "id": "quota",
+        "name": "quota",
+        "label": "Covered visits per quarter",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 2,
+        "min": 1,
+        "max": 4,
+        "step": 1,
+        "unit": "visits"
+      },
+      {
+        "id": "strict_late",
+        "name": "strict_late",
+        "label": "Strict late-claim rejection",
+        "type": "bool",
+        "clauseId": "c1",
+        "value": false
+      },
+      {
+        "id": "pay_cap",
+        "name": "pay_cap",
+        "label": "Maximum paid visits per quarter",
+        "type": "int",
+        "clauseId": "c5",
+        "value": 2,
+        "min": 1,
+        "max": 4,
+        "step": 1,
+        "unit": "visits"
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "late_claim_consumes_visit",
+        "clauseId": "c4",
+        "label": "Late claims use up a covered visit",
+        "question": "Does a late claim for a cancelled appointment take a covered visit back out of the member's remaining quota (and require one to be available)?",
+        "yesLabel": "A late claim needs a remaining covered visit and uses it up.",
+        "noLabel": "A late claim is paid regardless of the remaining quota, even though the cancellation already restored the visit.",
+        "defaultState": "unknown",
+        "lean": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "reserve",
+        "name": "reserve",
+        "label": "Clinic reserves a covered visit",
+        "clauseId": "c2",
+        "guardExpr": "available > 0",
+        "effects": [
+          {
+            "var": "available",
+            "expr": "available - 1"
+          },
+          {
+            "var": "reserved",
+            "expr": "reserved + 1"
+          }
+        ],
+        "description": "Reserves a covered visit before the appointment."
+      },
+      {
+        "id": "treat",
+        "name": "treat",
+        "label": "Patient is treated",
+        "clauseId": "c2",
+        "guardExpr": "reserved > 0",
+        "effects": [
+          {
+            "var": "reserved",
+            "expr": "reserved - 1"
+          },
+          {
+            "var": "treated",
+            "expr": "treated + 1"
+          }
+        ],
+        "description": "The reserved appointment takes place."
+      },
+      {
+        "id": "claim",
+        "name": "claim",
+        "label": "Clinic claims a treated visit",
+        "clauseId": "c2",
+        "guardExpr": "treated > 0",
+        "effects": [
+          {
+            "var": "treated",
+            "expr": "treated - 1"
+          },
+          {
+            "var": "paid",
+            "expr": "paid + 1"
+          }
+        ],
+        "description": "The plan pays for the treated visit."
+      },
+      {
+        "id": "cancel",
+        "name": "cancel",
+        "label": "Reservation is cancelled",
+        "clauseId": "c3",
+        "guardExpr": "reserved > 0 && cancels < 2",
+        "effects": [
+          {
+            "var": "reserved",
+            "expr": "reserved - 1"
+          },
+          {
+            "var": "available",
+            "expr": "available + 1"
+          },
+          {
+            "var": "cancels",
+            "expr": "cancels + 1"
+          },
+          {
+            "var": "canceled_open",
+            "expr": "canceled_open + 1"
+          }
+        ],
+        "description": "Restores the visit to the member. Capped at two cancellations to keep the model finite."
+      },
+      {
+        "id": "treat_canceled",
+        "name": "treat_canceled",
+        "label": "Cancelled appointment is treated anyway",
+        "clauseId": "c4",
+        "guardExpr": "canceled_open > 0",
+        "effects": [
+          {
+            "var": "canceled_open",
+            "expr": "canceled_open - 1"
+          },
+          {
+            "var": "canceled_treated",
+            "expr": "canceled_treated + 1"
+          }
+        ],
+        "description": "Treatment actually happens for an appointment whose reservation was cancelled."
+      },
+      {
+        "id": "late_claim",
+        "name": "late_claim",
+        "label": "Clinic submits a late claim",
+        "clauseId": "c4",
+        "guardExpr": "canceled_treated > 0 && !strict_late && (late_claim_consumes_visit ? available > 0 : true)",
+        "effects": [
+          {
+            "var": "canceled_treated",
+            "expr": "canceled_treated - 1"
+          },
+          {
+            "var": "paid",
+            "expr": "paid + 1"
+          },
+          {
+            "var": "available",
+            "expr": "late_claim_consumes_visit ? available - 1 : available"
+          }
+        ],
+        "description": "Pays a cancelled but treated appointment. Rejected when strict late-claim rejection is on."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "pay_within_cap",
+        "name": "Payments never exceed the quarterly cap",
+        "kind": "state",
+        "english": "The plan never pays for more visits than the per-quarter cap.",
+        "clauseId": "c5",
+        "expr": "paid <= pay_cap"
+      },
+      {
+        "id": "claim_needs_treatment",
+        "name": "Claims follow treatment",
+        "kind": "step",
+        "english": "A regular claim is only paid for a visit that was treated.",
+        "clauseId": "c2",
+        "expr": "action != 'claim' || prev_treated > 0"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "member_quota",
+          "label": "Member Visit Quota",
+          "role": "",
+          "vars": [
+            "available"
+          ]
+        },
+        {
+          "id": "clinic_appointments",
+          "label": "Clinic Appointments",
+          "role": "",
+          "vars": [
+            "reserved",
+            "treated"
+          ]
+        },
+        {
+          "id": "cancellation_log",
+          "label": "Cancellation Log",
+          "role": "",
+          "vars": [
+            "cancels",
+            "canceled_open",
+            "canceled_treated"
+          ]
+        },
+        {
+          "id": "plan_ledger",
+          "label": "Plan Payment Ledger",
+          "role": "",
+          "vars": [
+            "paid"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "reserve",
+          "from": "member_quota",
+          "to": "clinic_appointments",
+          "label": "reserve covered visit",
+          "kind": "flow"
+        },
+        {
+          "actionId": "treat",
+          "from": "clinic_appointments",
+          "to": "clinic_appointments",
+          "label": "treat reserved patient",
+          "kind": "flow"
+        },
+        {
+          "actionId": "claim",
+          "from": "clinic_appointments",
+          "to": "plan_ledger",
+          "label": "claim treated visit",
+          "kind": "flow"
+        },
+        {
+          "actionId": "cancel",
+          "from": "clinic_appointments",
+          "to": "member_quota",
+          "label": "cancel and restore visit",
+          "kind": "flow"
+        },
+        {
+          "actionId": "treat_canceled",
+          "from": "cancellation_log",
+          "to": "cancellation_log",
+          "label": "treat cancelled appointment",
+          "kind": "flow"
+        },
+        {
+          "actionId": "late_claim",
+          "from": "cancellation_log",
+          "to": "plan_ledger",
+          "label": "submit late claim",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

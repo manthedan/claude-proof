@@ -1,0 +1,312 @@
+{
+  "id": "accounting",
+  "title": "Accounting period close and post-close reversals",
+  "domain": "accounting",
+  "order": 3,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "A bookkeeper may post up to 2 invoices of $40 each to an open accounting period, with post-close reversal blocking off by default. Closing the period locks its reported total. A supervisor may reverse a duplicate invoice after close, and reversals are dated to the original invoice. A closed period’s reported total must never change. Post-close adjustments require written supervisor sign-off explaining the business justification.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-07T04:06:31.146Z",
+    "passes": 2,
+    "usage": {
+      "input": 3257,
+      "output": 3889
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 1,
+      "guardCandidates": 1,
+      "foldCandidates": 0,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0,
+      "ms": 3977
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 1,
+      "truncated": false,
+      "withTeeth": [
+        "reversal_needs_signoff"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [],
+      "ms": 1
+    }
+  },
+  "ir": {
+    "id": "custom_accounting_period_close_and_post_close_r",
+    "title": "Accounting period close and post-close reversals",
+    "domain": "accounting",
+    "summary": "Invoices are posted to an open period, which is then closed and its total locked. A supervisor may later reverse a duplicate invoice, backdated to the closed period. With the blocking switch off by default, this changes the locked total.",
+    "depth": 8,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "A bookkeeper may post up to {max_invoices} invoices of {invoice_amount} each to an open accounting period, with post-close reversal blocking off by default."
+      },
+      {
+        "id": "c2",
+        "text": "Closing the period locks its reported total."
+      },
+      {
+        "id": "c3",
+        "text": "A supervisor may reverse a duplicate invoice after close, and reversals are dated to the original invoice."
+      },
+      {
+        "id": "c4",
+        "text": "A closed period’s reported total must never change."
+      },
+      {
+        "id": "c5",
+        "text": "Post-close adjustments require written supervisor sign-off explaining the business justification."
+      }
+    ],
+    "unsupportedClauses": [],
+    "vars": [
+      {
+        "name": "posted",
+        "type": "int",
+        "label": "Invoices posted",
+        "init": 0,
+        "min": 0,
+        "max": 4,
+        "clauseId": "c1"
+      },
+      {
+        "name": "period_total",
+        "type": "int",
+        "label": "Period reported total ($)",
+        "init": 0,
+        "min": 0,
+        "max": 200,
+        "clauseId": "c1"
+      },
+      {
+        "name": "closed",
+        "type": "bool",
+        "label": "Period closed",
+        "init": false,
+        "clauseId": "c2"
+      },
+      {
+        "name": "locked_total",
+        "type": "int",
+        "label": "Total locked at close ($)",
+        "init": 0,
+        "min": 0,
+        "max": 200,
+        "clauseId": "c2"
+      },
+      {
+        "name": "reversals",
+        "type": "int",
+        "label": "Post-close reversals",
+        "init": 0,
+        "min": 0,
+        "max": 4,
+        "clauseId": "c3"
+      },
+      {
+        "name": "signed_off",
+        "type": "bool",
+        "label": "Written supervisor sign-off given",
+        "init": false,
+        "clauseId": "c5"
+      }
+    ],
+    "params": [
+      {
+        "id": "max_invoices",
+        "name": "max_invoices",
+        "label": "Maximum invoices per period",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 2,
+        "min": 1,
+        "max": 4,
+        "step": 1,
+        "unit": "invoices"
+      },
+      {
+        "id": "invoice_amount",
+        "name": "invoice_amount",
+        "label": "Invoice amount",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 40,
+        "min": 10,
+        "max": 50,
+        "step": 10,
+        "unit": "$"
+      },
+      {
+        "id": "block_post_close_reversal",
+        "name": "block_post_close_reversal",
+        "label": "Block post-close reversals",
+        "type": "bool",
+        "clauseId": "c1",
+        "value": false
+      }
+    ],
+    "assumptions": [],
+    "actions": [
+      {
+        "id": "post_invoice",
+        "name": "post_invoice",
+        "label": "Bookkeeper posts an invoice",
+        "clauseId": "c1",
+        "guardExpr": "!closed && posted < max_invoices",
+        "effects": [
+          {
+            "var": "posted",
+            "expr": "posted + 1"
+          },
+          {
+            "var": "period_total",
+            "expr": "period_total + invoice_amount"
+          }
+        ],
+        "description": "Adds one invoice to the open period, up to the stated limit."
+      },
+      {
+        "id": "close_period",
+        "name": "close_period",
+        "label": "Close the period",
+        "clauseId": "c2",
+        "guardExpr": "!closed",
+        "effects": [
+          {
+            "var": "closed",
+            "expr": "true"
+          },
+          {
+            "var": "locked_total",
+            "expr": "period_total"
+          }
+        ],
+        "description": "Closes the period and records the locked reported total."
+      },
+      {
+        "id": "supervisor_sign_off",
+        "name": "supervisor_sign_off",
+        "label": "Supervisor gives written sign-off",
+        "clauseId": "c5",
+        "guardExpr": "closed && !signed_off",
+        "effects": [
+          {
+            "var": "signed_off",
+            "expr": "true"
+          }
+        ],
+        "description": "The supervisor gives written sign-off for a post-close adjustment."
+      },
+      {
+        "id": "reverse_duplicate",
+        "name": "reverse_duplicate",
+        "label": "Supervisor reverses a duplicate invoice",
+        "clauseId": "c3",
+        "guardExpr": "closed && !block_post_close_reversal && signed_off && posted >= 2 && reversals < posted - 1",
+        "effects": [
+          {
+            "var": "reversals",
+            "expr": "reversals + 1"
+          },
+          {
+            "var": "period_total",
+            "expr": "period_total - invoice_amount"
+          }
+        ],
+        "description": "Reverses a duplicate invoice after close. The reversal is dated to the original invoice's period, so the closed period's total drops. A duplicate needs at least two posted invoices, and one original must remain."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "closed_total_unchanged",
+        "name": "Closed period total never changes",
+        "kind": "state",
+        "english": "Once the period is closed, its reported total equals the total locked at close.",
+        "clauseId": "c4",
+        "expr": "!closed || period_total == locked_total"
+      },
+      {
+        "id": "reversal_needs_signoff",
+        "name": "Post-close adjustment requires sign-off",
+        "kind": "step",
+        "english": "A post-close reversal only happens after written supervisor sign-off.",
+        "clauseId": "c5",
+        "expr": "action != 'reverse_duplicate' || prev_signed_off"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "bookkeeper",
+          "label": "Bookkeeper",
+          "role": "",
+          "vars": []
+        },
+        {
+          "id": "ledger_period",
+          "label": "Accounting Period Ledger",
+          "role": "",
+          "vars": [
+            "posted",
+            "period_total",
+            "closed",
+            "locked_total"
+          ]
+        },
+        {
+          "id": "supervisor",
+          "label": "Supervisor",
+          "role": "",
+          "vars": [
+            "reversals",
+            "signed_off"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "post_invoice",
+          "from": "bookkeeper",
+          "to": "ledger_period",
+          "label": "posts invoice",
+          "kind": "flow"
+        },
+        {
+          "actionId": "close_period",
+          "from": "ledger_period",
+          "to": "ledger_period",
+          "label": "closes period and locks total",
+          "kind": "flow"
+        },
+        {
+          "actionId": "supervisor_sign_off",
+          "from": "supervisor",
+          "to": "supervisor",
+          "label": "gives written sign-off",
+          "kind": "flow"
+        },
+        {
+          "actionId": "reverse_duplicate",
+          "from": "supervisor",
+          "to": "ledger_period",
+          "label": "reverses duplicate into closed period",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}
