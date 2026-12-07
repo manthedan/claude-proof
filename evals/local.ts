@@ -17,7 +17,8 @@ import { STRESS_CASES } from './stress-cases.ts';
 import { ExprError, check as checkExpr, evaluate, parse } from '../shared/expr.ts';
 import { MAX_BRANCH_ASSUMPTIONS, normalizeIR, validateIR } from '../shared/ir.ts';
 import { applyEdits, findDistinguishingQuestion, proposeFix, replay, verify } from '../shared/solver.ts';
-import { reconcile, type BackendResult, type ReconcileVerdict } from '../shared/algebra.ts';
+import { reconcileZ3 } from '../scripts/z3-runner.ts';
+import type { BackendResult, ReconcileVerdict } from '../shared/algebra.ts';
 import { abstainOnUnaccounted, runGate } from '../shared/gate.ts';
 import { generateHandoff } from '../shared/codegen.ts';
 import { PRESETS } from '../shared/presets/index.ts';
@@ -709,16 +710,6 @@ function codegenChecks(t: ReturnType<typeof createSuite>, { outDir, py }: { outD
       const borrowedHorizon = Array.isArray(out.horizon) && out.horizon.includes('recorded');
       const reconciledPerInv: Record<string, string> = {};
       for (const inv of jsRes.invariants) {
-        const invPartiallyBroken = inv.status === 'broken'
-          && inv.brokenIn < inv.branches
-          && !jsRes.assumptionsTruncated && !jsRes.rangeClipped && !jsRes.hasEvalErrors;
-        const jsItem: BackendResult = {
-          backend: 'js-bfs',
-          verdict: inv.status as ReconcileVerdict,
-          basis: inv.status === 'bounded' || !jsRes.exhaustive ? 'bounded' : 'exhaustive',
-          ...(invPartiallyBroken ? { partiallyBroken: true } : {}),
-          ...(inv.violation ? { witness: inv.violation.steps } : {}),
-        };
         const z3Verdict = out.verdicts[inv.id];
         const isInd = Boolean(out.inductive && Object.hasOwn(out.inductive, inv.id));
         const z3Item: BackendResult = {
@@ -726,25 +717,15 @@ function codegenChecks(t: ReturnType<typeof createSuite>, { outDir, py }: { outD
           verdict: z3Verdict,
           basis: isInd ? 'inductive' : (borrowedHorizon || out.depth_limited_worlds > 0 || out.range_clipped_worlds > 0) ? 'bounded' : 'exhaustive',
         };
-        reconciledPerInv[inv.id] = reconcile([jsItem, z3Item]).verdict;
+        reconciledPerInv[inv.id] = reconcileZ3(jsRes, inv, z3Item, inv.status !== 'bounded' && jsRes.exhaustive).verdict;
       }
       assert.deepEqual(reconciledPerInv, c.expect.invariants, `${c.id}: reconciled per-invariant verdicts`);
       const z3Overall = overallOf(Object.values(out.verdicts));
       const anyInductive = Boolean(out.inductive && Object.keys(out.inductive).length > 0);
-      const brokenInvs = jsRes.invariants.filter((v) => v.status === 'broken');
-      const overallPartiallyBroken = jsRes.verdict === 'broken'
-        && brokenInvs.length > 0
-        && brokenInvs.every((v) => v.brokenIn < v.branches)
-        && !jsRes.assumptionsTruncated && !jsRes.rangeClipped && !jsRes.hasEvalErrors;
-      const overallReconciled = reconcile([
-        {
-          backend: 'js-bfs',
-          verdict: jsRes.verdict as ReconcileVerdict,
-          basis: jsRes.exhaustive ? 'exhaustive' : 'bounded',
-          ...(overallPartiallyBroken ? { partiallyBroken: true } : {}),
-        },
-        { backend: anyInductive ? 'z3-kinduction' : 'z3-bmc', verdict: z3Overall, basis: anyInductive ? 'inductive' : (borrowedHorizon || out.depth_limited_worlds > 0 || out.range_clipped_worlds > 0) ? 'bounded' : 'exhaustive' },
-      ]);
+      const overallReconciled = reconcileZ3(jsRes, null, {
+        backend: anyInductive ? 'z3-kinduction' : 'z3-bmc', verdict: z3Overall,
+        basis: anyInductive ? 'inductive' : (borrowedHorizon || out.depth_limited_worlds > 0 || out.range_clipped_worlds > 0) ? 'bounded' : 'exhaustive',
+      }, jsRes.exhaustive);
       assert.equal(overallReconciled.verdict, c.expect.verdict, `${c.id}: reconciled overall verdict`);
       return out.strategies.join(' + ');
     });

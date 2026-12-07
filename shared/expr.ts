@@ -409,7 +409,7 @@ function gcdBig(a: bigint, b: bigint): bigint {
   return x;
 }
 
-function makeRat(num: bigint, den = 1n): Rat {
+export function reduceRational(num: bigint, den = 1n): Rat {
   if (den === 0n) throw new ExprError('division by zero');
   if (num === 0n) return { num: 0n, den: 1n };
   let n = num;
@@ -431,7 +431,7 @@ function ratFromString(raw: string): Rat {
   if (neg) digits = -digits;
   const shift = exp - fracPart.length;
   if (shift >= 0) return { num: digits * (10n ** BigInt(shift)), den: 1n };
-  return makeRat(digits, 10n ** BigInt(-shift));
+  return reduceRational(digits, 10n ** BigInt(-shift));
 }
 
 function ratFromNumber(v: number): Rat {
@@ -442,22 +442,22 @@ function ratFromNumber(v: number): Rat {
 
 function ratAdd(a: Rat, b: Rat): Rat {
   if (a.den === 1n && b.den === 1n) return { num: a.num + b.num, den: 1n };
-  return makeRat(a.num * b.den + b.num * a.den, a.den * b.den);
+  return reduceRational(a.num * b.den + b.num * a.den, a.den * b.den);
 }
 
 function ratSub(a: Rat, b: Rat): Rat {
   if (a.den === 1n && b.den === 1n) return { num: a.num - b.num, den: 1n };
-  return makeRat(a.num * b.den - b.num * a.den, a.den * b.den);
+  return reduceRational(a.num * b.den - b.num * a.den, a.den * b.den);
 }
 
 function ratMul(a: Rat, b: Rat): Rat {
   if (a.den === 1n && b.den === 1n) return { num: a.num * b.num, den: 1n };
-  return makeRat(a.num * b.num, a.den * b.den);
+  return reduceRational(a.num * b.num, a.den * b.den);
 }
 
 function ratDiv(a: Rat, b: Rat): Rat {
   if (b.num === 0n) throw new ExprError('division by zero');
-  return makeRat(a.num * b.den, a.den * b.num);
+  return reduceRational(a.num * b.den, a.den * b.num);
 }
 
 function ratFloorBig(a: Rat): bigint {

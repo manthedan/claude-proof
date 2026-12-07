@@ -375,6 +375,21 @@ const composerEditableHandlers: EventHandlers<ComposerState, ComposerEvent, Effe
   }),
 };
 
+const composerPendingHandlers: EventHandlers<ComposerState, ComposerEvent, Effect> = {
+  COMPLETE_FORMALIZE: (state, { reqId }) => {
+    if (reqId !== state.reqId) return null;
+    return withBusy({ ...state, phase: 'idle', text: '', error: null, diagnostics: null, log: null });
+  },
+  FAIL_FORMALIZE: (state, { reqId, error = null, diagnostics = null, log = null }) => {
+    if (reqId !== state.reqId) return null;
+    return withBusy({ ...state, phase: error ? 'error' : 'idle', error, diagnostics, log });
+  },
+  CANCEL_FORMALIZE: (state) => ({
+    state: withBusy({ ...state, phase: 'idle' }),
+    effects: [{ type: 'abortFormalize' }],
+  }),
+};
+
 export const composerMachine = defineMachine<ComposerState, ComposerEvent, void, Effect>({
   id: 'composer',
   stateKey: 'phase',
@@ -396,33 +411,9 @@ export const composerMachine = defineMachine<ComposerState, ComposerEvent, void,
         if (reqId !== state.reqId) return null;
         return withBusy({ ...state, phase: 'saving' });
       },
-      COMPLETE_FORMALIZE: (state, { reqId }) => {
-        if (reqId !== state.reqId) return null;
-        return withBusy({ ...state, phase: 'idle', text: '', error: null, diagnostics: null, log: null });
-      },
-      FAIL_FORMALIZE: (state, { reqId, error = null, diagnostics = null, log = null }) => {
-        if (reqId !== state.reqId) return null;
-        return withBusy({ ...state, phase: error ? 'error' : 'idle', error, diagnostics, log });
-      },
-      CANCEL_FORMALIZE: (state) => ({
-        state: withBusy({ ...state, phase: 'idle' }),
-        effects: [{ type: 'abortFormalize' }],
-      }),
+      ...composerPendingHandlers,
     },
-    saving: {
-      COMPLETE_FORMALIZE: (state, { reqId }) => {
-        if (reqId !== state.reqId) return null;
-        return withBusy({ ...state, phase: 'idle', text: '', error: null, diagnostics: null, log: null });
-      },
-      FAIL_FORMALIZE: (state, { reqId, error = null, diagnostics = null, log = null }) => {
-        if (reqId !== state.reqId) return null;
-        return withBusy({ ...state, phase: error ? 'error' : 'idle', error, diagnostics, log });
-      },
-      CANCEL_FORMALIZE: (state) => ({
-        state: withBusy({ ...state, phase: 'idle' }),
-        effects: [{ type: 'abortFormalize' }],
-      }),
-    },
+    saving: composerPendingHandlers,
   },
   onAny: {
     START_FORMALIZE: (state, { reqId, startedAt = Date.now() }) => ({

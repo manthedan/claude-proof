@@ -16,20 +16,16 @@
 // Nothing here is simulated: a call that fails is reported as an error and
 // scored as a miss.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type { IR, InvariantDef, Edit } from '../shared/types.ts';
 import type { EvalCase, BehavioralTrace } from './cases.ts';
 import { CASES, TWIN_PAIRS, caseText } from './cases.ts';
 import { STRESS_CASES } from './stress-cases.ts';
 import { normalizeIR, renderClause } from '../shared/ir.ts';
 import { applyEdits, checkVacuity, findDistinguishingQuestion, findNewDeadActions, replay, verify } from '../shared/solver.ts';
-import { reconcile, type BackendResult, type ReconcileVerdict } from '../shared/algebra.ts';
-import { generateZ3 } from '../shared/codegen.ts';
+import type { ReconcileVerdict } from '../shared/algebra.ts';
+import { reconcileZ3, runZ3InductiveCheck } from '../scripts/z3-runner.ts';
 import { runGate } from '../shared/gate.ts';
 import { resetClaudeLimiter } from '../server/lib/ratelimit.ts';
-import { findPython, runPython } from '../scripts/python-env.ts';
 
 interface PlainReview {
   requirements: { id: string; verdict: string; events?: string[]; depends_on?: string; explanation?: string }[];
@@ -324,25 +320,11 @@ function hasInductiveUpgradeCandidate(result: Extract<ReturnType<typeof verify>,
     || result.invariants.some((v) => v.status === 'bounded' || (v.status === 'broken' && v.brokenIn < v.branches));
 }
 
-function tryZ3InductiveUpgrade(ir: IR, result: Extract<ReturnType<typeof verify>, { ok: true }>) {
-  if (!hasInductiveUpgradeCandidate(result)) return null;
-  const py = findPython();
-  if (!py?.z3) return null;
-  const dir = mkdtempSync(path.join(tmpdir(), 'claude-proof-live-z3-'));
-  try {
-    writeFileSync(path.join(dir, 'model_z3.py'), generateZ3(ir));
-    const r = runPython(py, ['model_z3.py', '--inductive'], { cwd: dir, timeout: 15_000 });
-    if (!r.ok) return null;
-    const m = /^RESULT (.*)$/m.exec(r.stdout);
-    if (!m) return null;
-    const out = JSON.parse(m[1]) as { agrees?: boolean; verdicts?: Record<string, ReconcileVerdict>; inductive?: Record<string, number> };
-    if (!out.agrees || !out.verdicts || !out.inductive || !Object.keys(out.inductive).length) return null;
-    return { verdicts: out.verdicts, inductive: out.inductive };
-  } catch {
-    return null;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+function tryZ3InductiveUpgrade(ir: IR) {
+  const run = runZ3InductiveCheck(ir, 15_000);
+  if (!run.available || !run.ok || !run.exitedCleanly) return null;
+  const { agrees, verdicts, inductive } = run.out;
+  return agrees && verdicts && inductive && Object.keys(inductive).length ? { verdicts, inductive } : null;
 }
 
 /**
@@ -372,23 +354,15 @@ export function scoreProof(c: EvalCase, reply: ProofReply | null) {
   out.jsVerdict = result.verdict;
   let effectiveVerdict: string = result.verdict;
   let effectiveInvariants: Finding[] = result.invariants;
-  const z3Upgrade = hasInductiveUpgradeCandidate(result) ? tryZ3InductiveUpgrade(ir, result) : null;
+  const z3Upgrade = hasInductiveUpgradeCandidate(result) ? tryZ3InductiveUpgrade(ir) : null;
   if (z3Upgrade) {
     effectiveInvariants = result.invariants.map((inv) => {
       const z3v = z3Upgrade.verdicts[inv.id];
       const isInd = Object.hasOwn(z3Upgrade.inductive, inv.id);
       if (!z3v || !isInd) return inv;
-      const invPartiallyBroken = inv.status === 'broken' && inv.brokenIn < inv.branches;
-      const rec = reconcile([
-        {
-          backend: 'js-bfs',
-          verdict: inv.status as ReconcileVerdict,
-          basis: result.exhaustive ? 'exhaustive' : 'bounded',
-          ...(invPartiallyBroken ? { partiallyBroken: true } : {}),
-          ...(inv.violation ? { witness: inv.violation.steps } : {}),
-        },
-        { backend: 'z3-kinduction', verdict: z3v, basis: 'inductive' },
-      ]);
+      const rec = reconcileZ3(result, inv, {
+        backend: 'z3-kinduction', verdict: z3v, basis: 'inductive',
+      }, result.exhaustive);
       return { ...inv, status: rec.verdict };
     });
     const invStatuses = effectiveInvariants.map((v) => v.status);
@@ -400,21 +374,10 @@ export function scoreProof(c: EvalCase, reply: ProofReply | null) {
           : invStatuses.includes('incomplete') ? 'incomplete'
             : invStatuses.includes('bounded') ? 'bounded'
               : 'proven';
-      const brokenInvs = result.invariants.filter((v) => v.status === 'broken');
-      const overallPartiallyBroken = result.verdict === 'broken' && brokenInvs.length > 0 && brokenInvs.every((v) => v.brokenIn < v.branches);
-      const overallRec = reconcile([
-        {
-          backend: 'js-bfs',
-          verdict: result.verdict as ReconcileVerdict,
-          basis: result.exhaustive ? 'exhaustive' : 'bounded',
-          ...(overallPartiallyBroken ? { partiallyBroken: true } : {}),
-        } as BackendResult,
-        {
-          backend: 'z3-kinduction',
-          verdict: z3Overall,
-          basis: (z3Overall === 'proven' || z3Overall === 'ambiguous') ? 'inductive' : 'bounded',
-        } as BackendResult,
-      ]);
+      const overallRec = reconcileZ3(result, null, {
+        backend: 'z3-kinduction', verdict: z3Overall,
+        basis: z3Overall === 'proven' || z3Overall === 'ambiguous' ? 'inductive' : 'bounded',
+      }, result.exhaustive);
       effectiveVerdict = overallRec.verdict;
     }
     if (effectiveVerdict !== result.verdict) {

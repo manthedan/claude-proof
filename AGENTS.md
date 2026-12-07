@@ -19,7 +19,7 @@ Individual stages: `npm run typecheck` (strict TypeScript), `npm run lint` (arch
 - `shared/` — Pure isomorphic engine (`expr.ts`, `ir.ts`, `solver.ts`, `gate.ts`, `codegen.ts`, `fsm.ts`, `presets/`). Runs identically in browser ES modules and Node; single source of truth for validation, BFS model checking, and Z3/Hypothesis codegen.
 - `server/` — Local HTTP server (`server.ts`) and backend libraries (`server/lib/`: Claude client, validator-guided repair loop, prompts, rate limiter, spec store).
 - `api/` — Thin Vercel-compatible `(req, res)` handlers wrapping `server/lib/`.
-- `public/src/` — Native ES module browser workspace (`state.ts` owns state & side effects; `view-*.ts` and `overlays.ts` render via `dom.ts`).
+- `public/src/` — Native ES module browser workspace (`workspace-state.ts` owns state and side effects, `state.ts` exposes view actions; `view-*.ts` and `overlays.ts` render via `dom.ts`).
 
 ## Explicit State Machines
 

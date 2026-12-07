@@ -1,3 +1,4 @@
+import { str, int, requiredObject as obj, arrayOf as arr } from './schema.ts';
 import type { IR, Value, Reading, DiagramDef, Diagnostic, VarDef, ValidationResult, VerifyOptions } from './types.ts';
 import type { Expression } from './expr.ts';
 // Declarative transition-system IR: schema, normalisation and deterministic
@@ -39,11 +40,6 @@ const VAR_TYPES = ['int', 'bool', 'enum'];
 const PARAM_TYPES = ['int', 'bool'];
 const INV_KINDS = ['state', 'step', 'terminal'];
 const ASSUME_STATES = ['unknown', 'yes', 'no'];
-
-const str = { type: 'string' };
-const int = { type: 'integer' };
-const obj = <P extends Record<string, object>>(properties: P) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
-const arr = <T extends object>(items: T) => ({ type: 'array', items });
 
 /**
  * JSON schema handed to the model as a structured-output format. It is kept

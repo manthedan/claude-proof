@@ -1,3 +1,4 @@
+import { reduceRational } from './expr.ts';
 import type { GateOptions, GateResult, IR } from './types.ts';
 type NormalizedIR = ReturnType<typeof normalizeIR>;
 interface SourceWord { w: string; piece: number; optional: boolean; start: number; end: number }
@@ -124,22 +125,6 @@ export interface ParamValueMismatch {
   piece: number;
 }
 
-function gcdBig(a: bigint, b: bigint): bigint {
-  let x = a < 0n ? -a : a;
-  let y = b < 0n ? -b : b;
-  while (y !== 0n) { const t = x % y; x = y; y = t; }
-  return x;
-}
-
-function reduceRat(num: bigint, den = 1n): { num: bigint; den: bigint } {
-  if (num === 0n) return { num: 0n, den: 1n };
-  let n = num;
-  let d = den;
-  if (d < 0n) { n = -n; d = -d; }
-  const g = gcdBig(n, d);
-  return { num: n / g, den: d / g };
-}
-
 function isCompoundAndJoiner(tokens: string[], idx: number): boolean {
   if (tokens[idx] !== 'and' || idx <= 0 || idx + 1 >= tokens.length) return false;
   const prev = NUMBER_WORD_VALUES[tokens[idx - 1]];
@@ -203,7 +188,7 @@ export function parseNumericPhrase(raw: string, units: Set<string>): { num: bigi
     const denVal = BigInt(fracMatch[2].replace(/,/g, ''));
     if (denVal === 0n) return null;
     if (!restAllowed(fracMatch[3].trim())) return null;
-    return reduceRat(neg ? -numVal : numVal, denVal);
+    return reduceRational(neg ? -numVal : numVal, denVal);
   }
 
   // Integer or decimal literal (including leading-dot decimals like ".5")
@@ -215,7 +200,7 @@ export function parseNumericPhrase(raw: string, units: Set<string>): { num: bigi
     const digits = BigInt(intPart + fracPart);
     const signed = neg ? -digits : digits;
     if (!fracPart.length) return { num: signed, den: 1n };
-    return reduceRat(signed, 10n ** BigInt(fracPart.length));
+    return reduceRational(signed, 10n ** BigInt(fracPart.length));
   }
 
   // English number words (e.g. "thirty days", "twenty-five", "one hundred and one", "two hundred and fifty dollars")

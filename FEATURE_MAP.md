@@ -42,7 +42,7 @@ Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 | **Evidence footer** | `p.ev-foot`, `button#toDiagram`, `button#checkDeeper` | `Diagram →` opens the Diagram page; `Check deeper` appears for bounded guarantees only. |
 | **Evidence bottom sheet (≤900px)** | `#evidence.open`, `#sheetBack`, `button#sheetClose` | Tapping a guarantee opens the evidence as a bottom sheet; the question stays in the document. |
 
-### Diagram page (`#page-diagram`; `view-canvas.ts`)
+### Diagram page (`#page-diagram`; `view-canvas.ts`, `view-step-trace.ts`, `view-state-graph.ts`, `view-system-map.ts`)
 
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|

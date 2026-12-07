@@ -1,3 +1,4 @@
+import { str, requiredObject, arrayOf } from '../../shared/schema.ts';
 import type { IR, CheckedModel } from '../../shared/types.ts';
 import type { Candidate } from './formalize.ts';
 // Prompts for the four Claude-backed endpoints. Each endpoint is a single
@@ -165,36 +166,20 @@ export function diagramUser(ir: IR) {
 // Counterfactual guard-faithfulness audit
 // ---------------------------------------------------------------------------
 
-export const GUARD_FAITHFULNESS_SCHEMA = {
-  type: 'object',
-  properties: {
-    judgements: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          candidate_id: { type: 'string' },
-          verdict: { type: 'string', enum: ['explicitly_mandated', 'physically_absurd', 'unstated_open'] },
-          supporting_quote: { type: 'string' },
-          assumption_id: { type: 'string' },
-          clause_id: { type: 'string' },
-          label: { type: 'string' },
-          question: { type: 'string' },
-          yes_label: { type: 'string' },
-          no_label: { type: 'string' },
-          explanation: { type: 'string' },
-        },
-        required: [
-          'candidate_id', 'verdict', 'supporting_quote', 'assumption_id', 'clause_id',
-          'label', 'question', 'yes_label', 'no_label', 'explanation',
-        ],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['judgements'],
-  additionalProperties: false,
-};
+export const GUARD_FAITHFULNESS_SCHEMA = requiredObject({
+  judgements: arrayOf(requiredObject({
+    candidate_id: str,
+    verdict: { type: 'string', enum: ['explicitly_mandated', 'physically_absurd', 'unstated_open'] },
+    supporting_quote: str,
+    assumption_id: str,
+    clause_id: str,
+    label: str,
+    question: str,
+    yes_label: str,
+    no_label: str,
+    explanation: str,
+  })),
+});
 
 export const GUARD_FAITHFULNESS_SYSTEM = `You audit whether sensitive guard conditions or atomic multi-effect steps in a formal model were explicitly mandated by the English specification or silently assumed by the formaliser.
 
@@ -263,22 +248,7 @@ export function guardFaithfulnessUser(spec: string, ir: IR, candidates: Candidat
 // Back-translation (fresh context: sees the formulas, never the source text)
 // ---------------------------------------------------------------------------
 
-export const BACKTRANSLATE_SCHEMA = {
-  type: 'object',
-  properties: {
-    items: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: { ref: { type: 'string' }, english: { type: 'string' } },
-        required: ['ref', 'english'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['items'],
-  additionalProperties: false,
-};
+export const BACKTRANSLATE_SCHEMA = requiredObject({ items: arrayOf(requiredObject({ ref: str, english: str })) });
 
 export const BACKTRANSLATE_SYSTEM = `You translate formal rules into plain English so that a non-programmer can check them against what they meant.
 
@@ -317,27 +287,14 @@ export function backtranslateUser(ir: IR) {
   return `Variables:\n${describeVars(ir)}\n\nConstants:\n${params}\n\nAssumptions:\n${assumptions}\n\nActions:\n${actions}\n\nInvariants:\n${invariants}`;
 }
 
-export const ROUNDTRIP_DIFF_SCHEMA = {
-  type: 'object',
-  properties: {
-    discrepancies: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          ref: { type: 'string' },
-          kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant'] },
-          detail: { type: 'string' },
-          clause_id: { type: 'string' },
-        },
-        required: ['ref', 'kind', 'detail', 'clause_id'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['discrepancies'],
-  additionalProperties: false,
-};
+export const ROUNDTRIP_DIFF_SCHEMA = requiredObject({
+  discrepancies: arrayOf(requiredObject({
+    ref: str,
+    kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant'] },
+    detail: str,
+    clause_id: str,
+  })),
+});
 
 export const ROUNDTRIP_DIFF_SYSTEM = `You compare an original plain-English specification against a blind literal back-translation of its formal model.
 
@@ -373,29 +330,16 @@ Read the rules and the stated requirements. Tell the author whether the rules, e
 
 Be direct and specific. Under 250 words. Plain text, no headings. Do not rewrite the spec.`;
 
-export const NAIVE_VERDICT_SCHEMA = {
-  type: 'object',
-  properties: {
-    requirements: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string' },
-          verdict: { type: 'string', enum: ['holds', 'violated', 'depends'] },
-          events: { type: 'array', items: { type: 'string' } },
-          depends_on: { type: 'string' },
-          explanation: { type: 'string' },
-        },
-        required: ['id', 'verdict', 'events', 'depends_on', 'explanation'],
-        additionalProperties: false,
-      },
-    },
-    unverifiable_rules: { type: 'array', items: { type: 'string' } },
-  },
-  required: ['requirements', 'unverifiable_rules'],
-  additionalProperties: false,
-};
+export const NAIVE_VERDICT_SCHEMA = requiredObject({
+  requirements: arrayOf(requiredObject({
+    id: str,
+    verdict: { type: 'string', enum: ['holds', 'violated', 'depends'] },
+    events: arrayOf(str),
+    depends_on: str,
+    explanation: str,
+  })),
+  unverifiable_rules: arrayOf(str),
+});
 
 export const NAIVE_VERDICT_SYSTEM = `You are a Staff engineer reviewing a specification before the team implements it. You answer from careful reading alone.
 
@@ -494,41 +438,20 @@ export function fairVerdictPrompt(spec: string, requirements: FairRequirement[],
 // Repair proposals
 // ---------------------------------------------------------------------------
 
-export const PROPOSE_FIX_SCHEMA = {
-  type: 'object',
-  properties: {
-    proposals: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          label: { type: 'string' },
-          english: { type: 'string' },
-          edits: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                kind: { type: 'string', enum: ['guard', 'effect', 'param', 'assumption'] },
-                target: { type: 'string' },
-                var: { type: 'string' },
-                expr: { type: 'string' },
-                value: { type: 'string' },
-                english: { type: 'string' },
-              },
-              required: ['kind', 'target', 'var', 'expr', 'value', 'english'],
-              additionalProperties: false,
-            },
-          },
-        },
-        required: ['label', 'english', 'edits'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['proposals'],
-  additionalProperties: false,
-};
+export const PROPOSE_FIX_SCHEMA = requiredObject({
+  proposals: arrayOf(requiredObject({
+    label: str,
+    english: str,
+    edits: arrayOf(requiredObject({
+      kind: { type: 'string', enum: ['guard', 'effect', 'param', 'assumption'] },
+      target: str,
+      var: str,
+      expr: str,
+      value: str,
+      english: str,
+    })),
+  })),
+});
 
 export const PROPOSE_FIX_SYSTEM = `You repair a specification that a model checker found to be broken. You are given the rules in English, their formal model, and for each failing invariant the shortest sequence of events that violates it.
 

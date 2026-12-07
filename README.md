@@ -89,7 +89,7 @@ Guards, effects and invariants are written in a small language: `+ - * / %`, com
 
 ### Model checker
 
-`shared/solver.ts` is a bounded explicit-state breadth-first search (80,000 states per reading), so counterexamples are shortest. Each open assumption doubles the readings; with *k* open assumptions it checks 2^k of them (*k* ≤ 6, with a visible warning beyond that). An invariant is:
+The solver in `shared/solver-core.ts`, exported through `shared/solver.ts`, uses bounded explicit-state breadth-first search (80,000 states per reading), so counterexamples are shortest. Each open assumption doubles the readings; with *k* open assumptions it checks 2^k of them (*k* ≤ 6, with a visible warning beyond that). An invariant is:
 
 - **proven** when it holds in every reading, each explored exhaustively without runtime evaluation errors or integer range clipping,
 - **broken** when it fails in every reading (and no open assumptions were truncated),

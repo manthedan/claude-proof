@@ -51,26 +51,6 @@ export const num = (n: number) => Number(n).toLocaleString('en-US');
 export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 export const ms = (v: number) => (v < 10 ? `${v.toFixed(1)} ms` : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`);
 
-/**
- * Marks `target` with .more-b while `el` has content scrolled out of sight below, so the
- * stylesheet can fade that edge: a cut-off line then reads as "there is more", not as the end.
- */
-export function scrollCue(el: HTMLElement, target = el) {
-  let queued = false;
-  // Only hidden content counts: the pane's own bottom padding scrolling into view is not "more".
-  const update = () => {
-    queued = false;
-    const pad = parseFloat(getComputedStyle(el).paddingBottom) || 0;
-    target.classList.toggle('more-b', el.scrollTop + el.clientHeight < el.scrollHeight - pad - 2);
-  };
-  const queue = () => { if (!queued) { queued = true; requestAnimationFrame(update); } };
-  el.addEventListener('scroll', queue, { passive: true });
-  new ResizeObserver(queue).observe(el);
-  new MutationObserver(queue).observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
-  queue();
-  return el;
-}
-
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(message: string, duration = 2600) {
   const el = $('toast')!;
