@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "claude-proof": {
+      "command": "node",
+      "args": ["scripts/mcp-server.ts"]
+    }
+  }
+}
