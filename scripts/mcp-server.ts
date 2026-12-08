@@ -43,7 +43,7 @@ const source = { ir: IR_INPUT_SCHEMA, specId: s('Bundled ID or session handle re
 const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({
   name, description,
   ...(name === 'formalize_spec' ? {} : { annotations: { readOnlyHint: true, idempotentHint: true } }),
-  ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}),
+  ...(name === 'open_workbench' ? { _meta: uiMeta } : {}),
   inputSchema: obj(properties, required, 'specId' in properties ? 'Supply exactly one of ir or specId.' : undefined),
 });
 
@@ -345,7 +345,8 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const { baseline, ms, ...guards } = findSensitiveGuards(ir, opts);
     const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, opts);
     const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, opts);
-    return { ok: guards.ok && folds.ok && specTeeth.ok, guards, folds, specTeeth,
+    const summary = `${guards.findings.length} guard-drop check(s) broke an invariant (confirming those guards are load-bearing); ${specTeeth.withTeeth.length}/${specTeeth.checked} invariants broke under mutation.`;
+    return { ok: guards.ok && folds.ok && specTeeth.ok, summary, guards, folds, specTeeth,
       ...(specTeeth.truncated || specTeeth.inconclusive.length ? { note: 'Mutation coverage was limited by probe budgets, state bounds, or unexercised mutations. Settle open assumptions or reduce state bounds to tighten the check.' } : {}) };
   }),
   verify_ir: withIr(async (prep, args) => {
@@ -380,8 +381,8 @@ const TOOL_HANDLERS: Record<string, Handler> = {
       }
     }
     return {
-      structuredContent: { ir: prep.ir, result, z3: receipt },
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
+      ...(receipt ? { z3: receipt } : {}),
       depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
       brokenInvariants: brokenInvariants(result),
@@ -455,7 +456,10 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     if (typeof args.expr !== 'string' || !args.expr.trim()) return { ok: false, error: 'invalid_expr', message: '"expr" must be a non-empty boolean state expression string.' };
     const res = mustReach(prep.ir, args.expr);
     if (res.status === 'inconclusive' && res.error) return { ok: false, error: 'invalid_expr', message: res.error };
-    if (res.status === 'reachable') return { ok: true, status: res.status, statesExplored: res.statesExplored, actions: stepActionIds(res.witness.steps), witness: res.witness };
+    if (res.status === 'reachable') {
+      const { invariantId: _unused, violatedAt, ...rest } = res.witness;
+      return { ok: true, status: res.status, statesExplored: res.statesExplored, actions: stepActionIds(res.witness.steps), witness: { ...rest, expr: args.expr, reachedAt: violatedAt } };
+    }
     return { ok: true, ...res };
   }),
 };

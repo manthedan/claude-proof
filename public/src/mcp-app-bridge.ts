@@ -61,7 +61,9 @@ export async function hostZ3(args: unknown, signal?: AbortSignal): Promise<ApiRe
     if (connection.status !== 'ready') throw new Error('The workbench is disconnected.');
     const response = await request('tools/call', { name: 'verify_ir', arguments: { ...args as object, useZ3: true } });
     if (signal?.aborted) throw new Error('Canceled.');
-    const data = response?.structuredContent?.z3;
+    let textData: any = null;
+    try { textData = typeof response?.content?.[0]?.text === 'string' ? JSON.parse(response.content[0].text) : null; } catch { textData = null; }
+    const data = response?.structuredContent?.z3 ?? textData?.z3;
     if (!data?.ok) throw new Error(data?.message || 'Host Z3 check failed.');
     return { ok: true, status: 200, data };
   } catch (e) {

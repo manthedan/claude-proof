@@ -73,7 +73,7 @@ if "--inductive" in sys.argv:
   assert.ok(performance.now() - start < 1500);
   assert.equal(finished, false);
   await writeFile(path.join(dir, 'resume'), '');
-  assert.equal((await verification).result.structuredContent.z3.ok, true);
+  assert.equal(JSON.parse((await verification).result.content[0].text).z3.ok, true);
   for (let i = 3; i < 60; i++) assert.equal((await post('ping')).status, 200);
   const limited = await post('ping');
   assert.equal(limited.status, 429);

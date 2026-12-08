@@ -1016,9 +1016,9 @@ test('Workbench resources, UI tools and probe summaries are usable without model
   assert.doesNotMatch(app.text, /<script[^>]* src=|<link rel="(?:stylesheet|icon)"/i);
   assert.deepEqual(app._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
   const { tools } = await rpc('tools/list');
-  for (const name of ['formalize_spec', 'open_workbench', 'verify_ir']) {
-    assert.equal(tools.find((t: { name: string }) => t.name === name)._meta.ui.resourceUri, uri);
-  }
+  assert.equal(tools.find((t: { name: string }) => t.name === 'open_workbench')._meta.ui.resourceUri, uri);
+  assert.equal(tools.find((t: { name: string }) => t.name === 'verify_ir')._meta, undefined);
+  assert.equal(tools.find((t: { name: string }) => t.name === 'formalize_spec')._meta, undefined);
   const ir = getPreset('iam');
   for (const args of [{ ir }, { specId: 'medicaid-ex-parte' }]) {
     const response = await rpc('tools/call', { name: 'open_workbench', arguments: args });
