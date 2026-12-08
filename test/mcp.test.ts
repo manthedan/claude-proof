@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MCP_Z3_TIMEOUT_MS, handleRpc, verifyContractDigest } from '../scripts/mcp-server.ts';
+import { MCP_Z3_TIMEOUT_MS, SUPPORTED_PROTOCOL_VERSIONS, handleRpc, verifyContractDigest } from '../scripts/mcp-server.ts';
 import { Z3_SYMBOLIC_BUDGET_S } from '../shared/codegen.ts';
+import { normalizeIR } from '../shared/ir.ts';
+import { runGate } from '../shared/gate.ts';
+import { verify } from '../shared/solver.ts';
+import type { IR } from '../shared/types.ts';
 import { setClaudeTransport } from '../server/lib/claude.ts';
 import { MAX_SPEC_CHARS } from '../server/lib/formalize.ts';
 import { fixedOverrides, getPreset } from '../shared/presets/index.ts';
@@ -723,4 +729,275 @@ test('MCP Z3 inductive subprocess timeout leaves headroom above SYMBOLIC_BUDGET_
     MCP_Z3_TIMEOUT_MS >= Z3_SYMBOLIC_BUDGET_S * 1000 + 10_000,
     `MCP_Z3_TIMEOUT_MS (${MCP_Z3_TIMEOUT_MS}) must exceed SYMBOLIC_BUDGET_S (${Z3_SYMBOLIC_BUDGET_S}s) with fallback headroom`,
   );
+});
+
+test('MCP initialize negotiates supported protocol versions, falls back cleanly, and advertises resources capability', async () => {
+  assert.deepEqual(SUPPORTED_PROTOCOL_VERSIONS, ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
+
+  for (const version of SUPPORTED_PROTOCOL_VERSIONS) {
+    const reply = await handleRpc({ jsonrpc: '2.0', id: `v-${version}`, method: 'initialize', params: { protocolVersion: version } });
+    const res = reply?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
+    assert.equal(res.protocolVersion, version, `supported version ${version} must be echoed back`);
+    assert.deepEqual(res.capabilities, { tools: {}, resources: {} });
+  }
+
+  for (const unsupported of ['2099-01-01', '2024-01-01', 'unknown-ver']) {
+    const reply = await handleRpc({ jsonrpc: '2.0', id: `u-${unsupported}`, method: 'initialize', params: { protocolVersion: unsupported } });
+    const res = reply?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
+    assert.equal(res.protocolVersion, '2025-11-25', `unsupported version "${unsupported}" must fall back to latest supported`);
+    assert.deepEqual(res.capabilities, { tools: {}, resources: {} });
+  }
+
+  const omitted = await handleRpc({ jsonrpc: '2.0', id: 'no-ver', method: 'initialize', params: {} });
+  const omittedRes = omitted?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
+  assert.equal(omittedRes.protocolVersion, '2024-11-05', 'omitted protocolVersion must default to 2024-11-05');
+  assert.deepEqual(omittedRes.capabilities, { tools: {}, resources: {} });
+});
+
+test('MCP resources/list and resources/read serve IR guide (whose example passes gate + verify), workspace specs, preset fallback, and reject traversal', async () => {
+  const listReply = await handleRpc({ jsonrpc: '2.0', id: 'res-list', method: 'resources/list' });
+  const resources = (listReply?.result as { resources: { uri: string; name: string; mimeType: string; description?: string }[] }).resources;
+  assert.ok(Array.isArray(resources) && resources.length >= 6);
+
+  const guideMeta = resources.find((r) => r.uri === 'claude-proof://guide/ir-authoring');
+  assert.ok(guideMeta, 'resources/list must include claude-proof://guide/ir-authoring');
+  assert.equal(guideMeta.mimeType, 'text/markdown');
+  assert.match(guideMeta.name, /IR authoring guide/i);
+
+  const paymentsMeta = resources.find((r) => r.uri === 'claude-proof://specs/payments');
+  assert.ok(paymentsMeta, 'resources/list must include claude-proof://specs/payments');
+  assert.equal(paymentsMeta.mimeType, 'application/json');
+
+  // Read IR authoring guide and verify its embedded JSON example passes runGate() + verify() and MCP tools.
+  const guideReply = await handleRpc({
+    jsonrpc: '2.0', id: 'res-guide', method: 'resources/read',
+    params: { uri: 'claude-proof://guide/ir-authoring' },
+  });
+  const guideContents = (guideReply?.result as { contents: { uri: string; mimeType: string; text: string }[] }).contents;
+  assert.equal(guideContents.length, 1);
+  assert.equal(guideContents[0].uri, 'claude-proof://guide/ir-authoring');
+  assert.equal(guideContents[0].mimeType, 'text/markdown');
+  const md = guideContents[0].text;
+  for (const needle of ['vars', 'params', 'assumptions', 'actions', 'invariants', 'sourceClauses', 'unsupportedClauses', 'prev_', 'next_', 'action', 'state', 'step', 'terminal']) {
+    assert.ok(md.includes(needle), `guide must document "${needle}"`);
+  }
+
+  const jsonMatch = /```json\s*([\s\S]*?)\s*```/.exec(md);
+  assert.ok(jsonMatch, 'guide must embed a fenced JSON worked example');
+  const rawExample = JSON.parse(jsonMatch[1]) as Record<string, unknown>;
+  const normalizedExample = normalizeIR(rawExample);
+  const gate = runGate(normalizedExample);
+  assert.equal(gate.ok, true, `guide example must pass runGate(): ${JSON.stringify(gate.diagnostics)}`);
+  assert.equal(gate.clean, true, `guide example should be clean in runGate(): ${JSON.stringify(gate.diagnostics)}`);
+  const verified = verify(normalizedExample as IR);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.verdict, 'proven');
+  assert.equal(verified.exhaustive, true);
+
+  const mcpGate = parseToolPayload(await handleRpc({
+    jsonrpc: '2.0', id: 'guide-gate', method: 'tools/call',
+    params: { name: 'gate_spec', arguments: { ir: rawExample } },
+  }));
+  assert.equal(mcpGate.ok, true);
+  assert.equal(mcpGate.valid, true);
+  assert.equal(mcpGate.blockingCount, 0);
+
+  const mcpVerify = parseToolPayload(await handleRpc({
+    jsonrpc: '2.0', id: 'guide-verify', method: 'tools/call',
+    params: { name: 'verify_ir', arguments: { ir: rawExample } },
+  }));
+  assert.equal(mcpVerify.ok, true);
+  assert.equal(mcpVerify.verdict, 'proven');
+
+  // Read workspace spec claude-proof://specs/payments.
+  const specReply = await handleRpc({
+    jsonrpc: '2.0', id: 'res-payments', method: 'resources/read',
+    params: { uri: 'claude-proof://specs/payments' },
+  });
+  const specContents = (specReply?.result as { contents: { uri: string; mimeType: string; text: string }[] }).contents;
+  assert.equal(specContents.length, 1);
+  assert.equal(specContents[0].uri, 'claude-proof://specs/payments');
+  assert.equal(specContents[0].mimeType, 'application/json');
+  const parsedSpec = JSON.parse(specContents[0].text) as { id: string; provenance: { kind: string }; ir: Record<string, unknown> };
+  assert.equal(parsedSpec.id, 'payments');
+  assert.ok(parsedSpec.ir && Array.isArray(parsedSpec.ir.vars));
+
+  // Empty data/specs directory falls back cleanly to built-in presets.
+  const emptyDir = mkdtempSync(path.join(os.tmpdir(), 'cp-mcp-empty-specs-'));
+  try {
+    const fbList = await handleRpc({ jsonrpc: '2.0', id: 'fb-list', method: 'resources/list' }, { specsDir: emptyDir });
+    const fbRes = (fbList?.result as { resources: { uri: string }[] }).resources;
+    assert.ok(fbRes.some((r) => r.uri === 'claude-proof://specs/payments'));
+    const fbRead = await handleRpc(
+      { jsonrpc: '2.0', id: 'fb-read', method: 'resources/read', params: { uri: 'claude-proof://specs/payments' } },
+      { specsDir: emptyDir },
+    );
+    const fbSpec = JSON.parse((fbRead?.result as { contents: { text: string }[] }).contents[0].text) as { id: string; provenance: { kind: string } };
+    assert.equal(fbSpec.id, 'payments');
+    assert.equal(fbSpec.provenance.kind, 'reference_fixture');
+  } finally {
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
+
+  // Missing, unknown, and path-traversal URIs return JSON-RPC -32602 without leaking filesystem paths.
+  const badParamsList: Record<string, unknown>[] = [
+    {},
+    { uri: '' },
+    { uri: 123 },
+    { uri: 'claude-proof://specs/does-not-exist' },
+    { uri: 'claude-proof://guide/other' },
+    { uri: 'claude-proof://specs/../package.json' },
+    { uri: 'claude-proof://specs/../../etc/passwd' },
+    { uri: 'claude-proof://specs/payments/../iam' },
+    { uri: 'claude-proof://specs/%2e%2e/package.json' },
+    { uri: 'file:///etc/passwd' },
+  ];
+  for (const params of badParamsList) {
+    const bad = await handleRpc({ jsonrpc: '2.0', id: `bad-${JSON.stringify(params)}`, method: 'resources/read', params });
+    assert.equal(bad?.error?.code, -32602, `expected -32602 for ${JSON.stringify(params)}`);
+    assert.doesNotMatch(bad?.error?.message ?? '', /data\/specs|package\.json|etc\/passwd|\/home\//i);
+  }
+});
+
+test('MCP formalize_spec emits live notifications/progress frames across FSM phases via handleRpc', async () => {
+  const specText = 'The wallet starts open with balance 60 and cap 40. While open and balance is at least 40, withdraw 40 or close the wallet. Balance must never go negative.';
+  const validWire = {
+    title: 'Wallet',
+    domain: 'finance',
+    summary: 'Bounded wallet withdrawals.',
+    depth: 6,
+    sourceClauses: [
+      { id: 'c1', text: 'The wallet starts open with balance {initial_balance} and cap {daily_cap}.' },
+      { id: 'c2', text: 'While open and balance is at least {daily_cap}, withdraw {daily_cap} or close the wallet.' },
+      { id: 'c3', text: 'Balance must never go negative.' },
+    ],
+    unsupportedClauses: [],
+    vars: [
+      { name: 'status', type: 'enum', init: 'open', min: 0, max: 0, values: ['open', 'closed'], label: 'Status', clauseId: 'c1' },
+      { name: 'balance', type: 'int', init: 'initial_balance', min: -100, max: 100, values: [], label: 'Balance', clauseId: 'c1' },
+    ],
+    params: [
+      { name: 'initial_balance', label: 'Initial balance', type: 'int', value: '60', min: 20, max: 100, step: 20, unit: '', clauseId: 'c1' },
+      { name: 'daily_cap', label: 'Daily cap', type: 'int', value: '40', min: 10, max: 60, step: 10, unit: '', clauseId: 'c1' },
+    ],
+    assumptions: [],
+    actions: [
+      { id: 'withdraw', label: 'Withdraw', clauseId: 'c2', guardExpr: "status == 'open' && balance >= daily_cap", effects: [{ var: 'balance', expr: 'balance - daily_cap' }], description: 'Withdraw cap' },
+      { id: 'close', label: 'Close', clauseId: 'c2', guardExpr: "status == 'open'", effects: [{ var: 'status', expr: "'closed'" }], description: 'Close wallet' },
+    ],
+    invariants: [
+      { id: 'non_neg', name: 'Non-negative', kind: 'state', english: 'Balance >= 0', clauseId: 'c3', expr: 'balance >= 0' },
+    ],
+  };
+  // Pass 0 omits invariant c3 so repair pass 1 triggers cleanly.
+  const brokenPass0Wire = { ...validWire, invariants: [] };
+  const diagramWire = {
+    entities: [{ id: 'wallet', label: 'Wallet', vars: ['status', 'balance'] }],
+    edges: [{ action: 'withdraw', from: 'wallet', to: 'wallet', label: 'Withdraw' }],
+  };
+
+  let formalizeCalls = 0;
+  const mockCallModel = async (req: { schema?: Record<string, unknown> | null }) => {
+    const props = (req.schema?.properties ?? {}) as Record<string, unknown>;
+    const base = { text: '{}', model: 'mock-model', stopReason: 'end_turn', truncated: false, fallback: false, usage: { input: 10, output: 10 }, ms: 1 };
+    if ('entities' in props) return { ...base, json: diagramWire };
+    if ('judgements' in props) return { ...base, json: { judgements: [] } };
+    if ('discrepancies' in props) return { ...base, json: { discrepancies: [] } };
+    if (!('vars' in props)) return { ...base, json: { summary: 'Wallet spec', clauses: [] } };
+    formalizeCalls++;
+    return { ...base, json: formalizeCalls === 1 ? brokenPass0Wire : validWire };
+  };
+
+  const notifications: Record<string, unknown>[] = [];
+  const reply = await handleRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'prog-1',
+      method: 'tools/call',
+      params: {
+        name: 'formalize_spec',
+        arguments: { spec: specText, maxRepairs: 1, checkFaithfulness: true, includeDiagram: true },
+        _meta: { progressToken: 'tok-alpha' },
+      },
+    },
+    { notify: (n) => notifications.push(n), callModel: mockCallModel },
+  );
+
+  const out = parseToolPayload(reply);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.ok(notifications.length >= 7, `expected progress notifications, got ${notifications.length}`);
+
+  let prevProgress = 0;
+  const messages: string[] = [];
+  for (const frame of notifications) {
+    assert.equal(frame.jsonrpc, '2.0');
+    assert.equal(frame.method, 'notifications/progress');
+    const p = frame.params as { progressToken: unknown; progress: number; total: number; message: string };
+    assert.equal(p.progressToken, 'tok-alpha');
+    assert.ok(typeof p.progress === 'number' && p.progress > prevProgress, `progress must strictly increase (${prevProgress} -> ${p.progress})`);
+    assert.ok(typeof p.total === 'number' && p.total >= p.progress, `total (${p.total}) must be >= progress (${p.progress})`);
+    assert.ok(typeof p.message === 'string' && p.message.length > 0);
+    prevProgress = p.progress;
+    messages.push(p.message);
+  }
+
+  for (const expectedPhase of ['formalize', 'repair', 'abstain', 'faithfulness_probe', 'faithfulness_audit', 'spec_teeth', 'ir_ready', 'diagram']) {
+    assert.ok(messages.some((m) => m.startsWith(expectedPhase)), `expected "${expectedPhase}" in progress messages: ${JSON.stringify(messages)}`);
+  }
+
+  // Without _meta.progressToken, no notifications are emitted.
+  const silent: Record<string, unknown>[] = [];
+  formalizeCalls = 0;
+  const silentReply = await handleRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'prog-silent',
+      method: 'tools/call',
+      params: { name: 'formalize_spec', arguments: { spec: specText, maxRepairs: 1, checkFaithfulness: false, includeDiagram: false } },
+    },
+    { notify: (n) => silent.push(n), callModel: mockCallModel },
+  );
+  assert.equal(parseToolPayload(silentReply).ok, true);
+  assert.equal(silent.length, 0);
+
+  // Numeric progressToken + direct notify callback + setClaudeTransport exercises round_trip phase too.
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-key-for-progress';
+  const liveNotifications: Record<string, unknown>[] = [];
+  setClaudeTransport(async (req) => {
+    const base = { text: '{}', model: 'mock-live', stopReason: 'end_turn', truncated: false, fallback: false, usage: { input: 10, output: 10 }, ms: 1 };
+    if (req.schema && 'properties' in req.schema && 'judgements' in (req.schema.properties as Record<string, unknown>)) {
+      return { ...base, json: { judgements: [] } };
+    }
+    if (req.schema && 'properties' in req.schema && 'discrepancies' in (req.schema.properties as Record<string, unknown>)) {
+      return { ...base, json: { discrepancies: [] } };
+    }
+    if (req.schema && 'properties' in req.schema && 'summary' in (req.schema.properties as Record<string, unknown>) && !('vars' in (req.schema.properties as Record<string, unknown>))) {
+      return { ...base, json: { summary: 'Wallet spec', clauses: [] } };
+    }
+    return { ...base, json: validWire };
+  });
+  try {
+    const liveReply = await handleRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'prog-live',
+        method: 'tools/call',
+        params: {
+          name: 'formalize_spec',
+          arguments: { spec: specText, maxRepairs: 0, checkFaithfulness: true, includeDiagram: false },
+          _meta: { progressToken: 42 },
+        },
+      },
+      (n) => liveNotifications.push(n),
+    );
+    assert.equal(parseToolPayload(liveReply).ok, true);
+    const liveMsgs = liveNotifications.map((f) => (f.params as { message: string }).message);
+    assert.ok(liveNotifications.every((f) => (f.params as { progressToken: unknown }).progressToken === 42));
+    assert.ok(liveMsgs.some((m) => m.startsWith('round_trip')), `expected round_trip in live progress messages: ${JSON.stringify(liveMsgs)}`);
+  } finally {
+    setClaudeTransport(null);
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevKey;
+  }
 });

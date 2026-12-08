@@ -5,8 +5,10 @@ import { checkVacuity, verify, findDistinguishingQuestion, proposeFix, stepActio
 import { reconcileZ3Outcome, runZ3InductiveCheck } from './z3-runner.ts';
 import { diffIR, mustReach } from '../shared/algebra.ts';
 import { runGate } from '../shared/gate.ts';
-import { MAX_SPEC_CHARS, formalizePipeline } from '../server/lib/formalize.ts';
+import { MAX_SPEC_CHARS, formalizePipeline, type FormalizeProgressEvent } from '../server/lib/formalize.ts';
 import { isLive, callClaude } from '../server/lib/claude.ts';
+import type { ModelCall } from '../server/lib/roundtrip.ts';
+import { createSpecStore, specsDir as defaultSpecsDir } from '../server/lib/spec-store.ts';
 import {
   type HandoffOptions, generateHandoff, extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
 } from '../shared/codegen.ts';
@@ -16,6 +18,92 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 export { MCP_Z3_TIMEOUT_MS } from './z3-runner.ts';
+
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+const GUIDE_URI = 'claude-proof://guide/ir-authoring';
+const SPEC_URI_PREFIX = 'claude-proof://specs/';
+const SPEC_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+const IR_AUTHORING_GUIDE = `# Claude Proof IR Authoring Guide
+
+Author transition-system IR JSON directly and validate/verify it locally with \`gate_spec\`, \`verify_ir\`, \`propose_fix\`, \`diff_specs\`, \`must_reach\`, and \`generate_handoff\` (no \`ANTHROPIC_API_KEY\` required).
+
+## Top-Level Fields
+
+- \`title\` (required string), \`id\` (slug), \`domain\`, \`summary\`, \`depth\` (BFS bound \`1..40\`, default \`10\`).
+- \`sourceClauses\`: \`[{ id, text }]\` — verbatim English clauses; literal values may use \`{param}\` placeholders. Every clause must be referenced by a \`clauseId\` or listed in \`unsupportedClauses\`.
+- \`unsupportedClauses\`: \`[{ clauseId, text, reason }]\` — unmodeled rules with explicit reasons (never silently drop clauses).
+- \`vars\`: \`[{ name, type, init, min?, max?, values?, label?, unit?, clauseId? }]\` — \`type\` is \`"int"\` (requires integer \`min\`/\`max\`; \`init\` may be an int or parameter expression), \`"bool"\`, or \`"enum"\` (requires \`values: string[]\`).
+- \`params\`: \`[{ name, type, value, min?, max?, step?, label?, unit?, clauseId? }]\` — tunable \`"int"\` or \`"bool"\` constants; every declared param must be referenced in the model.
+- \`assumptions\`: \`[{ id, question, clauseId?, label?, yesLabel?, noLabel?, defaultState?, lean? }]\` — boolean switches (\`"unknown" | "yes" | "no"\`, default \`"unknown"\`); up to 6 open assumptions are branched exhaustively.
+- \`actions\`: \`[{ id, guardExpr, effects: [{ var, expr }], label?, clauseId?, description? }]\` — \`guardExpr\` must be boolean; \`effects\` evaluate simultaneously against pre-state and must stay within integer \`[min, max]\` without clipping.
+- \`invariants\`: \`[{ id, kind, expr, name?, english?, clauseId? }]\` — \`kind\` is \`"state" | "step" | "terminal"\`.
+
+## Expression Syntax (Exact Rational)
+
+- **Arithmetic:** \`+\`, \`-\`, \`*\`, \`/\`, \`%\`, unary \`-\` (exact rational arithmetic; division/modulo by zero is an error; integer var effects must evaluate to exact integers within \`[min, max]\`).
+- **Comparisons:** \`==\`, \`!=\`, \`<\`, \`<=\`, \`>\`, \`>=\` (\`=\` is forbidden; enum literals use single quotes, e.g. \`status == 'open'\`).
+- **Logic:** \`&&\` / \`and\`, \`||\` / \`or\`, \`!\` / \`not\`.
+- **Conditionals & built-ins:** \`c ? a : b\`, \`if(c, a, b)\`, \`min(a, b, ...)\`, \`max(a, b, ...)\`, \`abs(x)\`, \`floor(x)\`, \`ceil(x)\`.
+- **Reserved names** (cannot name vars/params/assumptions): \`true\`, \`false\`, \`and\`, \`or\`, \`not\`, \`min\`, \`max\`, \`abs\`, \`floor\`, \`ceil\`, \`if\`, \`action\`.
+
+## Invariant Conventions
+
+- \`state\`: holds on the initial state and every reachable state. Uses current var names, params, and assumptions. Keep integer bounds wider than the safety threshold so the invariant is not domain-trapped.
+- \`step\`: holds on every executed transition. Uses \`prev_<var>\` (pre-state), \`next_<var>\` (post-state), \`action\` (fired action id string, e.g. \`action == 'withdraw'\`), params, and assumptions. Requires at least one reachable transition (non-vacuous).
+- \`terminal\`: holds in genuine terminal states (reachable states where no action guard is enabled). Uses current var names, params, and assumptions. Requires at least one reachable terminal state (non-vacuous).
+
+## Worked Example (Passes \`gate_spec\` + \`verify_ir\`)
+
+\`\`\`json
+{
+  "id": "wallet_withdrawal",
+  "title": "Bounded Wallet Withdrawal",
+  "domain": "finance",
+  "summary": "An open wallet allows withdrawals of the daily cap while funds permit and can be closed at any time.",
+  "depth": 6,
+  "sourceClauses": [
+    { "id": "c1", "text": "The wallet starts open with a balance of {initial_balance} and a withdrawal cap of {daily_cap}." },
+    { "id": "c2", "text": "While open with balance at least {daily_cap}, the owner may withdraw {daily_cap}, or close the wallet." },
+    { "id": "c3", "text": "Balance must never go negative, every withdrawal strictly reduces balance, and at rest the wallet is closed." },
+    { "id": "c4", "text": "Audit logs are retained for 7 years." }
+  ],
+  "unsupportedClauses": [
+    { "clauseId": "c4", "text": "Audit logs are retained for 7 years.", "reason": "Long-term log retention is outside the discrete transition model." }
+  ],
+  "vars": [
+    { "name": "status", "label": "Status", "type": "enum", "values": ["open", "closed"], "init": "open", "clauseId": "c1" },
+    { "name": "balance", "label": "Balance", "type": "int", "init": "initial_balance", "min": -100, "max": 100, "unit": "$", "clauseId": "c1" }
+  ],
+  "params": [
+    { "name": "initial_balance", "label": "Initial balance", "type": "int", "value": 60, "min": 20, "max": 100, "step": 20, "unit": "$", "clauseId": "c1" },
+    { "name": "daily_cap", "label": "Daily cap", "type": "int", "value": 40, "min": 10, "max": 60, "step": 10, "unit": "$", "clauseId": "c1" }
+  ],
+  "assumptions": [],
+  "actions": [
+    {
+      "id": "withdraw",
+      "label": "Withdraw daily cap",
+      "clauseId": "c2",
+      "guardExpr": "status == 'open' && balance >= daily_cap",
+      "effects": [{ "var": "balance", "expr": "balance - daily_cap" }]
+    },
+    {
+      "id": "close",
+      "label": "Close wallet",
+      "clauseId": "c2",
+      "guardExpr": "status == 'open'",
+      "effects": [{ "var": "status", "expr": "'closed'" }]
+    }
+  ],
+  "invariants": [
+    { "id": "non_negative", "name": "Balance stays non-negative", "kind": "state", "english": "Balance is never negative.", "clauseId": "c3", "expr": "balance >= 0" },
+    { "id": "withdraw_reduces", "name": "Withdrawal reduces balance", "kind": "step", "english": "Every withdrawal strictly reduces balance.", "clauseId": "c3", "expr": "action != 'withdraw' || next_balance < prev_balance" },
+    { "id": "closed_at_rest", "name": "Closed at rest", "kind": "terminal", "english": "When no actions remain, the wallet is closed.", "clauseId": "c3", "expr": "status == 'closed' && balance <= initial_balance" }
+  ]
+}
+\`\`\`
+`;
 
 const s = (description?: string, extra: Record<string, unknown> = {}) => ({ type: 'string', ...(description ? { description } : {}), ...extra });
 const en = (values: string[]) => s(undefined, { enum: values });
@@ -208,12 +296,61 @@ function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 
   return { ok: true, ir: effective, warnings: effVal.warnings, opts };
 }
 
+export type RpcNotify = (notification: Record<string, unknown>) => void;
+export interface RpcOptions {
+  notify?: RpcNotify;
+  callModel?: ModelCall;
+  specsDir?: string;
+}
+
 type Args = Record<string, unknown>;
-type Handler = (args: Args) => Promise<Record<string, unknown>> | Record<string, unknown>;
+interface ToolContext {
+  notify?: RpcNotify;
+  progressToken?: string | number;
+  callModel?: ModelCall;
+}
+type Handler = (args: Args, ctx: ToolContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
 const withIr = (fn: (prep: Prepared, args: Args) => Record<string, unknown>, allowInvalid = false): Handler => (args) => {
   const prep = prepareIr(args, 'ir', allowInvalid);
   return prep.ok ? fn(prep, args) : prep;
 };
+
+const PHASE_MESSAGES: Record<string, string> = {
+  formalize: 'formalize: compiling specification into IR',
+  abstain: 'abstain: accounting for unmodeled clauses',
+  faithfulness_probe: 'faithfulness_probe: probing guard sensitivity',
+  faithfulness_audit: 'faithfulness_audit: auditing sensitive guards',
+  round_trip: 'round_trip: checking English round-trip faithfulness',
+  spec_teeth: 'spec_teeth: checking invariant mutation resistance',
+};
+
+function makeProgressReporter(
+  notify: RpcNotify,
+  progressToken: string | number,
+  cfg: { maxRepairs: number; checkFaithfulness: boolean; includeDiagram: boolean; roundTrip: boolean },
+) {
+  let step = 0;
+  const plannedTotal = 4 + cfg.maxRepairs + (cfg.checkFaithfulness ? 2 : 0) + (cfg.roundTrip ? 1 : 0) + (cfg.includeDiagram ? 1 : 0);
+  return (event: FormalizeProgressEvent) => {
+    let message: string | null = null;
+    if (event.type === 'phase') {
+      if (event.phase === 'repair') message = `repair (pass ${event.pass})${event.detail ? `: ${event.detail}` : ''}`;
+      else if (event.phase === 'faithfulness_audit' && event.detail) message = `faithfulness_audit: ${event.detail}`;
+      else message = PHASE_MESSAGES[event.phase] ?? event.phase;
+    } else if (event.type === 'ir_ready') {
+      message = 'ir_ready: verified IR ready';
+    } else if (event.type === 'diagram') {
+      message = 'diagram: architecture diagram generated';
+    }
+    if (!message) return;
+    step += 1;
+    notify({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progressToken, progress: step, total: Math.max(plannedTotal, step), message },
+    });
+  };
+}
 
 const TOOL_HANDLERS: Record<string, Handler> = {
   verify_ir: withIr((prep, args) => {
@@ -261,15 +398,19 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const { found, fix, alternatives, reason, tried, ms } = proposeFix(prep.ir);
     return { ok: true, found, fix, alternatives, reason, tried, ms };
   }),
-  async formalize_spec(args) {
+  async formalize_spec(args, ctx) {
     if (typeof args.spec !== 'string' || !args.spec.trim()) return { ok: false, error: 'invalid_spec', message: '"spec" must be a non-empty plain-English specification string.' };
     if (args.spec.length > MAX_SPEC_CHARS) return { ok: false, error: 'spec_too_long', message: `"spec" must be at most ${MAX_SPEC_CHARS} characters (got ${args.spec.length}).` };
-    if (!isLive()) return { ok: false, error: 'no_api_key', message: 'ANTHROPIC_API_KEY is not set in the server environment. Configure ANTHROPIC_API_KEY to use formalize_spec.' };
+    if (!ctx.callModel && !isLive()) return { ok: false, error: 'no_api_key', message: 'ANTHROPIC_API_KEY is not set in the server environment. Configure ANTHROPIC_API_KEY to use formalize_spec.' };
     const maxRepairs = typeof args.maxRepairs === 'number' && Number.isInteger(args.maxRepairs) ? Math.max(0, Math.min(4, args.maxRepairs)) : undefined;
+    const checkFaithfulness = typeof args.checkFaithfulness === 'boolean' ? args.checkFaithfulness : true;
+    const includeDiagram = typeof args.includeDiagram === 'boolean' ? args.includeDiagram : false;
+    const callModel = ctx.callModel ?? callClaude;
+    const onProgress = ctx.notify && ctx.progressToken !== undefined
+      ? makeProgressReporter(ctx.notify, ctx.progressToken, { maxRepairs: maxRepairs ?? 2, checkFaithfulness, includeDiagram, roundTrip: callModel === callClaude && isLive() })
+      : undefined;
     return formalizePipeline({
-      spec: args.spec, callModel: callClaude, maxRepairs,
-      checkFaithfulness: typeof args.checkFaithfulness === 'boolean' ? args.checkFaithfulness : true,
-      includeDiagram: typeof args.includeDiagram === 'boolean' ? args.includeDiagram : false,
+      spec: args.spec, callModel, maxRepairs, checkFaithfulness, includeDiagram, onProgress,
     });
   },
   generate_handoff: withIr((prep, args) => {
@@ -304,10 +445,49 @@ const TOOL_HANDLERS: Record<string, Handler> = {
   }),
 };
 
+function negotiateProtocolVersion(params: Record<string, unknown>): string {
+  if (params.protocolVersion === undefined) return '2024-11-05';
+  if (typeof params.protocolVersion === 'string' && (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(params.protocolVersion)) {
+    return params.protocolVersion;
+  }
+  return SUPPORTED_PROTOCOL_VERSIONS[0];
+}
+
+async function listResources(dir = defaultSpecsDir) {
+  const { specs } = await createSpecStore({ dir }).list();
+  return [
+    {
+      uri: GUIDE_URI,
+      name: 'IR authoring guide & worked example',
+      description: 'Concise Claude Proof IR schema, exact-rational expression syntax, invariant conventions, and a verified JSON example.',
+      mimeType: 'text/markdown',
+    },
+    ...specs.map((spec) => ({
+      uri: `${SPEC_URI_PREFIX}${spec.id}`,
+      name: spec.title,
+      description: `${spec.domain} workspace spec (${spec.provenance.kind}).`,
+      mimeType: 'application/json',
+    })),
+  ];
+}
+
+async function readResource(uri: unknown, dir = defaultSpecsDir) {
+  if (typeof uri !== 'string' || !uri.trim()) return null;
+  if (uri === GUIDE_URI) {
+    return { contents: [{ uri: GUIDE_URI, mimeType: 'text/markdown', text: IR_AUTHORING_GUIDE }] };
+  }
+  if (!uri.startsWith(SPEC_URI_PREFIX)) return null;
+  const specId = uri.slice(SPEC_URI_PREFIX.length);
+  if (!SPEC_ID_RE.test(specId)) return null;
+  const { specs } = await createSpecStore({ dir }).list(specId);
+  if (!specs.length) return null;
+  return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(specs[0], null, 2) }] };
+}
+
 const rpcErr = (id: string | number | null, code: number, message: string): RpcResponse => ({ jsonrpc: '2.0', id, error: { code, message } });
 const validId = (id: unknown): id is string | number | null => id === null || typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
 
-export async function handleRpc(raw: unknown): Promise<RpcResponse | null> {
+export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Promise<RpcResponse | null> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return rpcErr(null, -32600, 'Invalid Request');
   const req = raw as RpcRequest, hasId = Object.hasOwn(req, 'id') && req.id !== undefined;
   if (hasId && !validId(req.id)) return rpcErr(null, -32600, 'Invalid Request: id must be string, number, or null');
@@ -315,17 +495,31 @@ export async function handleRpc(raw: unknown): Promise<RpcResponse | null> {
   if (req.jsonrpc !== '2.0') return rpcErr(id, -32600, 'Invalid Request: jsonrpc must be "2.0"');
   if (typeof req.method !== 'string' || !req.method.trim()) return rpcErr(id, -32600, 'Invalid Request: missing method');
   if (!hasId) return null;
+  const rpcOpts: RpcOptions = typeof opts === 'function' ? { notify: opts } : (opts ?? {});
+  const params = req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {};
   try {
-    if (req.method === 'initialize') return { jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'claude-proof', version: '0.1.0' } } };
+    if (req.method === 'initialize') {
+      return {
+        jsonrpc: '2.0', id,
+        result: { protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
+      };
+    }
     if (req.method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (req.method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+    if (req.method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: await listResources(rpcOpts.specsDir) } };
+    if (req.method === 'resources/read') {
+      const resource = await readResource(params.uri, rpcOpts.specsDir);
+      return resource ? { jsonrpc: '2.0', id, result: resource } : rpcErr(id, -32602, 'Invalid params: unknown resource URI');
+    }
     if (req.method !== 'tools/call') return rpcErr(id, -32601, `Method not found: ${req.method}`);
-    const params = req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {};
     const name = typeof params.name === 'string' ? params.name : '';
     const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? (params.arguments as Args) : {};
     const handler = Object.hasOwn(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : null;
     if (!handler) return rpcErr(id, -32602, `Unknown tool: ${name}`);
-    const out = await handler(args);
+    const meta = isPlain(params._meta) ? params._meta : null;
+    const rawToken = meta?.progressToken;
+    const progressToken = typeof rawToken === 'string' || (typeof rawToken === 'number' && Number.isFinite(rawToken)) ? rawToken : undefined;
+    const out = await handler(args, { notify: rpcOpts.notify, progressToken, callModel: rpcOpts.callModel });
     return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], isError: !out.ok } };
   } catch (err) {
     return rpcErr(id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);
@@ -334,7 +528,7 @@ export async function handleRpc(raw: unknown): Promise<RpcResponse | null> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   let chain = Promise.resolve();
-  const write = (res: RpcResponse) => { process.stdout.write(`${JSON.stringify(res)}\n`); };
+  const write = (msg: RpcResponse | Record<string, unknown>) => { process.stdout.write(`${JSON.stringify(msg)}\n`); };
   createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -342,7 +536,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       let parsed: unknown;
       try { parsed = JSON.parse(trimmed); } catch { return write(rpcErr(null, -32700, 'Parse error')); }
       try {
-        const reply = await handleRpc(parsed);
+        const reply = await handleRpc(parsed, { notify: write });
         if (reply) write(reply);
       } catch (err) {
         write(rpcErr(null, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`));
