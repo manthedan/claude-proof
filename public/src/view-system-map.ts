@@ -36,6 +36,13 @@ function entityKey(ent: { label: string }, v: VarDef, room: number) {
   return fromLabel && textW(fromLabel, F_SUB) <= room * M_KEY_SHARE ? fromLabel : cut(v.name) || fromLabel || spaced(v.name).toLowerCase();
 }
 
+/** Row labels of one entity card. Keys that collide once shortened ("SCP verdict" and "RCP verdict" under "… (SCP & RCP)") fall back to the full label, then the name. */
+function entityKeys(ent: { label: string; vars: VarDef[] }, room: number) {
+  const clash = (keys: string[], i: number) => keys.indexOf(keys[i]) !== keys.lastIndexOf(keys[i]);
+  const short = ent.vars.map((v) => entityKey(ent, v, room)), full = short.map((k, i) => (clash(short, i) ? spaced(ent.vars[i].label || ent.vars[i].name).toLowerCase() : k));
+  return full.map((k, i) => (clash(full, i) ? spaced(ent.vars[i].name).toLowerCase() : k));
+}
+
 const bareRow = (steps: Steps, v: VarDef, keyW: number, room: number) => {
   const longest = Math.max(0, ...steps.map((st) => textW(shown(st.state[v.name], v.unit), F_TITLE)));
   return longest > (room - keyW) * 1.1 && longest <= room;
@@ -104,14 +111,17 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
   const [gapMin, air] = [[M_GAP_MIN, 12], [64, 10]].find(([g, a]) => C * M_CW_MIN + (C - 1) * Math.max(g, widest + a) <= inner) ?? [M_GAP_TIGHT, 4];
   const across = (g: number) => Math.floor((inner - (C - 1) * Math.max(gapMin, widest + Math.max(g, air))) / C);
   const titleWish = Math.max(0, ...ents.map((e) => Math.min(M_CW_MAX, textW(e.label, F_HEAD) + PAD * 2 + 16)));
-  const wish = Math.max(titleWish, ...ents.flatMap((e) => e.vars.flatMap((v) => {
-    const keyW = textW(entityKey(e, v, M_CW_MAX - PAD * 2), F_SUB) + 8;
-    return [
-      Math.min(M_CW_MAX, Math.max(0, ...steps.map((st) => keyW + textW(shown(st.state[v.name], v.unit), F_TITLE) + PAD * 2))),
-      ...steps.map((st, i) => (i && st.changed.includes(v.name)
-        ? keyW + textW(`${sansUnit(shown(steps[i - 1].state[v.name], v.unit), shown(st.state[v.name], v.unit))} → ${shown(st.state[v.name], v.unit)}`, F_TITLE) + PAD * 2 : 0)),
-    ];
-  })));
+  const wish = Math.max(titleWish, ...ents.flatMap((e) => {
+    const wide = entityKeys(e, M_CW_MAX - PAD * 2);
+    return e.vars.flatMap((v, k) => {
+      const keyW = textW(wide[k], F_SUB) + 8;
+      return [
+        Math.min(M_CW_MAX, Math.max(0, ...steps.map((st) => keyW + textW(shown(st.state[v.name], v.unit), F_TITLE) + PAD * 2))),
+        ...steps.map((st, i) => (i && st.changed.includes(v.name)
+          ? keyW + textW(`${sansUnit(shown(steps[i - 1].state[v.name], v.unit), shown(st.state[v.name], v.unit))} → ${shown(st.state[v.name], v.unit)}`, F_TITLE) + PAD * 2 : 0)),
+      ];
+    });
+  }));
   const easy = clamp(M_CW_MIN, M_CW_MAX, across(18) >= M_CW_EASY ? across(18) : Math.min(M_CW_EASY, across(8)));
   const cw = Math.max(easy, Math.min(Math.ceil(wish), M_CW_WIDE, across(air)));
   let gap = C > 1 ? clamp(Math.max(gapMin, widest + air), M_GAP_MAX, (inner - C * cw) / (C - 1)) : 0;
@@ -138,7 +148,7 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
     }
   }
 
-  const titles = ents.map((e) => wrapTitle(e.label, room - 16)), keys = ents.map((e) => e.vars.map((v) => entityKey(e, v, room)));
+  const titles = ents.map((e) => wrapTitle(e.label, room - 16)), keys = ents.map((e) => entityKeys(e, room));
   const tall = ents.map((e, i) => e.vars.map((v, k) => {
     const keyW = textW(keys[i][k], F_SUB) + 8, bare = bareRow(steps, v, keyW, room);
     return steps.some((st) => keyW + textW(shown(st.state[v.name], v.unit), F_TITLE) > room * 1.05)

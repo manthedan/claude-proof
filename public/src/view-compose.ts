@@ -1,6 +1,6 @@
 // + New check: the full-page composer (paste or drop rules, live drafting progress) and the starter checks beneath it.
 import type { Diagnostic } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, joinList } from './dom.ts';
+import { requiredElement, h, btn, lk, fill, joinList, envKey } from './dom.ts';
 import { readSpecFile } from './upload.ts';
 import {
   S, allSpecs, loadSpec, specStatus, formalize, cancelFormalize, loadIRJson, backToSpec,
@@ -125,7 +125,7 @@ function composerBox(max: number) {
   }),
   !live && S.live.known ? h('p', { class: 'composer-off', id: 'composerOffline' },
     h('b', null, 'The ready checks below work right now.'), ' Live rule checking isn’t connected on this server: checking new text needs ',
-    h('code', { text: 'ANTHROPIC_API_KEY' }), ' in the server’s environment.') : null,
+    envKey(), ' in the server’s environment.') : null,
   c.busy ? progress() : h('div', { class: 'composer-bar' },
     upload, btn('Upload .md / .txt', () => upload.click(), { class: 'composer-up', id: 'uploadBtn', title: 'Or drop a file onto this box' }),
     count, go));

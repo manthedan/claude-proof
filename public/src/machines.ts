@@ -63,7 +63,7 @@ type Z3Event = Events<{
   INVALIDATE: { currentHash?: string | null };
 }>;
 type Assignment = Record<string, boolean>;
-type CanvasState = { source: string; mode: string; dockTab: string; invId: string | null; path: string[]; world: Assignment; step: number; playing: boolean };
+type CanvasState = { source: string; mode: string; dockTab: string; dockAuto: boolean; invId: string | null; path: string[]; world: Assignment; step: number; playing: boolean };
 type CanvasFocus = { result: CheckResult | null; question: Question; defaultWorld?: Assignment; openAssumptionIds?: string[] };
 type CanvasEvent = Events<{
   LOAD_SPEC: { hasDiagram?: boolean }; RECOMPUTE: CanvasFocus; SYNC_RUN: { run: ReturnType<typeof replay> | null };
@@ -306,13 +306,15 @@ export function refocusCanvas(prev: CanvasState, { result, question, defaultWorl
 }
 
 export const effectiveCanvasMode = (mode: string, hasDiagram: boolean) => (mode === 'map' && !hasDiagram ? 'trace' : mode);
+/** Until the user picks a dock tab, a path with no steps ("Step 0 of 0", an empty State diff) opens on Walk manually instead. */
+export const effectiveDockTab = (s: Pick<CanvasState, 'dockTab' | 'dockAuto' | 'path'>) => (s.dockAuto && !s.path.length ? 'walk' : s.dockTab);
 
 export const canvasMachine = defineMachine<CanvasState, CanvasEvent, void, Effect>({
   id: 'canvas', stateKey: 'source', states: ['auto', 'question', 'invariant', 'walk'],
   events: ['LOAD_SPEC', 'RECOMPUTE', 'SYNC_RUN', 'FOCUS_INVARIANT', 'SHOW_QUESTION_TRACE', 'WALK', 'JUMP_TO', 'BACK_TO_TRACE', 'SET_WORLD', 'SET_STEP', 'PLAY_START', 'PLAY_TICK', 'PLAY_STOP', 'SET_MODE', 'SHOW_BRANCHES', 'SET_DOCK_TAB'],
-  initial: () => ({ source: 'auto', invId: null, path: [], world: {}, step: 0, mode: 'trace', playing: false, dockTab: 'diff' }),
+  initial: () => ({ source: 'auto', invId: null, path: [], world: {}, step: 0, mode: 'trace', playing: false, dockTab: 'diff', dockAuto: true }),
   onAny: {
-    LOAD_SPEC: (_s, { hasDiagram = false }) => eff({ source: 'auto', invId: null, path: [], world: {}, step: 0, mode: hasDiagram ? 'map' : 'trace', playing: false, dockTab: 'diff' }, 'stopPlayTimer'),
+    LOAD_SPEC: (_s, { hasDiagram = false }) => eff({ source: 'auto', invId: null, path: [], world: {}, step: 0, mode: hasDiagram ? 'map' : 'trace', playing: false, dockTab: 'diff', dockAuto: true }, 'stopPlayTimer'),
     RECOMPUTE: (s, payload) => eff(refocusCanvas(s, payload), 'stopPlayTimer'),
     SYNC_RUN: (s, { run }) => {
       if (!run) return null;
@@ -328,7 +330,7 @@ export const canvasMachine = defineMachine<CanvasState, CanvasEvent, void, Effec
     },
     WALK: (s, { actionId }) => {
       const path = s.path.slice(0, s.step).concat(actionId);
-      return stopPlay(s, { source: 'walk', path, step: path.length });
+      return stopPlay(s, { source: 'walk', path, step: path.length, dockTab: effectiveDockTab(s), dockAuto: false });
     },
     JUMP_TO: (s, { path }) => stopPlay(s, { source: 'walk', path: path.slice(), step: path.length }),
     BACK_TO_TRACE: (s) => stopPlay(s, { source: 'auto', path: [], world: {}, step: 0 }),
@@ -342,7 +344,7 @@ export const canvasMachine = defineMachine<CanvasState, CanvasEvent, void, Effec
     PLAY_STOP: (s) => (s.playing ? stopPlay(s) : null),
     SET_MODE: (s, { mode, hasDiagram = false }) => (!CANVAS_MODES.includes(mode) || (mode === 'map' && !hasDiagram) || mode === s.mode ? null : { ...s, mode }),
     SHOW_BRANCHES: (s, { step, maxStep }) => stopPlay(s, { mode: 'all', step: clampStep(step, maxStep) }),
-    SET_DOCK_TAB: (s, { tab }) => (!DOCK_TABS.includes(tab) || tab === s.dockTab ? null : { ...s, dockTab: tab }),
+    SET_DOCK_TAB: (s, { tab }) => (!DOCK_TABS.includes(tab) || (tab === s.dockTab && !s.dockAuto) ? null : { ...s, dockTab: tab, dockAuto: false }),
   },
 });
 

@@ -1,5 +1,5 @@
 // Audit page: read-back table, translation review, round-trip check, stress test, provenance, out of scope.
-import { requiredElement, h, btn, lk, fill, plural, omittedFrom, uncheckedList } from './dom.ts';
+import { requiredElement, h, btn, lk, fill, plural, omittedFrom, uncheckedList, envKey } from './dom.ts';
 import { renderClause, formatValue } from '../shared/ir.ts';
 import { readable, auditSummary, UNRESOLVED_WORD, verdictWord } from './words.ts';
 import { activeIR, S, toggleBack, fetchBack, backSig, isBackStale, activeZ3, runZ3Check } from './state.ts';
@@ -15,7 +15,7 @@ function readBack() {
   const ir = activeIR(), b = S.back, stale = isBackStale(b, backSig(ir)), ready = b.status === 'ready' && !stale;
   const read = new Map((ready ? b.items ?? [] : []).map((i) => [`${i.kind}:${i.id}`, i.english]));
   const note = (state: string, cls: string, ...kids: unknown[]) => h('p', { class: cls, id: 'backState', data: { state } }, kids);
-  const control = !S.live.live ? note('unavailable', 'aside-note', 'Live read-back is unavailable in this mode. Each sentence is shown beside the rule that was checked.')
+  const control = !S.live.live ? note('unavailable', 'aside-note', 'Live read-back requires ', envKey(), ' on the server. Each sentence is shown beside the rule that was checked.')
     : b.status === 'loading' ? note('loading', 'aside-note', 'Reading the checked rules back…')
     : b.status === 'error' ? note('error', 'aside-note bad', b.error, ' ', lk('Try again', fetchBack))
     : ready ? note('ready', 'aside-note', `Read back by ${b.model ?? 'the model'}, which saw only the checked rules.`, b.missing.length ? ` ${plural(b.missing.length, 'rule')} came back without a reading.` : '', ' ', lk('Run again', fetchBack))
@@ -121,7 +121,8 @@ function provenance() {
 }
 
 const Z3_BASIS: Record<string, [string, string]> = {
-  exhaustive: ['exhaustive', 'every reachable state was visited, so nothing is left unchecked.'],
+  counterexample: ['counterexample', 'a concrete run breaks it, so the verdict is definite whatever the step limit.'],
+  exhaustive: ['exhaustive', 'Every reachable case within this model’s scope was checked.'],
   bounded: ['bounded', 'checked only up to the step limit; longer runs are not covered.'],
   unbounded: ['unbounded · k=N', 'Z3 proved it for runs of any length: once it holds for N steps in a row, it holds on the next.'],
   inductive: ['inductive', 'Z3 proved it for runs of any length by induction.'],
@@ -146,8 +147,10 @@ function z3CrossCheck() {
   const bases = new Set<string>();
   const list = receipt ? h('ul', { class: 'facts', id: 'z3Receipts' }, receipt.invariants.map((inv) => {
       const upgraded = inv.jsStatus !== inv.reconciled;
-      const basisNote = inv.inductiveK !== null ? `unbounded · k=${inv.inductiveK}` : inv.basis;
-      bases.add(inv.inductiveK !== null ? 'unbounded' : inv.basis);
+      // A concrete counterexample is definite: it never reads as "bounded", however deep the search went.
+      const basis = inv.reconciled === 'broken' ? 'counterexample' : inv.inductiveK !== null ? 'unbounded' : inv.basis;
+      const basisNote = basis === 'unbounded' ? `unbounded · k=${inv.inductiveK}` : basis;
+      bases.add(basis);
       return h('li', { class: inv.agrees ? null : 'warn', data: { inv: inv.id, reconciled: inv.reconciled } },
         h('p', null, h('b', { text: inv.name }), `: ${verdictWord(inv.reconciled)}`, upgraded ? ` (upgraded from ${verdictWord(inv.jsStatus)})` : ''),
         h('p', { class: 'quiet', text: basisNote }));
@@ -155,7 +158,9 @@ function z3CrossCheck() {
   const legend = Object.entries(Z3_BASIS).filter(([k]) => bases.has(k));
   return h('section', { 'aria-labelledby': 'h-z3', id: 'z3Section' },
     h('h2', { id: 'h-z3', text: 'Independent check' }), control,
-    legend.length ? h('p', { class: 'aside-note quiet', id: 'z3Legend' }, legend.map(([, [label, say]], i) => [i ? ' ' : '', h('b', { text: label }), `: ${say}`])) : null, list);
+    legend.length ? h('p', { class: 'aside-note quiet', id: 'z3Legend' }, legend.map(([, [label, say]], i) => [i ? ' ' : '', h('b', { text: label }), `: ${say}`])) : null,
+    receipt ? h('p', { class: 'aside-note quiet', id: 'z3Hint' }, `Z3 searched runs up to ${plural(ir.depth, 'step')} deep. To repeat it yourself, download the Hand off files and run `,
+      h('code', { text: 'python model_z3.py' }), '.') : null, list);
 }
 
 export function renderAudit() {

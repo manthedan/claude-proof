@@ -465,7 +465,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         must(!m.mixed.length, `Audit labels modeled clauses as context-only for ${id}: ${j(m.mixed)}`);
         const malformed = m.texts.filter((t: string) => !/^Sets: \w+ = \S/.test(t));
         must(!malformed.length, `Malformed Sets labels for ${id}: ${j(malformed)}`);
-        must(m.rows && m.state === 'unavailable' && /unavailable in this mode/.test(m.note) && !m.run, `Offline audit failed for ${id}`);
+        must(m.rows && m.state === 'unavailable' && /requires ANTHROPIC_API_KEY on the server/.test(m.note) && !m.run, `Offline audit failed for ${id}`);
         sets += m.sets.length;
         kinds.add(m.kind);
         await check(`smoke:audit:${id}`);
@@ -540,7 +540,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       must(await menu('menuCompare'), 'Compare is not in the ⋯ menu');
       await ev(SETTLE_EXPR);
       const c = await ev(`({ state: __v.q('#compareState')?.dataset.state ?? '', note: __v.q('#compareState')?.textContent ?? '', cols: __v.qa('#overlay .col').length })`);
-      must(c.cols === 2 && /unavailable in this mode/.test(c.note), `Compare offline state "${c.state}" failed`);
+      must(c.cols === 2 && /requires ANTHROPIC_API_KEY on the server/.test(c.note), `Compare offline state "${c.state}" failed`);
       await check('smoke:compare:open');
       await click('#overlay .close');
       return `two columns, state "${c.state}", no canned reply`;

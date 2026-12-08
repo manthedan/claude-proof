@@ -115,7 +115,8 @@ body[data-page="spec"]:has(#editRules) #btnEdit { display: none; }
 
 /* + New check */
 .page.compose { padding: 0 24px; }
-.compose-doc { max-width: 720px; margin: 0 auto; padding: clamp(40px, 13vh, 128px) 0 96px; }
+.compose-doc { max-width: 720px; margin: 0 auto; padding: clamp(40px, 13vh, 128px) 0 48px; }
+.compose-doc:has(> .advanced[open]) { padding-bottom: 96px; }
 .compose-back { margin-bottom: 20px; text-align: center; font-size: 14px; color: var(--ink-2); }
 .compose-doc h1 { font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -.022em; text-align: center; text-wrap: balance; }
 .compose-sub { margin: 12px auto 0; max-width: 580px; text-align: center; color: var(--ink-2); text-wrap: balance; }

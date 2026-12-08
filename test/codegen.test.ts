@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PRESETS, fixedOverrides, getPreset } from '../shared/presets/index.ts';
-import { generateHandoff, toPython, toZ3, isNonlinear, sha256Hex, contractStatementLock, collectAuditWarnings } from '../shared/codegen.ts';
+import { generateHandoff, toPython, toZ3, isNonlinear, sha256Hex, contractStatementLock, collectAuditWarnings, claudeCodePrompt } from '../shared/codegen.ts';
 import { replay } from '../shared/solver.ts';
 import { verifyContractDigest } from '../scripts/mcp-server.ts';
 import { getStressCase } from '../evals/stress-cases.ts';
@@ -1694,4 +1694,51 @@ test('isHardened and SPEC.md block HARDENED on unresolved audit caveats / surviv
   assert.match(specWarned, /\*\*domain_trapped_invariant\*\*/);
   assert.match(specWarned, /\*\*guard_echo_invariant\*\*/);
   assert.match(specWarned, /\*\*non_hinging_assumption\*\*/);
+});
+
+test('an audit that only kept unresolvedCount (unresolved: []) still warns, blocks HARDENED, and turns the Claude Code prompt into a STOP', () => {
+  const p = getPreset('payments'), clean = fixedOverrides(p);
+  const provenance = {
+    faithfulnessAudit: {
+      ran: true, candidates: 2, guardCandidates: 2, foldCandidates: 0, converted: [], rejected: [], statedDefaults: [], unverifiedQuotes: [],
+      truncated: false, unresolved: [], unresolvedCount: 2,
+    },
+    specTeeth: { checked: 2, truncated: false, withTeeth: [], survivedMutations: [], inconclusive: ['card_never_negative'], ms: 1 },
+  };
+  const warnings = collectAuditWarnings(provenance);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /left 2 translation findings unresolved/);
+  assert.match(warnings[1], /Mutation check inconclusive \(invariant card_never_negative\)/);
+
+  const h = generateHandoff(p, { ...clean, provenance }), spec = present(h.files.find((f) => f.name === 'SPEC.md')).content;
+  assert.equal(h.hardened, false);
+  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\*/);
+  assert.match(spec, /left 2 translation findings unresolved/);
+  assert.equal(verifyContractDigest(spec, present(h.files.find((f) => f.name === 'test_model.py')).content, h.contractDigest).valid, true);
+  assert.equal(h.openProblems, 2);
+  assert.ok(h.prompt.startsWith('STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (2 open problems in SPEC.md §2). Resolve the spec bugs / open questions in SPEC.md first'), h.prompt);
+  assert.equal(h.prompt, claudeCodePrompt(false, 2));
+  assert.match(claudeCodePrompt(false, 1), /\(1 open problem in SPEC\.md §2\)/);
+
+  // An inconclusive mutation check alone is a listed caveat, never a blocker; the hardened prompt is the plain implement prompt.
+  const soft = generateHandoff(p, { ...clean, provenance: { specTeeth: provenance.specTeeth } });
+  assert.equal(soft.hardened, true);
+  assert.match(present(soft.files.find((f) => f.name === 'SPEC.md')).content, /Mutation check inconclusive/);
+  assert.ok(soft.prompt.startsWith('Implement the system described in SPEC.md.'), soft.prompt);
+  assert.doesNotMatch(soft.prompt, /DO NOT IMPLEMENT/);
+  assert.ok(generateHandoff(p).prompt.startsWith('STOP — DO NOT IMPLEMENT AS-IS'), 'a broken preset never gets the implement prompt');
+});
+
+test('SPEC.md keeps the authored summary only while it still describes the checked values', () => {
+  for (const p of PRESETS) {
+    const summary = present(p.summary), top = (opts = {}) => present(generateHandoff(p, opts).files.find((f) => f.name === 'SPEC.md')).content.split('\n').slice(0, 4).join('\n');
+    assert.ok(top().includes(summary), `${p.id}: untouched spec keeps its overview`);
+    const edited = top(fixedOverrides(p));
+    assert.ok(!edited.includes(summary), `${p.id}: stale overview dropped after parameter/assumption edits`);
+    assert.match(edited, /^_Live summary \(the original overview described earlier values and is omitted\):_ .*(parameter overrides|settled clarifications|rules amended)/m, p.id);
+    assert.doesNotMatch(edited, /\.\./, p.id);
+  }
+  const p = getPreset('payments');
+  const live = present(generateHandoff(p, fixedOverrides(p)).files.find((f) => f.name === 'SPEC.md')).content;
+  assert.match(live, /parameter overrides: Webhook handler dedupes by event id = yes \(was no\)\. settled clarifications: Promo credit is clawed back first/);
 });

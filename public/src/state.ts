@@ -3,7 +3,7 @@ export { uniqueId, mergeCatalog } from './storage.ts';
 export type { EffectiveVerdict } from './verdict.ts';
 import {
   canvasMachine, overlayMachine, pageMachine, shellMachine, composerMachine, serverStatusMachine, fixMachine,
-  backtranslateMachine, compareMachine, z3Machine, isZ3Current, normalizeServerStatus, effectiveCanvasMode,
+  backtranslateMachine, compareMachine, z3Machine, isZ3Current, normalizeServerStatus, effectiveCanvasMode, effectiveDockTab,
 } from './machines.ts';
 import {
   SESSION_ONLY, uniqueId, mergeCatalog, saveCustomRecords, loadCustomRecords, buildFormalizeRecord, mergeDoneMetadata,
@@ -112,8 +112,8 @@ const dispatcher = <St, Ev>(
 };
 
 const syncCanvas = () => {
-  const { source, invId, path, world, step, mode, playing, dockTab } = canvasState;
-  Object.assign(S, { view: { source, invId, path, world, step }, mode, playing, dockTab });
+  const { source, invId, path, world, step, mode, playing } = canvasState;
+  Object.assign(S, { view: { source, invId, path, world, step }, mode, playing, dockTab: effectiveDockTab(canvasState) });
 };
 const dCanvas = dispatcher(canvasMachine, () => canvasState, (st) => {
   canvasState = st;
@@ -187,6 +187,7 @@ export function loadSpec(id: string | null) {
   const preset = S.catalog.find((p) => p.id === id), custom = S.custom.find((c) => c.id === id), source = preset?.ir ?? custom?.ir;
   S.provenance = preset?.provenance ?? custom?.provenance ?? null;
   if (!source) return;
+  if (id !== S.specId) { dOverlay({ type: 'CLOSE' }); dPage({ type: 'GO', page: 'spec' }); } // a different check opens on Spec, never on a leftover subpage
   dFix({ type: 'INVALIDATE' });
   dZ3({ type: 'INVALIDATE' });
   dCompare({ type: 'LOAD_SPEC' });

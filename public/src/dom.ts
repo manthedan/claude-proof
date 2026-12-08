@@ -71,6 +71,9 @@ export function toast(message: string, duration = 2600) {
   toastTimer = setTimeout(() => el.classList.remove('on'), duration);
 }
 
+/** The one server variable a self-hoster must set, marked up so the on-screen voice check can tell it from leaked jargon. */
+export const envKey = () => h('code', { class: 'env', text: 'ANTHROPIC_API_KEY' });
+
 export const omittedFrom = (compiled: { omitted?: unknown } | null) =>
   (Array.isArray(compiled?.omitted) ? compiled.omitted.filter((t): t is string => typeof t === 'string') : []);
 

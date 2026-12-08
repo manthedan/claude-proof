@@ -41,6 +41,7 @@ const {
   shellMachine,
   canvasMachine,
   effectiveCanvasMode,
+  effectiveDockTab,
 } = await import('../public/src/machines.ts');
 const {
   S, activeResult, loadSpec, resetSpec, setParam, setAssumption, undo, setStep, togglePlay, stopPlaying,
@@ -488,6 +489,11 @@ test('canvasMachine handles playback, manual step pausing, mode diagram guard, a
   st = canvasMachine.transition(st, { type: 'LOAD_SPEC', hasDiagram: true });
   assert.equal(st.dockTab, 'diff');
   assert.equal(st.mode, 'map');
+
+  // With no walk yet the empty State diff yields to Walk manually; the first walk or an explicit tab choice pins it.
+  assert.equal(effectiveDockTab(st), 'walk');
+  assert.equal(effectiveDockTab(canvasMachine.transition(st, { type: 'SET_DOCK_TAB', tab: 'diff' })), 'diff');
+  assert.equal(effectiveDockTab(canvasMachine.transition(st, { type: 'WALK', actionId: 'x' })), 'walk', 'a walk keeps the tab it started from');
 });
 
 // --- 9. Backend formalizeMachine --------------------------------------------------

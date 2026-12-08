@@ -1,12 +1,13 @@
 // Workspace header: sidebar toggle (narrow screens), open check title, page tabs, edit actions, and Hand off.
 import { requiredElement, h, btn, fill, heldId, focusId } from './dom.ts';
+import { hasBlockingAuditCaveats } from '../shared/codegen.ts';
 import {
   S, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, toggleDrawer, setAdding, resetSpec, undo, editRules, effectiveVerdict, hasZ3Disagreement,
 } from './state.ts';
 
 const PAGES = [['spec', 'Spec'], ['diagram', 'Diagram'], ['audit', 'Audit']] as const;
 export const shownPage = () => (S.shell === 'compose' ? 'compose' : S.overlay === 'handoff' ? 'handoff' : S.page);
-export const allHold = () => Boolean(S.result?.ok && effectiveVerdict() === 'proven');
+export const allHold = () => Boolean(S.result?.ok && effectiveVerdict() === 'proven' && !hasBlockingAuditCaveats(S.provenance));
 const menuItem = (id: string, label: string, onclick: () => void, disabled = false, cls: string | null = null) =>
   btn(label, onclick, { class: ['menu-item', cls], id, role: 'menuitem', disabled });
 const drawerBtn = () => btn(h('span', { class: 'bars', 'aria-hidden': 'true' }), toggleDrawer, {
@@ -51,7 +52,8 @@ export function renderTop() {
       btn('Hand off', toggleHandoff, {
         class: ['btn', ready && 'solid', handoff && 'on'], id: 'btnHandoff', 'aria-pressed': String(handoff),
         'aria-label': ready ? 'Hand off' : 'Hand off (draft)', data: { ready: String(ready) },
-        title: ready ? 'Every guarantee holds' : hasZ3Disagreement() ? 'Independent Z3 check disagrees with the local check; inspect Audit before handing off' : 'Some guarantees are unresolved; the handoff says which',
+        title: ready ? 'Every guarantee holds' : hasZ3Disagreement() ? 'Independent Z3 check disagrees with the local check; inspect Audit before handing off'
+          : effectiveVerdict() === 'proven' ? 'The translation audit left findings unresolved; the handoff says which' : 'Some guarantees are unresolved; the handoff says which',
       })));
   focusId(held);
 }

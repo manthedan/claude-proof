@@ -5,11 +5,12 @@ import { formatValue, renderClause, resolvedInits, isInitExpr } from './ir.ts';
 
 export type HandoffProvenance = Pick<Provenance, 'faithfulnessAudit' | 'roundTripCheck' | 'specTeeth'>;
 export interface BaseSnapshot {
-  ir: IR; result: CheckedModel; vacuity: ReturnType<typeof checkVacuity>; provenance?: HandoffProvenance | null;
+  ir: IR; base?: IR; result: CheckedModel; vacuity: ReturnType<typeof checkVacuity>; provenance?: HandoffProvenance | null;
   open: string[]; fixed: Record<string, boolean>; worldKey: (assign: Record<string, boolean>) => boolean[];
   violations: Record<string, boolean[][]>; status: Record<string, Verdict>; lock: ReturnType<typeof contractStatementLock>;
 }
-export interface HandoffOptions extends VerifyOptions { omittedSentences?: string[]; auditWarnings?: string[]; provenance?: HandoffProvenance | null }
+/** `baseline` is the spec as first loaded; when the live values differ from it, SPEC.md drops the authored summary that described the old ones. */
+export interface HandoffOptions extends VerifyOptions { omittedSentences?: string[]; auditWarnings?: string[]; provenance?: HandoffProvenance | null; baseline?: IR | null }
 
 const STATUS_WORD: Record<Verdict, string> = { proven: 'PROVEN', bounded: 'BOUNDED', broken: 'BROKEN', ambiguous: 'AMBIGUOUS', error: 'ERROR', incomplete: 'INCOMPLETE' };
 const BLOCKING_VACUITY = new Set(['vacuous_invariant', 'dead_model']);
@@ -26,8 +27,12 @@ const unresolvedAuditItems = (audit: NonNullable<HandoffProvenance['faithfulness
     ...(audit.rejected ?? []).map((r) => ({ actionId: null as string | null, guard: null as string | null, reason: 'conversion_rejected', detail: r.reason })),
   ];
 
+/** Unresolved translation findings: the listed items, or the recorded count when a saved record kept the count but dropped the details. */
+const unresolvedAuditCount = (audit: NonNullable<HandoffProvenance['faithfulnessAudit']>) =>
+  Math.max(unresolvedAuditItems(audit).length, Number.isInteger(audit.unresolvedCount) ? audit.unresolvedCount : 0);
+
 export const hasBlockingAuditCaveats = (p?: HandoffProvenance | null) =>
-  Boolean(p && (p.roundTripCheck?.unresolved?.length || (p.faithfulnessAudit && unresolvedAuditItems(p.faithfulnessAudit).length) || p.specTeeth?.survivedMutations?.length));
+  Boolean(p && (p.roundTripCheck?.unresolved?.length || (p.faithfulnessAudit && unresolvedAuditCount(p.faithfulnessAudit)) || p.specTeeth?.survivedMutations?.length));
 
 export const isHardened = (result: CheckedModel, vacuity?: ReturnType<typeof checkVacuity> | null, provenance?: HandoffProvenance | null) =>
   isProvenSound(result) && !result.truncated && !result.invariants.some((inv) => inv.vacuous)
@@ -36,6 +41,7 @@ export const isHardened = (result: CheckedModel, vacuity?: ReturnType<typeof che
 export function collectAuditWarnings(provenance?: HandoffProvenance | null): string[] {
   if (!provenance) return [];
   const { faithfulnessAudit: audit, roundTripCheck: rt, specTeeth: teeth } = provenance;
+  const unlisted = audit ? unresolvedAuditCount(audit) - unresolvedAuditItems(audit).length : 0;
   return [
     ...(audit?.skipped ? [`Faithfulness audit did not finish (${audit.skipped}).`] : []),
     ...(audit?.truncated ? ['Faithfulness audit ran out of budget before every rule was probed.'] : []),
@@ -43,12 +49,67 @@ export function collectAuditWarnings(provenance?: HandoffProvenance | null): str
       const target = 'invariantId' in u && u.invariantId ? `invariant ${u.invariantId}` : u.actionId ? `action ${u.actionId}` : 'rule';
       return `Faithfulness audit unresolved (${target}${u.guard ? `, guard \`${u.guard}\`` : ''}): ${u.reason}${'detail' in u && u.detail ? ` (${u.detail})` : ''}.`;
     }) : []),
+    ...(unlisted > 0 ? [`Faithfulness audit left ${unlisted} ${unlisted === 1 ? 'translation finding' : 'translation findings'} unresolved whose details were not kept in this record; `
+      + 're-run the audit or review the translation by hand before relying on it.'] : []),
     ...(rt?.error ? [`Round-trip audit did not finish (${rt.error}).`] : []),
     ...(rt?.unresolved ?? []).map((d) => `Round-trip audit discrepancy (${d.ref || 'model'}${d.clauseId ? `, ${d.clauseId}` : ''}, ${d.kind}): ${d.detail}`),
     ...(teeth?.survivedMutations ?? []).map(
       (invId) => `Mutation check warning (invariant ${invId}): survived all guard-relaxation and effect-perturbation mutants; verify it is not tautological or domain-trapped.`,
     ),
+    ...(teeth?.inconclusive ?? []).map((invId) => `Mutation check inconclusive (invariant ${invId}): it could not be stress-tested, so nothing confirms that it can fail at all.`),
   ];
+}
+
+/**
+ * The opening paragraph: the authored summary while the model still matches it; once a parameter, an assumption, or a rule
+ * differs from the baseline, one live line naming the change (a stale "138%" must never sit above a live "142%").
+ */
+function openingSummary(ir: IR, base: IR) {
+  if (!ir.summary) return [];
+  const params = ir.params.flatMap((p) => {
+    const was = base.params.find((b) => b.name === p.name);
+    return was && was.value !== p.value ? [`${mdLine(p.label || p.name)} = ${mdLine(formatValue(p.value, p.unit))} (was ${mdLine(formatValue(was.value, was.unit))})`] : [];
+  });
+  const answers = ir.assumptions.flatMap((a) => {
+    const was = base.assumptions.find((b) => b.id === a.id);
+    if (!was || was.defaultState === a.defaultState) return [];
+    return [a.defaultState === 'unknown' ? `reopened "${mdLine(a.question || a.label)}"` : mdLine(a.defaultState === 'yes' ? a.yesLabel : a.noLabel).replace(/[.\s]+$/, '')];
+  });
+  const formal = (x: IR) => JSON.stringify([x.actions.map((a) => [a.id, a.guardExpr, a.effects]), x.invariants.map((v) => [v.id, v.expr])]);
+  const bits = [
+    params.length ? `parameter overrides: ${params.join('; ')}` : null, answers.length ? `settled clarifications: ${answers.join('; ')}` : null,
+    formal(ir) !== formal(base) ? 'rules amended since the original text' : null,
+  ].filter(Boolean);
+  return bits.length ? [`_Live summary (the original overview described earlier values and is omitted):_ ${bits.join('. ')}.`, ''] : [mdLine(ir.summary), ''];
+}
+
+/** How many entries SPEC.md section 2 lists: unanswered questions, unproven invariants, model warnings, and audit caveats. */
+export function countOpenProblems({ ir, result, vacuity, provenance }: Pick<BaseSnapshot, 'ir' | 'result' | 'vacuity' | 'provenance'>, opts: HandoffOptions = {}) {
+  const warnings = vacuity.issues.filter((i) => i.severity !== 'info' && i.code !== 'range_clipped' && i.code !== 'eval_error');
+  const audit = new Set([...(opts.auditWarnings ?? []), ...collectAuditWarnings(provenance)].map(mdLine).filter(Boolean));
+  return ir.assumptions.filter((a) => a.defaultState === 'unknown').length + result.invariants.filter((v) => v.status !== 'proven').length + warnings.length + audit.size;
+}
+
+/** The prompt a user pastes into Claude Code. An unhardened spec leads with a stop: implementing it as-is would reproduce its known bugs. */
+export function claudeCodePrompt(hardened: boolean, openProblems = 0) {
+  const tail = 'If a rule in SPEC.md is listed as not formalized, it is not covered by these checks; ask before assuming how it should behave.';
+  if (!hardened) {
+    const n = Math.max(1, openProblems);
+    return [
+      `STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (${n} open problem${n === 1 ? '' : 's'} in SPEC.md §2). `
+        + 'Resolve the spec bugs / open questions in SPEC.md first, regenerate the locked contract, and only then implement and run pytest test_model.py.',
+      'SPEC.md §2 lists every open problem with its counterexample, unanswered question, or audit caveat. Do not pick an interpretation silently: ask the spec owner.',
+      'test_model.py records the known violations instead of asserting them, so passing it today would reproduce the spec bugs, not fix them. Never edit test_model.py (it is 100% locked by # CONTRACT_SHA256).',
+      tail,
+    ].join('\n');
+  }
+  return [
+    'Implement the system described in SPEC.md.',
+    'SPEC.md is the source of truth: it was model-checked, and every guarantee in it is listed with its formal condition.',
+    'Keep test_model.py untouched (it is 100% locked by # CONTRACT_SHA256). Point SystemUnderTest in sut_adapter.py at your implementation and make `pytest test_model.py` pass.',
+    'Keep `python model_z3.py` passing: it re-derives the verdicts independently with Z3 (bounded BMC + sound k-induction).',
+    tail,
+  ].join('\n');
 }
 
 function boundPhrase(r: CheckedModel) {
@@ -139,7 +200,7 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
   const unsupportedIds = new Set(ir.unsupportedClauses.map((u) => u.clauseId));
   const resolved = ir.assumptions.filter((a) => a.defaultState === 'yes' || a.defaultState === 'no');
   const unresolved = ir.assumptions.filter((a) => a.defaultState === 'unknown');
-  const lines: string[] = [`# ${mdLine(ir.title)} — specification`, '', ...(ir.summary ? [mdLine(ir.summary), ''] : [])];
+  const lines: string[] = [`# ${mdLine(ir.title)} — specification`, '', ...openingSummary(ir, opts.baseline ?? baseSnap.base ?? ir)];
 
   const countBits = [
     `${result.counts.broken} invariant(s) broken`, result.counts.error ? `${result.counts.error} error` : null, `${result.counts.ambiguous} ambiguous`,

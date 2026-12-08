@@ -103,7 +103,7 @@ function stageBanner(run: Run, step: number) {
   if (firstBad >= 0) return line('warn', '', h('b', { text: `${pv ? 'a' : 'A'} guarantee is violated at step ${firstBad}.` }), ' ', btn('Jump there', () => setStep(firstBad)));
   if (S.view.source === 'question' || S.view.source === 'invariant') return line('ok', '', h('b', { text: pv ? 'no guarantee is violated.' : 'No guarantee is violated in this reading.' }), ' The same steps play out safely.');
   return line('', '', h('b', { text: 'No guarantee is violated on this path.' }),
-    run.steps.length > 1 ? '' : canvasMode() === 'all' ? ' Take an action below, or click any state in the graph to travel there.' : ' Take an action below to start a walk.');
+    run.steps.length > 1 ? '' : canvasMode() === 'all' ? ' Pick an action under Walk manually below, or click any state in the graph.' : ' Pick an action under Walk manually below to start a walk.');
 }
 
 function modeSwitch(graph: Graph) {

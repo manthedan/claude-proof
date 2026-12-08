@@ -1,6 +1,6 @@
 // Evidence column of the Spec page: selected guarantee status, trace story, and proposed repairs.
 import type { InvariantVerdict } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural } from './dom.ts';
+import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural, envKey } from './dom.ts';
 import { isProvenSound, narrate } from '../shared/solver.ts';
 import { LIMITS } from '../shared/ir.ts';
 import {
@@ -94,7 +94,7 @@ function fixDiff(f: Repair, primary: boolean) {
 }
 
 function fixArea(v: InvariantVerdict) {
-  const f = S.fix, askClaude = (label: string) => (S.live.live ? lk(label, askClaudeFix) : h('span', { class: 'quiet' }, 'Suggestions that rewrite a rule are unavailable in this mode.'));
+  const f = S.fix, askClaude = (label: string) => (S.live.live ? lk(label, askClaudeFix) : h('span', { class: 'quiet' }, 'Suggesting a rule change requires ', envKey(), ' on the server.'));
   if (f?.status === 'applied') return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'applied' } }, 'Fix applied and checked again. ', lk('Undo', undo));
   if (isProvenSound(activeResult()) || v.status === 'proven' || !f) return null;
   if (f.status === 'searching' || f.status === 'asking') return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'searching' } }, 'Looking for the smallest change that makes every guarantee hold…');

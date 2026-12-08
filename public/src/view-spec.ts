@@ -157,7 +157,7 @@ function builder(ir: IR) {
     const src = draft.expr.trim();
     if (!src) {
       status.className = 'form-status';
-      status.textContent = draft.kind === 'step' ? 'Compare before and after with prev_<name> and next_<name>.' : 'Write a condition over the names below that must always be true.';
+      status.textContent = draft.kind === 'step' ? 'Compare before and after with prev_<name> and next_<name>.' : 'Write a condition over the names above that must always be true.';
       return false;
     }
     const res = check(src, typeEnv(ir, { step: draft.kind === 'step' }), 'bool');
@@ -371,7 +371,8 @@ export function syncDoc() {
     if (on) body?.setAttribute('aria-current', 'true');
     else body?.removeAttribute('aria-current');
   }
-  const q = S.question, previewed = q && S.view.source === 'question' ? S.view.world[q.assumptionId] : null;
+  // The Preview pill marks a reading only while the evidence beside it shows that question's guarantee; otherwise it would point at a trace nobody is looking at.
+  const q = S.question, previewed = q && S.view.source === 'question' && S.focus === q.invariantId ? S.view.world[q.assumptionId] : null;
   for (const b of doc.querySelectorAll('.reading')) b.classList.toggle('on', previewed !== null && previewed !== undefined && (b.getAttribute('data-value') === 'yes') === previewed);
   const st = S.result?.ok && S.run && S.view.source !== 'walk' ? S.run.steps[Math.min(S.view.step, S.run.steps.length - 1)] : null;
   const clause = st?.actionId ? activeIR().actions.find((a) => a.id === st.actionId)?.clauseId : null;

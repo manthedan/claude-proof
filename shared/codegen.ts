@@ -1,5 +1,5 @@
 import type { CheckedModel, IR, Verdict, VerifyOptions } from './types.ts';
-import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance } from './codegen-spec.ts';
+import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance, countOpenProblems, claudeCodePrompt } from './codegen-spec.ts';
 import { applyConfig, resolvedInits } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
 import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, header, oneLine, pyStr, pyVal } from './codegen-expressions.ts';
@@ -11,7 +11,7 @@ export {
   toPython, toZ3, isNonlinear, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, extractSpecDigest,
   utf8ToBase64, base64ToUtf8, extractContractDigestHeader, contractStatementLock,
 } from './codegen-expressions.ts';
-export { type HandoffOptions, collectAuditWarnings } from './codegen-spec.ts';
+export { type HandoffOptions, collectAuditWarnings, hasBlockingAuditCaveats, claudeCodePrompt } from './codegen-spec.ts';
 
 function snapshot(sourceIr: IR, opts: HandoffOptions) {
   const ir = applyConfig(sourceIr, opts), vacuity = checkVacuity(ir, { maxStates: opts?.maxStates });
@@ -30,7 +30,7 @@ function snapshot(sourceIr: IR, opts: HandoffOptions) {
   );
   const status: Record<string, Verdict> = Object.assign(Object.create(null), Object.fromEntries(result.invariants.map((v) => [v.id, v.status])));
   const baseSnap: BaseSnapshot = {
-    ir, result, vacuity, provenance: resolveHandoffProvenance(sourceIr, opts), open, fixed, worldKey, violations, status, lock: contractStatementLock(ir),
+    ir, base: sourceIr, result, vacuity, provenance: resolveHandoffProvenance(sourceIr, opts), open, fixed, worldKey, violations, status, lock: contractStatementLock(ir),
   };
   const draftSpecMd = renderSpecMarkdown(baseSnap, opts, '0'.repeat(16));
   const specExtracted = extractSpecDigest(draftSpecMd);
@@ -113,15 +113,16 @@ export const generateSutAdapter = (sourceIr: IR, opts: VerifyOptions = {}, snap:
     '  pytest test_model.py',
   ]),
   'from test_model import ReferenceModel as SystemUnderTest', '',
-  '# Swap SystemUnderTest above for an adapter wrapping your real implementation.',
+  '# NOT WIRED YET: the line above tests ReferenceModel against itself, so `pytest test_model.py` passes out of the box',
+  '# and proves nothing about your service until you swap SystemUnderTest for an adapter wrapping your real implementation.',
   ...adapterTemplate(ir, open),
   '__all__ = ["SystemUnderTest"]', '',
 ].join('\n');
 
 export function generateHandoff(sourceIr: IR, opts: HandoffOptions = {}) {
-  const snap = snapshot(sourceIr, opts);
+  const snap = snapshot(sourceIr, opts), hardened = isHardened(snap.result, snap.vacuity, snap.provenance), openProblems = countOpenProblems(snap, opts);
   return {
-    hardened: isHardened(snap.result, snap.vacuity, snap.provenance),
+    hardened, openProblems, prompt: claudeCodePrompt(hardened, openProblems),
     result: snap.result, contractDigest: snap.contractSha256, contractDigestShort: snap.contractShort,
     files: [
       { name: 'SPEC.md', language: 'markdown', content: generateSpecMarkdown(sourceIr, opts, snap) },

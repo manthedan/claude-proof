@@ -66,7 +66,7 @@ export const INVARIANT_CHECK_EXPR = `(() => {
 
   const voice = body.cloneNode(true);
   voice.querySelector('#viewer')?.remove();
-  voice.querySelector('#composerOffline code')?.remove(); // the offline note names the server variable a self-hoster must set; nowhere else may
+  for (const env of voice.querySelectorAll('code.env')) env.remove(); // offline notes name the one server variable a self-hoster must set (dom.ts envKey); no other copy may
   const leak = /ANTHROPIC_API_KEY|API key|runs? in (your|the) browser|fresh Claude context|Local solver|exact rational|model checker/i.exec(voice.textContent);
   need(!leak, leak ? 'context-leakage copy on screen: "' + leak[0] + '"' : '');
 
