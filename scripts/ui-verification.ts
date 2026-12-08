@@ -239,8 +239,9 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       const seen: string[] = [];
       for (const i of [0, 1]) {
         await hover('#question .reading', i);
-        const p = await ev(`({ on: __v.qa('#question .reading').findIndex((b) => b.classList.contains('on')), reading: __v.q('#evReading')?.textContent ?? '' })`);
-        must(p.on === i && p.reading, `Hovering reading ${i} failed preview (on=${p.on})`);
+        const p = await ev(`({ on: __v.qa('#question .reading').findIndex((b) => b.classList.contains('on')), reading: __v.q('#evReading')?.textContent ?? '', pills: __v.qa('#question .reading .pv').map((e) => __v.seen(e)) })`);
+        must(p.on === i && p.reading && p.pills[i] && !p.pills[1 - i], `Hovering reading ${i} failed preview (on=${p.on}, Preview pills=${j(p.pills)})`);
+        must(!/” If “/.test(p.reading), `Evidence reading repeats its "If" prefix: ${j(p.reading)}`);
         seen.push(p.reading);
         await check(`smoke:question:preview-${i}`);
         if (i === 0) await shot('question');
@@ -352,13 +353,19 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       const authorId = await loadFirstWith('#doc .live.num', '#doc .live.sw');
       const before = { doc: await txt('#doc'), first: (await txt('#doc .clause .txt')).slice(0, 12) };
       for (const how of ['inline', 'menu']) {
-        if (how === 'inline') await click('#editRules'); else must(await ev<boolean>(`__v.edit()`), 'Edit rules is not in the workspace header');
+        if (how === 'inline') must(await ev<boolean>(`__v.seen(__v.q('#editRules')) && (window.innerWidth <= 900 || !__v.seen(__v.q('#btnEdit')))`), 'Spec page should offer Edit rules once, inline');
+        if (how === 'inline') await click('#editRules');
+        else {
+          await goTo('diagram');
+          must(await ev<boolean>(`__v.edit()`), 'Edit rules is not in the workspace header');
+        }
         await ev(SETTLE_EXPR);
         const text = await ev<string>(`__v.q('#page-compose #specInput')?.value ?? ''`);
         must(await page() === 'compose' && text.includes(before.first) && text.split('\n').length >= 2, `Edit rules (${how}) did not prefill sentences`);
         must((await txt('#backToSpec')).includes(await ev<string>(`__v.q('#sideList .side-item[data-spec=${j(authorId)}]').title`)), 'Edit rules shows no Back to <check> link');
         await check(`smoke:authoring:edit-${how}`);
         await click('#backToSpec');
+        if (how === 'menu') await goTo('spec');
         must(await page() === 'spec' && await txt('#doc') === before.doc, 'Going back from Edit rules changed the spec on screen');
       }
       await click('#addGuarantee');
@@ -482,6 +489,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         must(await ev<number>(`(__v.q('#viewer') ?? __v.q('#mcpSetup')).textContent.length`) >= 40, `The ${t} tab is empty`);
         must(await txt('.file-actions #copyPrompt') === 'Copy prompt for Claude Code', `The ${t} tab has no Copy prompt`);
         must(t !== 'Run & MCP' || (await txt('#mcpSetup')).includes('diff_specs'), 'Run & MCP does not list diff_specs');
+        must(t !== 'Run & MCP' || /claude mcp add claude-proof -- npm run mcp[^]*"mcpServers"/.test(await txt('#mcpSetup')), 'Run & MCP lacks the copy-paste Claude Code setup');
         await check(`smoke:handoff:${t}`);
       }
       for (const view of ['markdown', 'rendered']) {

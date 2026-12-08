@@ -1,5 +1,5 @@
 import {
-  S, activeResult, selectGuarantee, openAssumptions, setWorld, activeIR, setStep, canvasMode, setMode,
+  S, activeResult, selectGuarantee, openAssumptions, setWorld, previewReading, activeIR, setStep, canvasMode, setMode,
   jumpToClause, configSig, stepBy, togglePlay, setDockTab, walk, restartWalk, backToTrace,
 } from './state.ts';
 import { h, btn, lk, plural, requiredElement, fill, $, heldId, focusId, mapPush } from './dom.ts';
@@ -39,12 +39,14 @@ function guaranteePicker() {
 }
 
 function readingChips() {
-  const open = openAssumptions().filter((a) => a.id !== S.question?.assumptionId);
-  return !open.length ? null : h('div', { class: 'readings' }, open.map((a) => h('div', { class: 'reading', title: a.question },
+  const q = S.question, hinges = activeResult().invariants.find((v) => v.id === S.view.invId)?.hinges ?? [];
+  const rank = (id: string) => (hinges.some((x) => x.id === id) ? 0 : 1);
+  const open = openAssumptions().sort((a, b) => rank(a.id) - rank(b.id));
+  return !open.length ? null : h('div', { class: 'readings' }, open.map((a) => h('div', { class: ['reading', !rank(a.id) && 'hinge'], data: { assumption: a.id }, title: a.question },
     h('span', { text: a.label }),
     h('div', { class: 'miniseg', role: 'group', 'aria-label': `Reading of ${a.label}` },
-      ([['Yes', true], ['No', false]] as const).map(([lbl, val]) => btn(lbl, () => setWorld(a.id, val), {
-        class: S.view.world[a.id] === val ? 'on' : null, 'aria-pressed': String(S.view.world[a.id] === val),
+      ([['Yes', true], ['No', false]] as const).map(([lbl, val]) => btn(lbl, () => (q?.assumptionId === a.id && S.view.source === 'question' ? previewReading(val ? 'yes' : 'no') : setWorld(a.id, val)), {
+        class: S.view.world[a.id] === val ? 'on' : null, 'aria-pressed': String(S.view.world[a.id] === val), title: val ? a.yesLabel : a.noLabel,
       }))))));
 }
 
@@ -68,11 +70,9 @@ function previewed() {
   const q = S.question;
   if (!q || S.view.source !== 'question') return null;
   const yes = S.view.world[q.assumptionId] === true, answer = q.answers.find((a) => a.value === (yes ? 'yes' : 'no'));
-  const topic = String(activeIR().assumptions.find((a) => a.id === q.assumptionId)?.label ?? '').trim();
-  const clause = String(answer?.label ?? '').split(/[:;]/)[0].trim().replace(/\.$/, '');
-  const isPhrase = topic && !/\?$/.test(topic) && !/^(?:is|are|does|do|did|must|should|can|may|will|has|have|when|if)\b/i.test(topic);
-  const gloss = isPhrase && topic.length <= 36 ? `${yes ? '' : 'no '}${midSentence(topic)}`
-    : clause && clause !== answer?.label?.replace(/\.$/, '') && clause.length <= 44 ? midSentence(clause) : '';
+  // Gloss the reading in its own words: negating the topic garbles sentences ("no ex parte confirmation is per person").
+  const first = String(answer?.label ?? '').split(/[:;]|\.\s/)[0].trim().replace(/\.$/, '');
+  const gloss = midSentence(first.length <= 64 ? first : `${first.slice(0, 60).replace(/\s+\S*$/, '')}…`);
   return { word: yes ? 'Yes' : 'No', gloss, label: answer?.label ?? '' };
 }
 

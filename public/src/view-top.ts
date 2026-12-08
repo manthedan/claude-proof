@@ -41,8 +41,7 @@ export function renderTop() {
       PAGES.map(([id, label]) => {
         const on = !handoff && S.page === id;
         return btn(label, () => setPage(id), { class: ['tab', on && 'on'], id: `nav-${id}`, role: 'tab', 'aria-selected': String(on) });
-      }),
-      btn('Handoff', () => { if (!handoff) openOverlay('handoff'); }, { class: ['tab', handoff && 'on'], id: 'nav-handoff', role: 'tab', 'aria-selected': String(handoff) })),
+      })),
     h('div', { class: 'top-right' },
       btn('Edit rules', editRules, { class: 'bar-act wide-only', id: 'btnEdit' }),
       S.undo.length ? btn('Reset', resetSpec, { class: 'bar-act wide-only', id: 'btnReset', title: 'Discard every edit to this check' }) : null,

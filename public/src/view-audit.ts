@@ -50,12 +50,18 @@ function readBack() {
 function review() {
   const audit = S.provenance?.faithfulnessAudit;
   if (!audit) return null;
-  const sum = auditSummary(audit), ir = activeIR();
+  const sum = auditSummary(audit), ir = activeIR(), n = audit.candidates ?? 0;
+  const listed = (Array.isArray(audit.unresolved) ? audit.unresolved.length : 0) + (audit.unverifiedQuotes?.length ?? 0) + (audit.rejected?.length ?? 0);
   const where = (c: { actionId: string | null; invariantId?: string }) =>
     (c.invariantId ? ir.invariants.find((v) => v.id === c.invariantId)?.name ?? c.invariantId : ir.actions.find((a) => a.id === c.actionId)?.label ?? c.actionId ?? 'A rule');
   return h('section', { 'aria-labelledby': 'h-review' },
     h('h2', { id: 'h-review', text: 'Translation review' }),
-    h('p', { class: 'aside-note' }, `Review ${sum.status}.`, sum.unresolved ? ` ${plural(sum.unresolved, 'finding')} unresolved.` : ''),
+    h('p', { class: 'aside-note', id: 'reviewNote' }, audit.skipped ? `The review did not finish (${audit.skipped}).`
+      : audit.ran ? `Checked ${plural(n, 'candidate assumption')}: conditions the model relies on that the text may not state.`
+        : n ? `${plural(n, 'candidate assumption')} found, but the review was not run.` : 'No candidate assumptions to review.',
+    sum.unresolved ? ` ${plural(sum.unresolved, 'finding')} unresolved.` : ''),
+    sum.unresolved && !listed ? h('p', { class: 'aside-note', id: 'reviewLost' },
+      `${plural(sum.unresolved, 'finding')} ${sum.unresolved === 1 ? 'was' : 'were'} left unresolved when these rules were compiled. This saved snapshot kept the count but not the details, so they cannot be listed here.`) : null,
     factGroup('Turned into open questions', audit.converted, (c) => h('li', null, h('p', { text: c.question }),
       c.droppedConjunct ? h('p', { class: 'quiet' }, `${where(c)} no longer assumes `, h('code', { text: readable(c.droppedConjunct) })) : null)),
     factGroup('Kept, because the text says so', audit.statedDefaults, (c) => h('li', null, h('p', { text: c.explanation }),
@@ -114,6 +120,13 @@ function provenance() {
         pass.diagnostics?.length ? h('ul', null, pass.diagnostics.slice(0, 6).map((d) => h('li', { class: 'quiet' }, h('code', { text: d.code }), ` ${d.message}`))) : null)))) : null);
 }
 
+const Z3_BASIS: Record<string, [string, string]> = {
+  exhaustive: ['exhaustive', 'every reachable state was visited, so nothing is left unchecked.'],
+  bounded: ['bounded', 'checked only up to the step limit; longer runs are not covered.'],
+  unbounded: ['unbounded · k=N', 'Z3 proved it for runs of any length: once it holds for N steps in a row, it holds on the next.'],
+  inductive: ['inductive', 'Z3 proved it for runs of any length by induction.'],
+};
+
 function z3CrossCheck() {
   if (!S.live.z3Available) return null;
   const ir = activeIR(), curHash = backSig(ir), z = S.z3, receipt = activeZ3();
@@ -130,15 +143,19 @@ function z3CrossCheck() {
         : h('p', { class: 'aside-note', id: 'z3State', data: { state: 'idle' } },
           'Cross-check every guarantee with an independent Z3 SMT check. ',
           btn('Cross-check with Z3', () => runZ3Check('manual'), { class: 'btn', id: 'runZ3' }));
-  return h('section', { 'aria-labelledby': 'h-z3', id: 'z3Section' },
-    h('h2', { id: 'h-z3', text: 'Independent check' }), control,
-    receipt ? h('ul', { class: 'facts', id: 'z3Receipts' }, receipt.invariants.map((inv) => {
+  const bases = new Set<string>();
+  const list = receipt ? h('ul', { class: 'facts', id: 'z3Receipts' }, receipt.invariants.map((inv) => {
       const upgraded = inv.jsStatus !== inv.reconciled;
       const basisNote = inv.inductiveK !== null ? `unbounded · k=${inv.inductiveK}` : inv.basis;
+      bases.add(inv.inductiveK !== null ? 'unbounded' : inv.basis);
       return h('li', { class: inv.agrees ? null : 'warn', data: { inv: inv.id, reconciled: inv.reconciled } },
         h('p', null, h('b', { text: inv.name }), `: ${verdictWord(inv.reconciled)}`, upgraded ? ` (upgraded from ${verdictWord(inv.jsStatus)})` : ''),
         h('p', { class: 'quiet', text: basisNote }));
-    })) : null);
+  })) : null;
+  const legend = Object.entries(Z3_BASIS).filter(([k]) => bases.has(k));
+  return h('section', { 'aria-labelledby': 'h-z3', id: 'z3Section' },
+    h('h2', { id: 'h-z3', text: 'Independent check' }), control,
+    legend.length ? h('p', { class: 'aside-note quiet', id: 'z3Legend' }, legend.map(([, [label, say]], i) => [i ? ' ' : '', h('b', { text: label }), `: ${say}`])) : null, list);
 }
 
 export function renderAudit() {

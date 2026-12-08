@@ -123,6 +123,9 @@ function composerBox(max: number) {
       }
     },
   }),
+  !live && S.live.known ? h('p', { class: 'composer-off', id: 'composerOffline' },
+    h('b', null, 'The ready checks below work right now.'), ' Live rule checking isn’t connected on this server: checking new text needs ',
+    h('code', { text: 'ANTHROPIC_API_KEY' }), ' in the server’s environment.') : null,
   c.busy ? progress() : h('div', { class: 'composer-bar' },
     upload, btn('Upload .md / .txt', () => upload.click(), { class: 'composer-up', id: 'uploadBtn', title: 'Or drop a file onto this box' }),
     count, go));
@@ -187,8 +190,6 @@ export function renderCompose() {
     h('h1', { id: 'composeTitle', text: 'Check your rules before you ship.' }),
     h('p', { class: 'compose-sub', text: 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' }),
     composerBox(max),
-    S.live.known && !S.live.live ? h('p', { class: 'compose-note', id: 'composerOffline' },
-      'Live rule checking isn’t connected on this server — open any check in the sidebar or below to explore live verification locally.') : null,
     advanced ? null : failure(false),
     starters(),
     advancedPanel(advanced)));

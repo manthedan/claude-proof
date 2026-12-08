@@ -1,7 +1,7 @@
 // Spec page document: live-value clauses, inline distinguishing question, guarantees, and unchecked rules.
 import type { IR, InvariantVerdict, ParamDef } from '../shared/types.ts';
 import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural, omittedFrom, uncheckedList } from './dom.ts';
-import { formatValue, typeEnv } from '../shared/ir.ts';
+import { clauseParts, formatValue, typeEnv } from '../shared/ir.ts';
 import { check } from '../shared/expr.ts';
 import { type polarity, renderClauseSegments, auditSummary, varIds, shown } from './words.ts';
 import {
@@ -62,9 +62,10 @@ function liveValue(p: ParamDef, phrase: ReturnType<typeof polarity> = null, omit
     class: ['live num', scrub?.name === p.name && scrub.moved && 'drag'], tabindex: '0', role: 'spinbutton',
     data: { param: p.name }, 'aria-label': p.label, 'aria-valuenow': String(p.value), 'aria-valuemin': String(p.min),
     'aria-valuemax': String(p.max), 'aria-valuetext': formatValue(p.value, p.unit),
-    title: `${p.label}: drag sideways or use the arrow keys (${formatValue(p.min, p.unit)} to ${formatValue(p.max, p.unit)})`,
+    title: `${p.label}: drag or click to adjust (${formatValue(p.min, p.unit)} to ${formatValue(p.max, p.unit)})`,
     onpointerdown: (e) => startScrub(p, e),
     onkeydown: (e) => {
+      if (e.key === 'Escape') e.currentTarget.blur();
       if (!keys[e.key] || e.metaKey || e.ctrlKey || e.altKey) return;
       e.preventDefault();
       e.stopPropagation();
@@ -91,7 +92,7 @@ function clauseText(ir: IR, text: string) {
   return { body: out.filter((part) => part !== ''), placed };
 }
 
-const looseValues = (params: ParamDef[]) => (params.length ? h('p', { class: 'loose' }, params.map((p, i) => [i ? ' · ' : '', `${p.label} `, liveValue(p)])) : null);
+const looseValues = (params: ParamDef[]) => (params.length ? h('p', { class: 'loose' }, params.map((p, i) => [i ? ' · ' : '', `${p.type === 'bool' ? p.label.replace(/\s+(?:enabled|disabled)$/i, '') : p.label} `, liveValue(p)])) : null);
 
 function noteRow(n: typeof S.notes[number]) {
   if (n.kind === 'clarified') {
@@ -129,7 +130,7 @@ function questionBlock(q: Question) {
     h('div', { class: 'q-rows', role: 'group', 'aria-label': 'Readings' }, q.answers.map((a) => {
       const breaks = a.verdict !== 'holds';
       return btn([
-        h('span', { class: 'reading-t', text: a.label }),
+        h('span', { class: 'reading-t' }, a.label, h('span', { class: 'pv', text: 'Preview' })),
         h('span', { class: 'reading-o' }, h('span', { class: 'reading-v' }, breaks ? '✕ breaks' : 'holds'),
           ` “${q.invariant.name}”`, out ? ` · ${breaks ? out.violated : out.holds}` : null),
       ], () => (narrow() ? previewReading(a.value, { sheet: true }) : setAssumption(q.assumptionId, a.value, 'question')), {
@@ -248,6 +249,16 @@ export function auditConcerns() {
   ].filter((x): x is string => Boolean(x));
 }
 
+const loose = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/** The parts of a sentence left out of the check, or 'all' when nothing in the checked model comes from it. */
+function uncheckedParts(ir: IR, c: IR['sourceClauses'][number]) {
+  const outs = ir.unsupportedClauses.filter((u) => u.clauseId === c.id);
+  if (!outs.length) return [];
+  const whole = new RegExp(`^${clauseParts(ir, c.text).map((part) => (part.t === 'text' ? loose(part.v) : '.*')).join('\\s*')}$`);
+  const used = [ir.actions, ir.invariants, ir.assumptions, ir.params].some((list) => list.some((x) => x.clauseId === c.id));
+  return !used || outs.some((u) => whole.test(loose(u.text))) ? 'all' : outs;
+}
+
 let assumptionsOpen = false, shownSpec: string | null = null, shownCite: string | null = null;
 
 export function renderSpec() {
@@ -259,11 +270,12 @@ export function renderSpec() {
   }
   const heldParam = doc.contains(document.activeElement) ? document.activeElement?.closest('[data-param]')?.getAttribute('data-param') : null;
   const held = heldId(doc), r = S.result, q = S.question, invs = r?.ok ? r.invariants : [];
-  const unsupported = new Set(ir.unsupportedClauses.map((u) => u.clauseId));
-  const sentenceOf = new Map<string, IR['sourceClauses'][number]>(), rules: IR['sourceClauses'] = [];
+  const sentenceOf = new Map<string, IR['sourceClauses'][number]>(), rules: IR['sourceClauses'] = [], partly = new Map<string, IR['unsupportedClauses']>();
   for (const c of ir.sourceClauses) {
-    if (unsupported.has(c.id)) continue;
-    const mine = ir.actions.some((a) => a.clauseId === c.id) ? [] : invs.filter((v) => v.clauseId === c.id);
+    const out = uncheckedParts(ir, c);
+    if (out === 'all') continue;
+    if (out.length) partly.set(c.id, out);
+    const mine = out.length || ir.actions.some((a) => a.clauseId === c.id) ? [] : invs.filter((v) => v.clauseId === c.id);
     if (mine.length === 1) sentenceOf.set(mine[0].id, c);
     else rules.push(c);
   }
@@ -292,12 +304,15 @@ export function renderSpec() {
       lk('Undo', undo, { id: 'undoEdit', title: `Undo: ${S.undo.at(-1)!.label}` }), ' · ', lk('Reset', resetSpec, { id: 'resetEdits' })) : null,
     rules.length ? h('section', { 'aria-labelledby': 'h-rules' },
       h('h2', { id: 'h-rules' }, 'How it works', lk('Edit rules', editRules, { class: 'lk h-act', id: 'editRules' })),
-      h('ol', { class: 'clauses' }, rules.map((c, i) => {
+      ir.params.some((p) => p.type === 'int') ? h('p', { class: 'live-hint', id: 'liveHint' }, 'Values in ', h('span', { class: 'live-eg', text: 'blue' }), ' are live. ',
+        h('span', { class: 'wide-only' }, 'Drag or click one to adjust.'), h('span', { class: 'narrow-only' }, 'Tap − or + to adjust.')) : null,
+      h('ol', { class: 'clauses' }, rules.map((c) => {
         const { body, placed } = clauseText(ir, c.text);
-        const loose = ir.params.filter((p) => p.clauseId === c.id && !placed.has(p.name));
+        const unplaced = ir.params.filter((p) => p.clauseId === c.id && !placed.has(p.name));
         return h('li', { class: 'clause', data: { clause: c.id } },
-          h('span', { class: 'gut', 'aria-hidden': 'true', text: String(i + 1) }),
-          h('div', { class: 'clause-b' }, h('p', { class: 'txt' }, body), looseValues(loose),
+          h('span', { class: 'gut', 'aria-hidden': 'true', text: String(ir.sourceClauses.indexOf(c) + 1) }),
+          h('div', { class: 'clause-b' }, h('p', { class: 'txt' }, body), looseValues(unplaced),
+            partly.get(c.id)?.map((u) => h('p', { class: 'note', data: { note: 'unchecked' } }, `Not checked: “${u.text}”. `, lk('Why', () => jump('#notChecked')))),
             S.notes.filter((note) => note.clauseId === c.id).map(noteRow), attached && askedClause === c.id && q ? questionBlock(q) : null));
       })),
       looseValues(orphanParams)) : looseValues(orphanParams),

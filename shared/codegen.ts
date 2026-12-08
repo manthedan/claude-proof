@@ -1,8 +1,8 @@
 import type { CheckedModel, IR, Verdict, VerifyOptions } from './types.ts';
 import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance } from './codegen-spec.ts';
-import { applyConfig } from './ir.ts';
+import { applyConfig, resolvedInits } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
-import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, header, oneLine } from './codegen-expressions.ts';
+import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, header, oneLine, pyStr, pyVal } from './codegen-expressions.ts';
 import { renderPytestBody } from './codegen-hypothesis.ts';
 import { renderZ3 } from './codegen-z3.ts';
 
@@ -66,9 +66,34 @@ export const generatePytest = (sourceIr: IR, opts: HandoffOptions = {}, snap: Sn
   return `${CONTRACT_SHA256_HEADER_PREFIX}${contractSha256}\n${testModelBody}`;
 };
 
-export const generateSutAdapter = (sourceIr: IR, opts: VerifyOptions = {}, snap: Snap | null = null) => [
+/** A commented starting point that names this spec's real state keys and action ids; the active default stays the reference model. */
+function adapterTemplate(ir: IR, open: string[]) {
+  const inits = resolvedInits(ir), ids = ir.actions.map((a) => pyStr(a.id));
+  const kind = (v: IR['vars'][number]) => (v.type === 'int' ? `int ${v.min}..${v.max}` : v.type === 'bool' ? 'bool' : `str, one of ${v.values.map(pyStr).join(' | ')}`);
+  const branches = (body: string) => ir.actions.flatMap((a, i) => [
+    `        ${i ? 'elif' : 'if'} action_id == ${pyStr(a.id)}:  # ${oneLine([a.clauseId, a.label].filter(Boolean).join(': '))}`, `            ${body}`,
+  ]);
+  return [
+    '#', '# Template: uncomment, fill in every "...", and delete the import above.',
+    ...(open.length ? [`# world maps each open assumption id (${open.join(', ')}) to the True/False reading under test.`] : []),
+    '#',
+    ...[
+      'class SystemUnderTest:', '    def __init__(self, world=None):', '        self.world = dict(world or {})', '        self.impl = ...  # build your real system here', '',
+      '    @property', '    def state(self):', '        return {',
+      ...ir.vars.map((v, i) => `            ${pyStr(v.name)}: ...,  # ${kind(v)}, starts ${pyVal(inits[i])}${v.label ? `: ${oneLine(v.label)}` : ''}`),
+      '        }', '',
+      '    def enabled(self, action_id):', ...branches('return ...'), '        raise KeyError(action_id)', '',
+      '    def step(self, action_id):', '        if not self.enabled(action_id):', '            return  # a disabled action must leave state unchanged',
+      ...branches('...'), '',
+      '    def is_terminal(self):', `        return not any(self.enabled(a) for a in (${ids.join(', ')}${ids.length === 1 ? ',' : ''}))`,
+    ].map((line) => (line ? `# ${line}` : '#')),
+    '',
+  ];
+}
+
+export const generateSutAdapter = (sourceIr: IR, opts: VerifyOptions = {}, snap: Snap | null = null, { ir, open } = snap ?? snapshot(sourceIr, opts)) => [
   ...header([
-    `${oneLine((snap ?? snapshot(sourceIr, opts)).ir.title)}: editable SystemUnderTest adapter for test_model.py.`,
+    `${oneLine(ir.title)}: editable SystemUnderTest adapter for test_model.py.`,
     '',
     'test_model.py is 100% locked by its line-1 # CONTRACT_SHA256 header and must NOT',
     'be edited. Wire your real implementation here instead by replacing SystemUnderTest',
@@ -89,6 +114,7 @@ export const generateSutAdapter = (sourceIr: IR, opts: VerifyOptions = {}, snap:
   ]),
   'from test_model import ReferenceModel as SystemUnderTest', '',
   '# Swap SystemUnderTest above for an adapter wrapping your real implementation.',
+  ...adapterTemplate(ir, open),
   '__all__ = ["SystemUnderTest"]', '',
 ].join('\n');
 

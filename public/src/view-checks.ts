@@ -138,7 +138,7 @@ export function renderEvidence() {
     h('h2', { id: 'evTitle', text: v.english || v.name }),
     h('p', { class: ['ev-status', tone], id: 'evStatus', data: { status }, text: statusLine(v) }),
     v.status === 'error' && v.error ? h('p', { class: 'ev-note', text: v.error.message }) : null,
-    open.length ? h('p', { class: 'ev-reading', id: 'evReading' }, open.map((a, i) => [i ? ' ' : '', h('b', null, `If “${S.view.world[a.id] === true ? a.yesLabel : a.noLabel}”`)]),
+    open.length ? h('p', { class: 'ev-reading', id: 'evReading' }, open.map((a, i) => [i ? ' and ' : '', h('b', null, `${i ? '' : 'If '}“${S.view.world[a.id] === true ? a.yesLabel : a.noLabel}”`)]),
       S.view.source === 'question' ? ' — previewing, nothing is settled yet.' : null) : null,
     useVal && q ? h('p', { class: 'ev-use' },
       btn('Use this reading', () => {

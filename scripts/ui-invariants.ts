@@ -15,9 +15,12 @@ export const INVARIANT_CHECK_EXPR = `(() => {
   need(body.dataset.page === page, \`body[data-page]=\${body.dataset.page} disagrees with visible page \${page}\`);
   if (composing) need(!byId('tabs') && !byId('btnHandoff'), '+ New check shows spec-only header controls');
   else {
-    for (const id of ['specTitle', 'nav-spec', 'nav-diagram', 'nav-audit', 'nav-handoff', 'moreBtn', 'btnHandoff']) need(shown(byId(id)), 'workspace header is missing #' + id);
-    need(qa('#tabs [role="tab"]').length === 4, 'workspace header does not have exactly 4 page tabs');
-    need(qa('#tabs .tab.on').map((t) => t.id).join() === 'nav-' + page, \`tab strip [\${qa('#tabs .tab.on').map((t) => t.id)}] disagrees with page \${page}\`);
+    for (const id of ['specTitle', 'nav-spec', 'nav-diagram', 'nav-audit', 'moreBtn', 'btnHandoff']) need(shown(byId(id)), 'workspace header is missing #' + id);
+    need(qa('#tabs [role="tab"]').length === 3 && !/hand/i.test(byId('tabs').textContent), 'workspace header does not have exactly the 3 page tabs Spec, Diagram, Audit');
+    need(qa('#tabs .tab.on').map((t) => t.id).join() === (page === 'handoff' ? '' : 'nav-' + page), \`tab strip [\${qa('#tabs .tab.on').map((t) => t.id)}] disagrees with page \${page}\`);
+    const handBtn = byId('btnHandoff');
+    need((handBtn?.getAttribute('aria-pressed') === 'true') === (page === 'handoff') && handBtn?.classList.contains('on') === (page === 'handoff'), 'Hand off button pressed state disagrees with page ' + page);
+    need(!(shown(byId('btnEdit')) && shown(byId('editRules'))), 'Edit rules is offered twice at once');
   }
   need(page === 'handoff' || !byId('page-handoff').childElementCount, 'handoff page kept content while closed');
 
@@ -63,11 +66,12 @@ export const INVARIANT_CHECK_EXPR = `(() => {
 
   const voice = body.cloneNode(true);
   voice.querySelector('#viewer')?.remove();
+  voice.querySelector('#composerOffline code')?.remove(); // the offline note names the server variable a self-hoster must set; nowhere else may
   const leak = /ANTHROPIC_API_KEY|API key|runs? in (your|the) browser|fresh Claude context|Local solver|exact rational|model checker/i.exec(voice.textContent);
   need(!leak, leak ? 'context-leakage copy on screen: "' + leak[0] + '"' : '');
 
   const wantMark = { bad: '✕', warn: '?', part: '✓', ok: '✓' };
-  const DUP_UNIT = /\\b\\d+\\s+([A-Za-z]{2,})\\s+\\1\\b/i;
+  const DUP_UNIT = /\\b\\d+\\s+([A-Za-z]{2,}?)(?:s|es)?\\s+(?:[A-Za-z]+\\s+)?\\1(?:s|es)?\\b|\\b\\d+\\s+[A-Za-z]{2,}\\s+times\\b/i;
   if (page === 'spec') {
     need(q('#doc h1')?.textContent === byId('specTitle')?.textContent, 'spec document title disagrees with the workspace header');
     const gs = qa('#doc .g[data-inv]'), has = (c) => gs.some((g) => g.classList.contains(c));
@@ -99,7 +103,7 @@ export const INVARIANT_CHECK_EXPR = `(() => {
     need(!byId('story') || now === 1, now + ' current steps in the trace story');
     for (const el of qa('#doc .clauses li, #doc .g .txt')) {
       const clone = el.cloneNode(true);
-      clone.querySelectorAll('.steppers').forEach((s) => s.remove());
+      clone.querySelectorAll('.steppers, [data-note="unchecked"]').forEach((s) => s.remove());
       const dup = DUP_UNIT.exec(clone.textContent ?? '');
       if (dup) issues.push(\`doubled parameter unit word in rendered clause: "\${dup[0]}"\`);
     }

@@ -44,6 +44,13 @@ export function hookOf(ir: Pick<IR, 'tagline' | 'summary' | 'title'>, short: str
   return ir.tagline || (short !== ir.title ? ir.title : /^.*?[.!?](?=\s|$)/.exec(ir.summary ?? '')?.[0] ?? '');
 }
 
+/** Consequence-first hooks for bundled checks whose record carries no tagline: the question each one answers. */
+const HOOKS: Record<string, string> = {
+  'medicaid-ex-parte': 'Can an eligible child lose coverage over an unreturned form?',
+  'fda-ibrance': 'Can a drug interaction re-escalate past a toxicity ceiling?',
+  payments: 'How does an $80 card payment turn into $160 back?',
+};
+
 type Listed = { id: string; title: string; domain?: string; ir: IR };
 const EXAMPLES = new Set(PRESETS.map((p) => p.id)), SECONDARY = new Set(PRESET_GROUPS.secondary);
 /** Is this a check to list? Secondary examples stay out of the sidebar (still served, still deep-linkable) unless one is the open check. */
@@ -57,7 +64,7 @@ export const listSpecs = (custom: Listed[], catalog: Listed[], openId: string | 
   ...catalog.filter((p) => isListed(p.id, openId)).map((p) => {
     const preset = !p.id.startsWith('custom_'), short = preset ? shortName(p.domain, p.title) : p.title;
     return {
-      id: p.id, title: p.title, short, tagline: hookOf(p.ir, short), ir: p.ir, origin: preset ? 'preset' : 'saved',
+      id: p.id, title: p.title, short, tagline: p.ir.tagline || (preset && HOOKS[p.id]) || hookOf(p.ir, short), ir: p.ir, origin: preset ? 'preset' : 'saved',
       group: !preset ? null : EXAMPLES.has(p.id) ? 'example' : 'real',
     };
   }),

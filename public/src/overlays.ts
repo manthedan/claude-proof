@@ -6,7 +6,7 @@ import { clauseParts, renderClause, formatValue } from '../shared/ir.ts';
 import { verdictWord, VERDICT_CLASS, renderClauseSegments } from './words.ts';
 import {
   activeIR, activeResult, S, configSig, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
-  askPlain, selectGuarantee, hasZ3Disagreement, setPage,
+  askPlain, selectGuarantee, hasZ3Disagreement, setPage, activeZ3,
 } from './state.ts';
 
 let handoffCache: { key: string | null; out: ReturnType<typeof generateHandoff> | null; error: string | null } = { key: null, out: null, error: null };
@@ -122,7 +122,7 @@ function clauseItem(ir: IR | null, id: string, text: string) {
     const rest = text.slice(written.length);
     const { out } = renderClauseSegments(ir, clause.text, {
       rest, onText: mdInline,
-      onParam: (p, phrase) => (p.type !== 'bool' ? formatValue(p.value, p.unit)
+      onParam: (p, phrase, omitUnit) => (p.type !== 'bool' ? formatValue(p.value, omitUnit ? undefined : p.unit)
         : phrase ? h('b', { class: 'md-switch', title: `${p.label}: ${p.value ? 'yes' : 'no'}` }, p.value ? phrase.yes : phrase.no)
           : h('span', { class: ['md-val', p.value && 'yes'], title: `${p.label}: ${p.value ? 'yes' : 'no'}` }, h('i'), p.value ? 'yes' : 'no')),
     });
@@ -224,7 +224,8 @@ const CLAUDE_CODE_PROMPT = [
   'Keep `python model_z3.py` passing: it re-derives the verdicts independently with Z3 (bounded BMC + sound k-induction).',
   'If a rule in SPEC.md is listed as not formalized, it is not covered by these checks; ask before assuming how it should behave.',
 ].join('\n');
-const MCP_TAB = 'Run & MCP';
+const MCP_TAB = 'Run & MCP', MCP_ADD = 'claude mcp add claude-proof -- npm run mcp';
+const MCP_JSON = JSON.stringify({ mcpServers: { 'claude-proof': { command: 'node', args: ['scripts/mcp-server.ts'] } } }, null, 2);
 const MCP_TOOLS = ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach'];
 
 export function remaining(counts?: Partial<Record<Verdict, number>>) {
@@ -256,7 +257,11 @@ function handoff() {
   const viewBtn = (mode: string, label: string) => btn(label, () => setHandoffView(mode), { class: ['seg-b', S.handoffView === mode && 'on'], 'aria-pressed': String(S.handoffView === mode), data: { view: mode } });
   const cmdBlock = (label: string, text: string, what: string) => h('div', { class: 'cmd' }, h('pre', { class: 'formal' }, h('code', { text })), lk(label, () => copy(text, what)));
   const copyPrompt = () => lk('Copy prompt for Claude Code', () => copy(CLAUDE_CODE_PROMPT, 'Prompt'), { id: 'copyPrompt' });
-  const z3Conflict = hasZ3Disagreement(), handoffReady = out.hardened && !z3Conflict;
+  const z3Conflict = hasZ3Disagreement(), handoffReady = out.hardened && !z3Conflict, z3 = activeZ3();
+  const ks = (z3?.agrees ? z3.invariants : []).map((v) => v.inductiveK), k = ks.length && ks.every((x) => x !== null) ? Math.max(...ks.map(Number)) : null;
+  const z3Note = z3?.agrees ? h('p', { class: 'z3-receipt', id: 'handoffZ3', title: 'An independent Z3 SMT check reached the same verdict on every guarantee for these values' },
+    h('span', { class: 'receipt-m', 'aria-hidden': 'true' }, '✓'), k !== null && handoffReady ? `Cross-checked with Z3 · unbounded, k=${k}. ` : 'Cross-checked with Z3. ',
+    lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null;
   return h('div', { class: 'handoff-doc' },
     h('h1', { text: 'Hand off' }),
     handoffReady
@@ -271,6 +276,7 @@ function handoff() {
           closeOverlay();
           if (open[0]) selectGuarantee(open[0].id);
         })),
+    z3Note,
     h('div', { class: 'filebar' },
       h('div', { class: 'tabs', id: 'fileTabs', role: 'tablist', 'aria-label': 'Files' }, out.files.map((f) => tab(f.name, !mcp && f.name === file.name)), tab(MCP_TAB, mcp)),
       h('div', { class: 'file-actions' }, mcp ? copyPrompt() : [
@@ -282,8 +288,9 @@ function handoff() {
       ])),
     mcp ? h('div', { class: 'setup', id: 'mcpSetup' },
       h('h2', null, 'Run the exported checks'), h('p', null, 'From the folder that holds the four files:'), cmdBlock('Copy command', RUN_COMMAND, 'Command'),
-      h('h2', null, 'Check from Claude Code'), h('p', null, 'Start the tool server from this project, then add it to Claude Code:'), cmdBlock('Copy command', 'npm run mcp', 'Command'),
-      h('p', null, 'It offers ', MCP_TOOLS.map((t, i) => [i ? ', ' : '', h('code', { text: t })]), '.'),
+      h('h2', null, 'Check from Claude Code'), h('p', null, 'From this project’s folder, register the tool server with Claude Code:'), cmdBlock('Copy command', MCP_ADD, 'Command'),
+      h('p', null, 'The project root already carries the same server as ', h('code', { text: '.mcp.json' }), ', which Claude Code offers to enable when it starts in this folder:'), cmdBlock('Copy .mcp.json', MCP_JSON, '.mcp.json'),
+      h('p', null, 'Claude Code then starts the server itself. It offers ', MCP_TOOLS.map((t, i) => [i ? ', ' : '', h('code', { text: t })]), '.'),
       h('h2', null, 'Prompt for Claude Code'), cmdBlock('Copy prompt', CLAUDE_CODE_PROMPT, 'Prompt'))
       : isProse && S.handoffView === 'rendered' ? h('div', { class: 'viewer paper', id: 'viewer' }, renderMarkdown(file.content, S.ir))
         : h('pre', { class: ['viewer code', isProse && 'md'], id: 'viewer', tabindex: '0', 'aria-label': file.name }, h('code', null, tintFile(file))));

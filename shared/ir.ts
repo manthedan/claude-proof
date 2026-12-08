@@ -590,11 +590,19 @@ export function clauseParts<P extends { name: string }>(ir: { params: P[] }, src
   return parts;
 }
 
+const UNIT_STOP = new Set(['a', 'an', 'the', 'of', 'per', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'with', 'within', 'after', 'before', 'each', 'every', 'is', 'are', 'that', 'which']);
+const unitStem = (w: string) => w.toLowerCase().replace(/ies$/, 'y').replace(/(?<=[sxz]|ch|sh)es$/, '').replace(/s$/, '');
+
 export function hasTrailingUnit(unit: string | undefined, nextText: string | undefined): boolean {
   const trimmed = unit && unit !== '$' && unit !== '%' && nextText ? unit.trim() : '';
   if (!trimmed || !/^[A-Za-z][A-Za-z0-9/_-]*(?:\s+[A-Za-z][A-Za-z0-9/_-]*)*$/.test(trimmed)) return false;
   const pattern = trimmed.split(/\s+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
-  return new RegExp(`^\\s+${pattern}(?![A-Za-z0-9_/])`, 'i').test(nextText!);
+  if (new RegExp(`^\\s+${pattern}(?![A-Za-z0-9_/])`, 'i').test(nextText!)) return true;
+  // The prose may already name the unit in another form ("{n} service token", "{n} repeat samples", "{n} times").
+  const ahead: string[] = [], word = /\s+([A-Za-z][A-Za-z'’-]*)(?![A-Za-z0-9_/])/y;
+  for (let m = word.exec(nextText!); m && !UNIT_STOP.has(m[1].toLowerCase()); m = word.exec(nextText!)) if (ahead.push(m[1]) === 2) break;
+  const head = unitStem(trimmed.split(/\s+/).at(-1)!);
+  return /^times?$/i.test(ahead[0] ?? '') || ahead.some((w) => unitStem(w) === head);
 }
 
 export function renderClause(ir: { params: { name: string; value?: unknown; unit?: string }[] }, srcText: string, params: Record<string, Value> | null = null) {

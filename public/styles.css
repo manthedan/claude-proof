@@ -97,6 +97,8 @@ html.scrubbing, html.scrubbing * { cursor: ew-resize !important; user-select: no
 .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1.5px; background: var(--ink); }
 .top-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .top-right .btn { margin-left: 6px; }
+.top-right .btn.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--ink); }
+body[data-page="spec"]:has(#editRules) #btnEdit { display: none; }
 .bar-act { height: 30px; padding: 0 9px; border-radius: 6px; color: var(--ink-2); white-space: nowrap; }
 .more-btn { width: 30px; height: 30px; border-radius: 6px; text-align: center; font-size: 18px; line-height: 1; color: var(--ink-2); }
 .menu {
@@ -116,8 +118,10 @@ html.scrubbing, html.scrubbing * { cursor: ew-resize !important; user-select: no
 .compose-doc { max-width: 720px; margin: 0 auto; padding: clamp(40px, 13vh, 128px) 0 96px; }
 .compose-back { margin-bottom: 20px; text-align: center; font-size: 14px; color: var(--ink-2); }
 .compose-doc h1 { font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -.022em; text-align: center; text-wrap: balance; }
-.compose-sub, .compose-note { margin: 12px auto 0; max-width: 580px; text-align: center; color: var(--ink-2); text-wrap: balance; }
-.compose-note { margin-top: 14px; font-size: 14px; }
+.compose-sub { margin: 12px auto 0; max-width: 580px; text-align: center; color: var(--ink-2); text-wrap: balance; }
+.composer-off { margin: 4px 12px 0; padding: 9px 10px; border-radius: 8px; background: var(--wash); font-size: 13.5px; line-height: 1.45; color: var(--ink-2); text-wrap: pretty; }
+.composer-off b { font-weight: 600; color: var(--ink); }
+.composer-off code { font-size: 12.5px; }
 .composer {
   margin-top: 32px; background: var(--white); border: 1px solid var(--line); border-radius: 14px;
   box-shadow: 0 1px 2px rgba(17, 19, 24, .04), 0 12px 28px -20px rgba(17, 19, 24, .18); transition: border-color .12s;
@@ -179,9 +183,16 @@ ins { color: var(--ink); font-weight: 600; text-decoration: none; }
 .live:focus-visible { outline-color: var(--live); }
 .steppers {
   position: absolute; z-index: 3; left: 50%; bottom: calc(100% + 2px); transform: translateX(-50%);
-  display: none; gap: 2px; padding: 2px; background: var(--white); border: 1px solid var(--line); border-radius: 6px;
+  display: none; gap: 2px; padding: 2px; background: var(--white); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 3px 12px rgba(17, 19, 24, .14);
 }
-.live.num:hover .steppers, .live.num:focus .steppers, .live.num:focus-within .steppers { display: flex; }
+.steppers::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 6px; }
+.live.num:hover .steppers { display: flex; animation: pop .12s .3s both; }
+.live.num:focus .steppers, .live.num:focus-within .steppers { display: flex; animation: none; }
+@keyframes pop { from { opacity: 0; } }
+.live-hint { margin: -4px 0 12px 30px; font-size: 13px; color: var(--ink-2); }
+.live-eg { color: var(--live); border-bottom: 1px dotted var(--live); }
+.pv { display: none; margin-left: 8px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); vertical-align: 2px; }
+.q .reading.on .pv { display: inline-block; }
 .live.num.drag .steppers, .narrow-only, .sheet-x, .sheet-back, .md-val i, .fs-t:empty, .diff tbody th code,
 .dots.bare .dot-n, .ev-closed summary::-webkit-details-marker, .film::-webkit-scrollbar, .dots::-webkit-scrollbar, .st:last-child::before { display: none; }
 .step { width: 24px; height: 22px; border-radius: 4px; text-align: center; font-size: 15px; line-height: 1; color: var(--live); }
@@ -325,6 +336,8 @@ ins { color: var(--ink); font-weight: 600; text-decoration: none; }
 .md-table th, .md-table td { padding: 6px 16px 6px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 .md-status { padding-left: 12px; border-left: 2px solid var(--line); }
 .setup h2 { margin: 28px 0 8px; font-size: 15px; font-weight: 600; }
+.z3-receipt { margin-top: 10px; font-size: 14px; color: var(--ink-2); }
+.z3-receipt .receipt-m { margin-right: 6px; color: var(--green, var(--ink-2)); }
 .setup p, .cmd { margin-top: 8px; }
 .cmd .lk { display: inline-block; margin-top: 6px; font-size: 14px; }
 
@@ -676,7 +689,9 @@ circle.halo { fill: var(--ink); opacity: .14; animation: halo 1.6s ease-in-out i
   }
   .evidence.open, .audit-t, .audit-t tbody, .audit-t tr, .audit-t td { display: block; }
   .sheet-x { display: block; float: right; width: 32px; height: 32px; margin: -6px -6px 0 8px; text-align: center; font-size: 22px; line-height: 1; color: var(--ink-2); }
-  .steppers { display: inline-flex; position: static; transform: none; vertical-align: baseline; gap: 0; margin-left: 1px; padding: 0; border: 0; background: none; }
+  .steppers { display: inline-flex; position: static; transform: none; vertical-align: baseline; gap: 0; margin-left: 1px; padding: 0; border: 0; background: none; box-shadow: none; animation: none !important; }
+  .steppers::after { content: none; }
+  .live-hint { margin-left: 0; }
   .wide-only, .audit-t thead { display: none; }
   .narrow-only { display: inline; }
   .g-add, .doc > .alts, .add, .doc > .q, .ev-foot #toDiagram { margin-left: 0; }

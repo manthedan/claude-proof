@@ -30,9 +30,9 @@ A page, never a modal. The header shows only the menu button (narrow) and `New c
 | **Back link** | `button#backToSpec` | Only after `Edit rules`: `← Back to <check>` returns to the untouched check and clears the prefill. |
 | **Composer** | `div#composer.composer` (`.busy`, `.drop`), `textarea#specInput`, `input#specFile` + `button#uploadBtn` (`Upload .md / .txt`; files can also be dropped on the box), `span#specCount`, `button#formalizeBtn.btn.go` (`Check rules`, ⌘/Ctrl+Enter) | Plain-English rules in, checked spec out. |
 | **Progress** | `div#composerBusy`, `ol#composerPhases`, `p#composerNow[data-phase]`, `#elapsed`, `button#cancelFormalize` | Server phases in place (`Compiling rules → Checking coverage → Testing unstated assumptions → Auditing translation → …`); the check opens as soon as its model is ready. `Cancel` aborts. |
-| **Offline note** | `p#composerOffline.compose-note` | When the server has no live drafting: says so, points at the ready checks, and never substitutes a canned reply. `Check rules` stays disabled. |
+| **Offline note** | `p#composerOffline.composer-off` (inside `#composer`, directly above the disabled `Check rules`) | When the server has no live drafting: says the ready checks work right now, that live rule checking isn’t connected on this server, and that checking new text needs `ANTHROPIC_API_KEY` in the server’s environment (the one place the UI names it; there is never a key field). Never substitutes a canned reply. `Check rules` stays disabled. |
 | **Failure** | `#composerError.failure` | Error, gap summary, and diagnostics. |
-| **Starter cards** | `ul#starters > li > button.starter[data-spec]` ×3 (`.starter-t`, `.starter-d`, `.starter-s[data-tone]` + `.dot-s`) | The first three bundled checks: name, one-line hook, live status. Click opens the check. |
+| **Starter cards** | `ul#starters > li > button.starter[data-spec]` ×3 (`.starter-t`, `.starter-d`, `.starter-s[data-tone]` + `.dot-s`) | The first three bundled checks: name, one-line hook (the record's tagline, else the consequence-first question in `HOOKS` in `shell.ts`, else `hookOf`), live status. Click opens the check. |
 | **Advanced** | `details#advanced` (`#jsonInput`, `#jsonFromSpec`, `#loadJson`) | Model JSON in, through the same deterministic gate. |
 
 ### Workspace header (`header#top`; `public/src/view-top.ts`)
@@ -40,11 +40,11 @@ A page, never a modal. The header shows only the menu button (narrow) and `New c
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
 | **Title** | `button#menuBtn` (≤1180px), `span#specTitle` | The open check's full title. |
-| **Page tabs** | `nav#tabs[role="tablist"]`, `button.tab#nav-spec`, `#nav-diagram`, `#nav-audit`, `#nav-handoff` (`.on`, `aria-selected`) | `setPage(page)`; `Handoff` opens the Handoff page. Exactly one is `.on`. |
-| **Edit rules** | `button#btnEdit` (⋯ `#menuEdit` at ≤900px) | Opens New check holding the current sentences, one per line. |
+| **Page tabs** | `nav#tabs[role="tablist"]`, `button.tab#nav-spec`, `#nav-diagram`, `#nav-audit` (`.on`, `aria-selected`) | `setPage(page)`. Exactly three tabs; one is `.on`, none while the Handoff page is open (that page belongs to the `Hand off` button). |
+| **Edit rules** | `button#btnEdit` (⋯ `#menuEdit` at ≤900px) | Opens New check holding the current sentences, one per line. Hidden on the Spec page while the inline `#editRules` link is showing, so the action is never offered twice at once. |
 | **Reset** | `button#btnReset` (only once something changed; ⋯ `#menuReset` at ≤900px) | Discards every edit to this check. |
 | **⋯ menu** | `button#moreBtn`, `#moreMenu[role="menu"]`, `#menuCompare`, `#menuAdd`, `#menuEdit`, `#menuUndo`, `#menuReset` | `Compare with plain Claude`, `Add a guarantee`, `Undo last edit`; `Edit rules` and `Reset edits` appear here on narrow screens. |
-| **Hand off** | `button#btnHandoff.btn` (`.solid` and `data-ready="true"` only when every guarantee is proven; `aria-pressed`; `aria-label` reads `Hand off (draft)` otherwise) | Toggles the full-page Handoff. |
+| **Hand off** | `button#btnHandoff.btn` (`.solid` and `data-ready="true"` only when every guarantee is proven; `aria-pressed`; `aria-label` reads `Hand off (draft)` otherwise; `.on` ring while the Handoff page is open) | The one way into the full-page Handoff; pressing it again returns to the page behind. |
 
 Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 
@@ -53,11 +53,11 @@ Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
 | **Title & verdict lead** | `#doc h1`, `p#verdict.lead`, `button.lead-lk[data-jump]`, `ul.problems`, `p#auditNote` | One sentence per kind of trouble; each phrase jumps to and selects the first matching guarantee. `#auditNote` appears only with unresolved audit findings and links to Audit. |
-| **How it works** | `ol.clauses > li.clause[data-clause]` (`span.gut`, `p.txt`, `p.loose`), `.clause.at-step` | The source sentences in order. The clause the step on screen runs has its numeral inked. A sentence reached from a Diagram reference is scrolled into view and briefly tinted (`.cited`). |
+| **How it works** | `ol.clauses > li.clause[data-clause]` (`span.gut`, `p.txt`, `p.loose`), `.clause.at-step` | The source sentences in order, numbered by their position in `sourceClauses` (the same numbers as `SPEC.md`). A sentence is left out only when none of it was modeled (its whole text is unsupported, or nothing in the model cites it); a partly unsupported sentence stays, with a quiet `p.note[data-note="unchecked"]` quoting the part that is not checked and a `Why` link to **Not checked**. `p#liveHint.live-hint` says the blue values are live. The clause the step on screen runs has its numeral inked. A sentence reached from a Diagram reference is scrolled into view and briefly tinted (`.cited`). |
 | **Edit rules** | `h2#h-rules button#editRules.lk`, header `#btnEdit`, ⋯ `#menuEdit` | Opens New check holding the current sentences, one per line. `Back to <check>` leaves the spec untouched. |
-| **Live values** | `span.live.num[role="spinbutton"][data-param]` (`.live-v`, `.steppers > button.step.dec/.inc`), `button.live.sw[role="switch"][data-param]` | Drag sideways, arrow keys, or `−`/`+` (always shown ≤900px); the dotted underline sits under the value only (`.live-v`, `.live.sw`), never under the steppers; switches flip on click. Every change re-checks immediately. `html.scrubbing` only during a drag. |
-| **Edits line** | `p#edits.aside-note`, `button#undoEdit`, `button#resetEdits`; ⋯ `#menuUndo`, `#menuReset` | Shown once anything has changed: `N edits · Undo · Reset`. Undo steps back exactly one edit. |
-| **The one open question** | `div#question.q[data-assumption]` (`p.q-lead` “These rules don’t say: …”, `.q-rows > button.reading.breaks/.holds[data-value]`, `.reading.on`) | Inline under the clause it hinges on (above Guarantees when unattached). Above 900px, hover/focus previews that reading in the evidence column and click locks it. At ≤900px a tap opens the preview in the evidence sheet with `button#useReading[data-value]` (“Use this reading”); closing the sheet leaves the question open. |
+| **Live values** | `span.live.num[role="spinbutton"][data-param]` (`.live-v`, `.steppers > button.step.dec/.inc`), `button.live.sw[role="switch"][data-param]` | Drag sideways, arrow keys, or `−`/`+`: a small shadowed popover above the value on focus or after a short hover (always inline ≤900px); `Esc` dismisses it. A parameter's unit is dropped when the sentence already names it (`1 service token`, `3 times`, `3 repeat samples`); the dotted underline sits under the value only (`.live-v`, `.live.sw`), never under the steppers; switches flip on click. Every change re-checks immediately. `html.scrubbing` only during a drag. |
+| **Edits line** | `p#edits.aside-note`, `button#undoEdit`, `button#resetEdits`; ⋯ `#menuUndo`, `#menuReset` | Shown once anything has changed: `N edits · Undo · Reset`. Undo steps back exactly one edit: a whole drag is one edit, and so is a quick burst of key or stepper presses on one value. |
+| **The one open question** | `div#question.q[data-assumption]` (`p.q-lead` “These rules don’t say: …”, `.q-rows > button.reading.breaks/.holds[data-value]`, `.reading.on` with its `span.pv` **Preview** pill) | Inline under the clause it hinges on (above Guarantees when unattached). Above 900px, hover/focus previews that reading in the evidence column and click locks it. At ≤900px a tap opens the preview in the evidence sheet with `button#useReading[data-value]` (“Use this reading”); closing the sheet leaves the question open. |
 | **Other assumptions** | `details#otherAssumptions.alts`, `ul.assume > li[data-assumption]`, `button.seg-b[data-value="yes/unknown/no"]` | Closed by default: every assumption that is neither the open question nor already shown as a Clarified note, each settable to Yes / Unset / No. |
 | **Clarified note** | `p.note[data-note="clarified"]`, `button.lk[data-undo]` | What a locked question collapses into; `Undo` reopens it. |
 | **Guarantees** | `ol.guarantees > li.g.bad/.warn/.part/.ok[data-inv][data-status]` (`span.gut.mark`, `div.g-b[role="button"]`, `.g-depth`, `.g-x`), `.g.sel` | Click selects; the first broken, else first ambiguous, guarantee is selected on load. `p.g-add > button#addGuarantee` opens the form in place. |
@@ -73,7 +73,7 @@ Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
-| **Heading & modes** | `#stageHead h1`, `p.stage-sub`, `label.pick > select#stageInv`, `.modes button#mode-map`, `#mode-trace`, `#mode-all` | **System map** (when `ir.diagram` exists), **Step trace**, **All states**. `#stageInv` switches between the guarantees that have a counterexample without leaving the page. |
+| **Heading & modes** | `#stageHead h1`, `p.stage-sub`, `label.pick > select#stageInv`, `.modes button#mode-map`, `#mode-trace`, `#mode-all` | **System map** (when `ir.diagram` exists), **Step trace**, **All states**. `#stageInv` switches between the guarantees that have a counterexample without leaving the page. `.readings > .reading[data-assumption]` (`.hinge`, `.miniseg` Yes/No) flips every open assumption, the ones the shown guarantee hinges on first. |
 | **Stage** | `#stage .banner`, `#stage .graph-scroll svg.graph` (`.map` with `g.ent`, `g.edge`, `g.pill`), `.graph-foot .legend` | The SVG diagram. No node label is cut short at 1440px. |
 | **Scrubber** | `#scrub`, `#prevBtn`, `#playBtn`, `#nextBtn`, `ol#dots button.dot` / `ol#film button.fstep`, `#caption` (`.cap-line button.ref`) | Step, play (950ms ticks), or jump to any stop. The clause reference in the caption opens the Spec page at that sentence. |
 | **State diff / Walk manually** | `#dock`, `button#tab-diff`, `button#tab-walk`, `#dockPanel[role="tabpanel"]`, `table.diff`, `.evs button.ev.on`, `details.ev-closed` | Per-variable before/after, or fire enabled actions by hand. Leaving the page ends a manual walk. |
@@ -83,7 +83,8 @@ Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
 | **Read-back** | `#backState[data-state="unavailable/idle/loading/error/ready"]`, `button#runBack`, `table#auditTable tr[data-clause]` (`.back-item`, `.back-e`, `pre.formal`, `p.back-m[data-modeled="sets/tracks/asks/none"]`) | Each original sentence beside what was checked, including the values it sets, the state it tracks, and the question it leaves open; “Context only” is reserved for sentences with nothing modeled; a blind read-back (`/api/backtranslate`) on demand. When live features are off it says so plainly and shows the checked rule instead. |
-| **Translation review** | `ul.facts(.warn)` | Faithfulness-probe findings, resolved and unresolved. |
+| **Independent check** | `section#z3Section`, `p#z3State[data-state]`, `button#runZ3`, `p#z3Legend`, `ul#z3Receipts li[data-inv]` | The Z3 cross-check, with one plain line for each basis on screen (`exhaustive`, `bounded`, `unbounded · k=N`) directly under the result. |
+| **Translation review** | `p#reviewNote`, `p#reviewLost`, `ul.facts(.warn)` | `Checked N candidate assumptions`, then the findings, resolved and unresolved. `#reviewLost` says so plainly when a saved snapshot kept an unresolved count but not the details. |
 | **Stress test** | `ul.facts` | The `specTeeth` summary. |
 | **Provenance** | `dl#provenance.meta[data-kind]`, `details.alts` | `live_generated` or `reference_fixture`, the model, and the drafting log. |
 | **Out of scope** | `#scopeNone` or `ul#scopeList.unchecked` | Every abstention, never dropped. |
@@ -94,9 +95,9 @@ Overlay kind `handoff` in the overlay machine, rendered as a full page with no s
 
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
-| **Readiness** | `p#handoffReady` or `div#handoffIssues.callout` | Names each unresolved guarantee and links back to the spec. |
+| **Readiness** | `p#handoffReady` or `div#handoffIssues.callout`, `p#handoffZ3.z3-receipt` | Names each unresolved guarantee and links back to the spec. Once Z3 has run and agreed on the current values, a quiet `Cross-checked with Z3` receipt follows (with `unbounded, k=N` only when every guarantee is proven by induction). |
 | **File tabs** | `#fileTabs button.tab[data-file]` | `SPEC.md`, `model_z3.py`, `test_model.py`, `sut_adapter.py`, `Run & MCP`. |
-| **Viewer** | `#viewer` (`.viewer.paper` / `pre.viewer.code`), `.seg-b[data-view="rendered/markdown"]`, `div#mcpSetup.setup` | Rendered or raw `SPEC.md`; tinted code for the others. |
+| **Viewer** | `#viewer` (`.viewer.paper` / `pre.viewer.code`), `.seg-b[data-view="rendered/markdown"]`, `div#mcpSetup.setup` | Rendered or raw `SPEC.md`; tinted code for the others. `Run & MCP` carries the copy-paste `claude mcp add claude-proof -- npm run mcp` and the `.mcp.json` block. `sut_adapter.py` keeps the reference model active and adds a commented adapter template naming the spec's state keys and action ids. |
 | **Actions** | `.file-actions` (`#copyFile`, `#downloadFile`, `#downloadAll`, `button#copyPrompt`) | Copy and download; `Copy prompt for Claude Code` is on every tab. |
 
 ### Sheets (`#overlay > .scrim > [role="dialog"]`; `overlays.ts`)

@@ -248,10 +248,17 @@ export function removeCustom(id: string) {
   emit();
 }
 
+let burst = { name: '', at: 0, n: 0 };
+/** Rapid repeats on one value (held arrow key, stepper mashing) share a merge key, so they undo as one edit. */
+function burstKey(name: string) {
+  const now = Date.now();
+  burst = burst.name === name && now - burst.at < 600 ? { ...burst, at: now } : { name, at: now, n: burst.n + 1 };
+  return `burst-${burst.n}`;
+}
 export function setParam(name: string, value: number | boolean, { merge = null }: { merge?: string | null } = {}) {
   const p = activeIR().params.find((x) => x.name === name);
   if (!p || p.value === value || (p.type === 'int' && (typeof value !== 'number' || !Number.isInteger(value) || value < p.min || value > p.max))) return;
-  snapshot(`change ${p.label}`, merge);
+  snapshot(`change ${p.label}`, merge ?? (p.type === 'int' ? burstKey(name) : null));
   p.value = value;
   S.notes = S.notes.filter((n) => n.param !== name);
   finishMutation();

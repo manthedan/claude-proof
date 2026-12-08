@@ -220,6 +220,19 @@ test('Audit passLabel maps every repairLog pass kind cleanly without mislabeling
   assert.equal(passLabel('unknown_kind'), 'Skipped');
 });
 
+test('hasTrailingUnit drops a unit the prose already names in another form (singular, one adjective away, or "times")', () => {
+  for (const [unit, next] of [['tokens', ' service token that can read'], ['retries', ' times using its token'], ['samples', ' repeat samples'], ['visits', ' covered visits per member'], ['entries', ' ledger entry'], ['days', ' calendar days.']]) {
+    assert.equal(hasTrailingUnit(unit, next), true, `${unit} |${next}`);
+  }
+  for (const [unit, next] of [['days', ' of the delivery day'], ['days', ' per day'], ['days', ' after the first missed day'], ['days', ', and days'], ['days', ' timesheet'], ['hours', ' to respond within hours'], ['days', ' days/year']]) {
+    assert.equal(hasTrailingUnit(unit, next), false, `${unit} |${next}`);
+  }
+  const ir = { params: [{ name: 'max_tokens', value: 1, unit: 'tokens' }, { name: 'max_retries', value: 3, unit: 'retries' }, { name: 'min_repeats', value: 3, unit: 'samples' }] };
+  assert.equal(renderClause(ir, 'may mint up to {max_tokens} service token.'), 'may mint up to 1 service token.');
+  assert.equal(renderClause(ir, 'retries failed reads up to {max_retries} times.'), 'retries failed reads up to 3 times.');
+  assert.equal(renderClause(ir, 'fewer than {min_repeats} repeat samples; at most {max_retries}.'), 'fewer than 3 repeat samples; at most 3 retries.');
+});
+
 test('hasTrailingUnit & renderClause deduplicate trailing parameter unit words (fixing "2 times times")', () => {
   assert.equal(hasTrailingUnit('times', ' times.'), true);
   assert.equal(hasTrailingUnit('visits', ' visits per member'), true);

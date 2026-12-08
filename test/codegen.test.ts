@@ -188,6 +188,19 @@ test('isNonlinear separates products of state from products with parameters', ()
   assert.match(generateHandoff(getPreset('payments')).files[1].content, /DEFAULT_MODE = "symbolic"/);
 });
 
+test('sut_adapter.py keeps the reference model active and scaffolds a commented adapter with this spec\'s state keys and action ids', () => {
+  for (const preset of PRESETS) {
+    const adapter = present(generateHandoff(preset).files.find((f) => f.name === 'sut_adapter.py')).content;
+    const active = adapter.split('\n').filter((line) => line && !line.startsWith('#'));
+    assert.deepEqual(active.slice(active.lastIndexOf('"""') + 1), ['from test_model import ReferenceModel as SystemUnderTest', '__all__ = ["SystemUnderTest"]'], preset.id);
+    assert.match(adapter, /^# class SystemUnderTest:$/m);
+    for (const v of preset.vars) assert.ok(adapter.includes(`#             "${v.name}": ...,  # ${v.type === 'enum' ? 'str' : v.type}`), `${preset.id}: state key ${v.name}`);
+    for (const a of preset.actions) assert.equal(adapter.split(`action_id == "${a.id}":`).length, 3, `${preset.id}: action ${a.id} in enabled() and step()`);
+    const body = adapter.slice(adapter.indexOf('# class SystemUnderTest:')).split('\n').filter((line) => line.startsWith('#')).map((line) => line.replace(/^# ?/, ''));
+    assert.ok(body.every((line) => !line.trim() || /^(class |    )/.test(line)), `${preset.id}: template uncomments to one class body`);
+  }
+});
+
 for (const preset of PRESETS) {
   test(`${preset.id}: handoff is generated from the IR for the broken and the fixed spec`, () => {
     const broken = generateHandoff(preset);
