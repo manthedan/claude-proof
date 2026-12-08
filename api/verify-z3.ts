@@ -1,5 +1,4 @@
-import { defineHandler, enforceRateLimit, hasDemoAccess, HttpError } from '../server/lib/http.ts';
-import { z3Limiter } from '../server/lib/ratelimit.ts';
+import { defineHandler, enforceZ3Access, HttpError } from '../server/lib/http.ts';
 import { runZ3Async } from '../server/lib/z3-service.ts';
 import { validateRawIRContainers } from '../shared/ir.ts';
 import type { Reading } from '../shared/types.ts';
@@ -29,12 +28,7 @@ function parseParams(raw: unknown): Record<string, number | boolean> | undefined
 export default defineHandler({
   methods: ['POST'],
   maxBody: 128 * 1024,
-  before: ({ req, headers }) => {
-    if (!hasDemoAccess(req)) {
-      throw new HttpError(401, 'unauthorized', 'Z3 verification requires a valid demo access token on this deployment.');
-    }
-    enforceRateLimit(z3Limiter(), req, headers, 'Z3 verification requests');
-  },
+  before: ({ req, headers }) => enforceZ3Access(req, headers),
   run: async ({ body, signal }) => {
     if (!isRecord(body.ir)) throw new HttpError(400, 'invalid_request', '"ir" must be an object.');
     const containerErrors = validateRawIRContainers(body.ir);

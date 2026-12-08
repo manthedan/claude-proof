@@ -9,7 +9,7 @@ Author transition-system IR JSON directly and validate/verify it locally with \`
 3. Run run_faithfulness_probes. Compare candidates against the prose and turn genuine unstated assumptions into A-vs-B questions.
 4. Run verify_ir, then open_workbench so the user can settle those questions.
 
-Save the specId returned by gate_spec. Pass it in place of ir on subsequent calls. A session handle identifies the normalized model with its original defaults. Overrides apply only to that call. The server retains the 64 most recently used session handles in memory. If a handle expires or the server restarts, resend the IR.
+Save the specId returned by gate_spec. Pass it in place of ir on subsequent calls. Overrides leave the source handle intact and return a new handle for the configured model. HTTP clients should echo the Mcp-Session-Id from initialize. Each session retains its 64 most recently used handles. If a handle expires or the server restarts, resend the IR.
 
 To compare configurations in one call, pass verify_ir a specId and up to 12 scenarios, each with a label and optional params and assumptions. Each scenario inherits the top-level settings. scenarioResults includes the shortest observed failing trace for each violated invariant.
 

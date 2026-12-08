@@ -80,3 +80,29 @@ if "--inductive" in sys.argv:
   assert.ok(Number(limited.headers.get('retry-after')) > 0);
   assert.equal(limited.headers.get('x-robots-tag'), 'noindex, nofollow');
 });
+
+test('handoffs retain the bundled audit and the baseline behind configured handles', async () => {
+  const { handleRpc } = await import('../scripts/mcp-server.ts');
+  const call = async (name: string, args: object) => {
+    const reply = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+    return reply!.result as { content: { text: string }[]; structuredContent: { specId: string } };
+  };
+  const handoff = async (specId: string) => JSON.parse((await call('generate_handoff', { specId })).content[0].text).files['SPEC.md'];
+  assert.match(await handoff('aws-iam'), /3 open problems/);
+  const open = await call('open_workbench', { specId: 'medicaid-ex-parte', params: { adult_limit: 142 } });
+  const spec = await handoff(open.structuredContent.specId);
+  assert.match(spec, /Live summary.*142%.*was 138%/);
+});
+
+test('remote scenario checks yield between runs and stop on disconnect', async () => {
+  const { handleRpc } = await import('../scripts/mcp-server.ts');
+  const controller = new AbortController();
+  const scenarios = [{ label: 'first', get params() { setImmediate(() => controller.abort()); return {}; } },
+    { get label() { throw new Error('started another scenario after cancellation'); } }];
+  const reply = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+    name: 'verify_ir', arguments: { ir: getPreset('iam'), scenarios },
+  } }, { remote: true, namespace: 'ip:test', signal: controller.signal });
+  const result = reply!.result as { content: { text: string }[]; isError: boolean };
+  assert.ok(result.isError);
+  assert.match(result.content[0].text, /Verification canceled/);
+});

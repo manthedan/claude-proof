@@ -278,10 +278,9 @@ def check_world_explicit(world):
         "depth_limited": depth_limited and not truncated, "range_clipped": range_clipped, "horizon": "rederived", "inductive": {},
     }
 
-def check_world(world, mode, force_inductive=False):
+def check_world(world, mode, deadline, force_inductive=False):
     if mode in ("symbolic", "inductive"):
         try:
-            deadline = time.monotonic() + SYMBOLIC_BUDGET_S
             run = check_world_symbolic(world, deadline)
             if not ASSUMPTIONS_TRUNCATED and not run["taint"] and not run["range_clipped"] and (force_inductive or run["depth_limited"] or run["truncated"]):
                 ind = check_world_kinduction(world, run, deadline)
@@ -349,9 +348,13 @@ def main():
     mode = "inductive" if force_ind else "explicit" if "--explicit" in sys.argv else "symbolic" if "--symbolic" in sys.argv else DEFAULT_MODE
     worlds = [dict(zip(OPEN, bits)) for bits in itertools.product([False, True], repeat=len(OPEN))]
     runs, used = [], set()
-    for world in worlds:
+    search_end = time.monotonic() + len(worlds) * SYMBOLIC_BUDGET_S
+    for index, world in enumerate(worlds):
+        now = time.monotonic()
+        # Share the remaining wall time, reserving half each slice for explicit fallback.
+        deadline = now + max(0, search_end - now) / (2 * (len(worlds) - index))
         print("world: " + (", ".join("%s=%s" % (k, "yes" if v else "no") for k, v in world.items()) or "all assumptions answered"))
-        run, strategy = check_world(world, mode, force_inductive=force_ind)
+        run, strategy = check_world(world, mode, deadline, force_inductive=force_ind)
         runs.append(run)
         used.add(strategy)
         for reason in run["taint"][:1]:

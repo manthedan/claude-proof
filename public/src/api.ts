@@ -1,5 +1,7 @@
 // Server proxy client. The server reads ANTHROPIC_API_KEY from its own environment.
 let hostZ3: ((body: unknown, signal?: AbortSignal) => Promise<ApiResult>) | undefined;
+let hostAvailable = false;
+export function setHostAvailability(value: boolean) { hostAvailable = value; }
 export function useHostTransport(verify: NonNullable<typeof hostZ3>) { hostZ3 = verify; }
 const JSON_ACCEPT = { headers: { accept: 'application/json' } };
 
@@ -8,7 +10,7 @@ export type ApiResult =
   | { ok: false; status: number; data: any; aborted?: boolean; message: string; streamed?: boolean };
 
 export async function getStatus(demoToken: string | null = null) {
-  if (hostZ3) return { reachable: true, live: false, z3Available: true, model: null };
+  if (hostZ3) return { reachable: true, live: false, z3Available: hostAvailable, model: null };
   try {
     const res = await fetch(demoToken ? `/api/status?demo=${encodeURIComponent(demoToken)}` : '/api/status', JSON_ACCEPT);
     if (!res.ok) throw new Error(String(res.status));

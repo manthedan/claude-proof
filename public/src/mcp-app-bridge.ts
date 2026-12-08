@@ -1,6 +1,6 @@
 import type { ApiResult } from './api.ts';
 import { hostConnection } from './machines.ts';
-import type { IR } from '../shared/types.ts';
+import type { IR, Provenance } from '../shared/types.ts';
 
 export const embedded = typeof window !== 'undefined' && (window.parent !== window || document.documentElement.dataset.mcpApp === '1');
 let connection = hostConnection.initial();
@@ -64,15 +64,15 @@ export async function hostZ3(args: unknown, signal?: AbortSignal): Promise<ApiRe
     let textData: any = null;
     try { textData = typeof response?.content?.[0]?.text === 'string' ? JSON.parse(response.content[0].text) : null; } catch { textData = null; }
     const data = response?.structuredContent?.z3 ?? textData?.z3;
-    if (!data?.ok) throw new Error(data?.message || 'Host Z3 check failed.');
+    if (!data?.ok) throw new Error(data?.message || response?.structuredContent?.message || textData?.message || textData?.error || response?.content?.[0]?.text || 'Host Z3 check failed.');
     return { ok: true, status: 200, data };
   } catch (e) {
     return { ok: false, status: 0, aborted: signal?.aborted, message: String(e), data: null };
   }
 }
 
-export async function connectWorkbench(load: (ir: string) => void, subscribe: (fn: () => void) => () => void,
-  current: () => { ir: IR | null; verdict: string | null; id: string | null }, digest: () => string | null) {
+export async function connectWorkbench(load: (ir: string, host?: { baseline?: IR; provenance?: Provenance }) => void, subscribe: (fn: () => void) => () => void,
+  current: () => { ir: IR | null; verdict: string | null; id: string | null }, digest: () => string | null, availability: (value: boolean) => void) {
   document.documentElement.dataset.mcpApp = '1';
   const lifetime = new AbortController();
   let lastInput = '';
@@ -94,12 +94,15 @@ export async function connectWorkbench(load: (ir: string) => void, subscribe: (f
       pending.get(data.id)?.(data.result, data.error?.message);
     } else if (connection.status === 'ready' && ['ui/notifications/tool-input', 'ui/notifications/tool-result'].includes(data.method)) {
       const p = data.params;
+      const details = p?.structuredContent ?? p?.result?.structuredContent;
+      if (typeof details?.z3Available === 'boolean') availability(details.z3Available);
       const ir = p?.structuredContent?.ir ?? p?.arguments?.ir ?? p?.result?.structuredContent?.ir ?? p?.result?.ir ?? p?.result;
       if (Array.isArray(ir?.vars) && Array.isArray(ir.actions)) {
         const json = JSON.stringify(ir);
-        if (json !== lastInput) {
-          load(json);
-          lastInput = json;
+        const signature = JSON.stringify([json, details?.base, details?.provenance]);
+        if (signature !== lastInput) {
+          load(json, { baseline: details?.base, provenance: details?.provenance });
+          lastInput = signature;
           if (canExpand()) void requestExpand();
         }
       }

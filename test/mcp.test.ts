@@ -927,7 +927,7 @@ test('MCP formalize_spec emits live notifications/progress frames across FSM pha
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.ok((reply?.result as { structuredContent: { ir: IR } }).structuredContent.ir.title);
   assert.equal(out.ir, undefined);
-  assert.match(out.specId, /^session_[0-9a-f]{12}$/);
+  assert.match(out.specId, /^spec_[A-Za-z0-9_-]{22}$/);
   assert.ok(notifications.length >= 7, `expected progress notifications, got ${notifications.length}`);
 
   let prevProgress = 0;
@@ -1034,7 +1034,8 @@ test('Workbench resources, UI tools and probe summaries are usable without model
   const probes = async () => JSON.parse((await rpc('tools/call', { name: 'run_faithfulness_probes', arguments: { ir } })).content[0].text);
   const findings = await probes();
   assert.ok(Array.isArray(findings.guards.findings) && Array.isArray(findings.folds.findings) && Array.isArray(findings.specTeeth.invariants));
-  assert.deepEqual(await probes(), findings);
+  const repeated = await probes();
+  assert.deepEqual({ ...repeated, specId: findings.specId }, findings);
 });
 
 test('MCP guide tool matches the authoring resource and advertises exact caps', async () => {
@@ -1062,7 +1063,7 @@ test('session handles preserve defaults and report the shortest violation across
     jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
   }));
   const { specId, warnings } = await call('gate_spec', { ir });
-  assert.match(specId, /^session_[0-9a-f]{12}$/);
+  assert.match(specId, /^spec_[A-Za-z0-9_-]{22}$/);
   assert.ok(warnings.some((w: any) => w.code === 'dead_action_under_default_params' && w.actionId === 'advance'));
   for (const name of ['open_workbench', 'run_faithfulness_probes', 'generate_handoff']) {
     const out = await call(name, { specId });
@@ -1086,6 +1087,7 @@ test('session handles preserve defaults and report the shortest violation across
   assert.deepEqual(checked.scenarioResults.map((r: any) => [r.label, r.verdict]), [
     ['default', 'proven'], ['active', 'broken'], ['slow', 'broken'],
   ]);
+  assert.ok(checked.scenarioResults.every((scenario: any) => scenario.solver === 'bfs'));
   assert.deepEqual(checked.scenarioResults[0].brokenInvariants, []);
   const [failure] = checked.scenarioResults[1].brokenInvariants;
   assert.equal(failure.id, 'below_two');
@@ -1099,7 +1101,7 @@ test('session handles preserve defaults and report the shortest violation across
   assert.equal((await call('verify_ir', { specId })).verdict, 'proven');
 });
 
-test('session handles canonicalize key order and evict the least recently used model', async () => {
+test('session handles are opaque and evict the least recently used model', async () => {
   const ir = { title: 'Cache entry', vars: [{ name: 'x', type: 'bool', init: false }],
     actions: [{ id: 'toggle', effects: [{ var: 'x', expr: '!x' }] }],
     invariants: [{ id: 'safe', expr: '!x' }] };
@@ -1107,12 +1109,12 @@ test('session handles canonicalize key order and evict the least recently used m
     jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'open_workbench', arguments: args },
   }));
   const first = (await open({ ir })).specId;
-  assert.match(first, /^session_[0-9a-f]{12}$/);
+  assert.match(first, /^spec_[A-Za-z0-9_-]{22}$/);
   const second = (await open({ ir: { ...ir, title: 'Second' } })).specId;
   for (let i = 0; i < 62; i++) await open({ ir: { ...ir, title: String(i) } });
   assert.equal((await open({ specId: first })).ok, true);
   await open({ ir: { ...ir, title: 'Last' } });
   assert.equal((await open({ specId: second })).error, 'Unknown specId.');
   assert.equal((await open({ specId: first })).ok, true);
-  assert.equal((await open({ ir: Object.fromEntries(Object.entries(ir).reverse()) })).specId, first);
+  assert.notEqual((await open({ ir: Object.fromEntries(Object.entries(ir).reverse()) })).specId, first);
 });

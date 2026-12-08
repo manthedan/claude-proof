@@ -196,7 +196,7 @@ export function loadSpec(id: string | null) {
   const { pendingFetchBack } = dBack({ type: 'LOAD_SPEC', live: Boolean(S.live.live) }, { deferFetchBack: true });
   Object.assign(S, {
     specId: id, origin: preset ? 'preset' : 'custom', compiled: preset?.meta ?? custom?.meta ?? null,
-    base: cloneIR(source), ir: cloneIR(source), notes: [], undo: [], receipt: null, sel: null, focus: null,
+    base: cloneIR(custom?.baseline ?? source), ir: cloneIR(source), notes: [], undo: [], receipt: null, sel: null, focus: null,
   });
   dPage({ type: 'LOAD_SPEC' });
   dShell({ type: 'OPEN_SPEC' });
@@ -588,7 +588,7 @@ export async function formalize(text: string) {
   emit('compose');
 }
 
-export function loadIRJson(text: string, sessionOnly = false) {
+export function loadIRJson(text: string, sessionOnly = false, host?: Pick<WorkspaceRecord, 'baseline' | 'provenance'>) {
   if (S.composer.busy) return;
   const fail = (error: string, diagnostics: Diagnostic[] | null = null) => {
     dComposer({ type: 'LOAD_JSON_ERROR', error, diagnostics });
@@ -600,7 +600,7 @@ export function loadIRJson(text: string, sessionOnly = false) {
   if (!(sessionOnly ? gate.validation.ok : gate.ok)) return fail('This model does not pass the deterministic gate. Nothing was loaded.', gate.diagnostics);
   if (!ir.id.startsWith('custom_')) ir.id = `custom_${ir.id}`.slice(0, 48);
   const id = assignWorkspaceId(ir);
-  S.custom.push({ id, title: ir.title, ir: ir as IR, sourceText: specText(ir as IR), meta: { via: 'json', diagnostics: gate.diagnostics } });
+  S.custom.push({ ...host, transient: sessionOnly, id, title: ir.title, ir: ir as IR, sourceText: specText(ir as IR), meta: { via: 'json', diagnostics: gate.diagnostics } });
   if (!sessionOnly) persistCustom();
   dComposer({ type: 'LOAD_JSON_OK' });
   loadSpec(id);

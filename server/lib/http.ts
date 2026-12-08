@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { IR, VerifyOptions } from '../../shared/types.ts';
 import { normalizeIR, validateIR, applyConfig } from '../../shared/ir.ts';
 import { ClaudeError, isLive } from './claude.ts';
-import { claudeLimiter, clientIp, type createRateLimiter } from './ratelimit.ts';
+import { claudeLimiter, clientIp, z3Limiter, type createRateLimiter } from './ratelimit.ts';
 
 const DEMO_COOKIE = 'cp_demo', DEMO_COOKIE_MAX_AGE = 604800;
 const demoAccessToken = () => (process.env.DEMO_ACCESS_TOKEN ?? '').trim();
@@ -138,14 +138,19 @@ export async function readBody<T>(
 
 export const readJson = (req: Parameters<typeof readBody>[0], maxBytes: number) => readBody(req, maxBytes, parseJsonObject);
 
-export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, req: Request, headers: Headers, verb = 'requests') {
-  const verdict = limiter.check(clientIp(req));
+export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, req: Request, headers: Headers, verb = 'requests', units = 1) {
+  const verdict = limiter.check(clientIp(req), units);
   headers['x-ratelimit-limit'] = String(verdict.limit);
   headers['x-ratelimit-remaining'] = String(verdict.remaining);
   if (!verdict.ok) {
     const seconds = Math.ceil(verdict.retryAfterMs / 1000);
     throw new HttpError(429, 'rate_limited', `Too many ${verb}. Try again in ${seconds}s.`, { headers: { 'retry-after': String(seconds) }, retryAfter: seconds });
   }
+}
+
+export function enforceZ3Access(req: Request, headers: Headers) {
+  if (!hasDemoAccess(req)) throw new HttpError(401, 'unauthorized', 'Z3 verification requires a valid demo access token on this deployment.');
+  enforceRateLimit(z3Limiter(), req, headers, 'Z3 verification requests');
 }
 
 /**

@@ -84,3 +84,22 @@ test('clientIp ignores forwarding headers unless a proxy is trusted', () => {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('active quotas survive table saturation and expired keys are reclaimed', () => {
+  let clock = 0;
+  const limiter = createRateLimiter({ maxKeys: 1, limit: 1, windowMs: 10, now: () => clock });
+  assert.ok(limiter.check('active').ok);
+  assert.equal(limiter.check('new').ok, false);
+  assert.equal(limiter.check('active').ok, false);
+  clock = 10;
+  assert.ok(limiter.check('new').ok);
+});
+
+test('IPv6 quotas group a /64 and retain individual mapped and native IPv4 addresses', () => {
+  const limiter = createRateLimiter({ limit: 1 });
+  assert.ok(limiter.check('2001:0db8:0:1::1').ok);
+  assert.equal(limiter.check('2001:db8:0:1:ffff:ffff:ffff:ffff').ok, false);
+  assert.ok(limiter.check('2001:db8:0:2::1').ok);
+  for (const ip of ['192.0.2.1', '192.0.2.2', '::ffff:192.0.2.1', '::ffff:192.0.2.2']) assert.ok(limiter.check(ip).ok);
+  assert.equal(limiter.check('::ffff:c000:201').ok, false);
+});

@@ -211,10 +211,12 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
       m.geo = cubic({ x: sx, y: y1 }, { x: sx, y: ym }, { x: tx, y: ym }, { x: tx, y: y2 + (down ? -EDGE_STOP : EDGE_STOP) });
     } else if (m.side === 'right' || m.side === 'left') {
       const sign = m.side === 'right' ? 1 : -1, x = sign > 0 ? a.x + cw : a.x, reach = Math.min(8, a.h / 2 - 8);
-      m.geo = cubic({ x, y: a.cy - reach }, { x: x + sign * 36, y: a.cy - reach - 16 }, { x: x + sign * 36, y: a.cy + reach + 16 }, { x: x + sign * EDGE_STOP, y: a.cy + reach });
+      const cy = a.cy + spread * Math.min(12, (a.h - 2 * reach - 8) / m.n);
+      m.geo = cubic({ x, y: cy - reach }, { x: x + sign * 36, y: cy - reach - 16 }, { x: x + sign * 36, y: cy + reach + 16 }, { x: x + sign * EDGE_STOP, y: cy + reach });
     } else {
       const sign = m.side === 'top' ? -1 : 1, y = sign < 0 ? a.y : a.y + a.h;
-      m.geo = cubic({ x: a.cx - 10, y }, { x: a.cx - 28, y: y + sign * 34 }, { x: a.cx + 28, y: y + sign * 34 }, { x: a.cx + 10, y: y + sign * EDGE_STOP });
+      const cx = a.cx + spread * Math.min(16, (cw - 32) / m.n);
+      m.geo = cubic({ x: cx - 10, y }, { x: cx - 28, y: y + sign * 34 }, { x: cx + 28, y: y + sign * 34 }, { x: cx + 10, y: y + sign * EDGE_STOP });
     }
   }
 

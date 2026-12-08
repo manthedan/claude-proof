@@ -1,5 +1,5 @@
 // Spec page document: live-value clauses, inline distinguishing question, guarantees, and unchecked rules.
-import type { IR, InvariantVerdict, ParamDef } from '../shared/types.ts';
+import type { IR, CheckedModel, InvariantVerdict, ParamDef } from '../shared/types.ts';
 import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural, omittedFrom, uncheckedList, joinList } from './dom.ts';
 import { formatValue, typeEnv, uncheckedParts } from '../shared/ir.ts';
 import { check } from '../shared/expr.ts';
@@ -9,6 +9,18 @@ import {
   activeIR, S, setParam, setAssumption, setPage, selectGuarantee, previewReading,
   addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec, effectiveInvStatus, z3ForInvariant, hasZ3Disagreement,
 } from './state.ts';
+
+export function reachabilityNotes(ir: IR, r: CheckedModel) {
+  const idle = r.actionStats.filter(a => a.enabled === 0).map(a => `“${ir.actions.find(action => action.id === a.id)?.label ?? a.id}”`);
+  const allExplored = r.exhaustive && !r.assumptionsTruncated && !r.rangeClipped && !r.hasEvalErrors;
+  const notes = r.warnings.map(w => w.message);
+  if (idle.length) {
+    const reach = allExplored ? 'can never happen with these values' : 'did not occur within the explored horizon';
+    notes.push(`${joinList(idle)} ${reach}, so no verdict exercises ${idle.length === 1 ? 'it' : 'them'}.`);
+  }
+  if (allExplored && r.transitions === 0) notes.push('Nothing can happen from the start.');
+  return notes;
+}
 
 const stop = (fn: (e: MouseEvent) => void) => (e: MouseEvent) => {
   e.stopPropagation();
@@ -298,12 +310,7 @@ export function renderSpec() {
   const inSentence = new Set([...sentenceOf.values()].flatMap((c) => [...clauseText(ir, c.text).placed]));
   const orphanParams = ir.params.filter((p) => !rules.some((c) => c.id === p.clauseId) && !inSentence.has(p.name));
   const orphanNotes = S.notes.filter((n) => !rules.some((c) => c.id === n.clauseId));
-  const omitted = omittedFrom(S.compiled), idle = r?.ok ? r.actionStats.filter((a) => a.enabled === 0).map((a) => `“${ir.actions.find((x) => x.id === a.id)?.label ?? a.id}”`) : [];
-  const checkNotes = !r?.ok ? [] : [
-    ...r.warnings.map((w) => w.message),
-    ...(idle.length ? [`${joinList(idle)} can never happen with these values, so no verdict exercises ${idle.length === 1 ? 'it' : 'them'}.`] : []),
-    ...(r.statesExplored <= r.branches.length ? ['Nothing can happen from the start, so every guarantee holds only because the system never moves.'] : []),
-  ];
+  const omitted = omittedFrom(S.compiled), checkNotes = r?.ok ? reachabilityNotes(ir, r) : [];
   const edits = S.undo.length ? h('span', { class: 'edits', id: 'edits' }, `${plural(S.undo.length, 'edit')} · `,
     lk('Undo', undo, { id: 'undoEdit', title: `Undo: ${S.undo.at(-1)!.label}` }), ' · ', lk('Reset', resetSpec, { id: 'resetEdits' })) : null;
   // Whatever changes above a value being adjusted, that value stays where the pointer is.

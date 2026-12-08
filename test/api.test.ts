@@ -1075,3 +1075,58 @@ test('Streamable HTTP serves the stateless MCP Apps workflow', async () => {
   const check = await post('/mcp', rpc('tools/call', { name: 'open_workbench', arguments: { specId: 'medicaid-ex-parte' } }));
   assert.equal(check.json.result.structuredContent.specId, 'medicaid-ex-parte');
 });
+
+test('HTTP MCP charges batch units and shares the HTTP Z3 access policy and quota', async () => {
+  process.env.DEMO_ACCESS_TOKEN = 'demo';
+  process.env.Z3_RATE_LIMIT_MAX = '1';
+  const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+  const before = await post('/mcp', ping);
+  const batch = await post('/mcp', Array(8).fill(ping));
+  assert.equal(Number(before.headers['x-ratelimit-remaining']) - Number(batch.headers['x-ratelimit-remaining']), 8);
+  assert.equal((await post('/mcp', Array(9).fill(ping))).status, 413);
+  const verify = (args: object) => ({ ...ping, method: 'tools/call', params: { name: 'verify_ir', arguments: args } });
+  assert.equal((await post('/mcp', Array(3).fill(verify({ scenarios: Array(9).fill({ label: 'a' }) })))).status, 413);
+  const call = verify({ useZ3: true });
+  const denied = await post('/mcp', call);
+  assert.ok(denied.json.result.isError);
+  assert.match(denied.json.result.content[0].text, /demo access token/);
+  assert.equal((await post('/api/verify-z3', {}, { 'x-demo-token': 'demo' })).status, 400);
+  const limited = await post('/mcp', call, { 'x-demo-token': 'demo' });
+  assert.ok(limited.json.result.isError);
+  assert.match(limited.json.result.content[0].text, /Too many Z3/);
+});
+
+test('MCP resolves private handles only in the session or stateless IP that created them', async () => {
+  process.env.TRUST_PROXY = '1';
+  const init = async () => (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize' })).headers['mcp-session-id'] as string;
+  const session = await init(), other = await init();
+  assert.match(session, /^[0-9a-f-]{36}$/);
+  const open = async (args: object, headers: Record<string, string>) => (await post('/mcp', {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'open_workbench', arguments: args },
+  }, headers)).json.result;
+  const model = { ir: getPreset('iam') };
+  for (const [key, a, b] of [['mcp-session-id', session, other], ['x-forwarded-for', '192.0.2.1', '192.0.2.2']]) {
+    const { specId } = (await open(model, { [key]: a })).structuredContent;
+    assert.equal((await open({ specId }, { [key]: b })).isError, true);
+    assert.equal((await open({ specId }, { [key]: a })).isError, false);
+  }
+});
+
+test('a queued Z3 job times out before a preparation slot opens', async () => {
+  const release = Promise.withResolvers<void>(), occupied = Promise.withResolvers<void>();
+  let slots = 0;
+  setZ3MkdtempOverride(async () => {
+    if (++slots === 2) occupied.resolve();
+    await release.promise;
+    throw new Error('finished fixture');
+  });
+  const ir = getPreset('iam');
+  const jobs = [runZ3Async(ir), runZ3Async(ir)];
+  try {
+    await occupied.promise;
+    const result = await runZ3Async(ir, { timeoutMs: 100 });
+    assert.ok(!result.ok);
+    assert.equal(result.error, 'z3_timeout');
+    assert.equal(slots, 2);
+  } finally { release.resolve(); await Promise.all(jobs); }
+});

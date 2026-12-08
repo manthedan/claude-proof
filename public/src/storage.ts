@@ -7,7 +7,7 @@ export const SESSION_ONLY = 'This browser could not save your specs (storage is 
 
 export type RepairLogItem = { kind: string; pass: number; clean?: boolean; diagnostics?: Diagnostic[]; blocking?: number; reason?: string; candidates?: number; converted?: number; unresolved?: number };
 export type Compilation = { via?: string; model?: string; passes?: number; ms?: number; acceptedPass?: number; omitted?: string[]; abstained?: string[]; diagnostics?: Diagnostic[]; repairLog?: RepairLogItem[] };
-export type WorkspaceRecord = { id: string; title: string; domain?: string; ir: IR; provenance?: Provenance | null; sourceText?: string; meta?: Compilation | null };
+export type WorkspaceRecord = { transient?: boolean; baseline?: IR; id: string; title: string; domain?: string; ir: IR; provenance?: Provenance | null; sourceText?: string; meta?: Compilation | null };
 
 export function uniqueId(baseId: string, taken: Set<string>, maxLen = 48) {
   const base = String(baseId || 'custom_spec').slice(0, maxLen);
@@ -29,7 +29,7 @@ export const tryValidIR = (entry: unknown, normalize = false): IR | null => {
 
 export function saveCustomRecords(custom: WorkspaceRecord[]): boolean {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(custom));
+    localStorage.setItem(STORE_KEY, JSON.stringify(custom.filter(record => !record.transient)));
     return true;
   } catch {
     return false;

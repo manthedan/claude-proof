@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { IR_AUTHORING_GUIDE, IR_INPUT_SCHEMA, arr, s, b, obj, n, en } from './mcp-guide.ts';
-import type { CheckedModel, VerifyOptions, Diagnostic, Reading, IR } from '../shared/types.ts';
+import type { CheckedModel, VerifyOptions, Diagnostic, Reading, Provenance, IR } from '../shared/types.ts';
 import { normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers, applyConfig } from '../shared/ir.ts';
 import { verify, proposeFix, stepActionIds } from '../shared/solver.ts';
 import { diffIR, mustReach } from '../shared/algebra.ts';
@@ -10,15 +10,17 @@ import { isLive, callClaude } from '../server/lib/claude.ts';
 import type { ModelCall } from '../server/lib/roundtrip.ts';
 import { createSpecStore, specsDir as defaultSpecsDir } from '../server/lib/spec-store.ts';
 import {
-  type HandoffOptions, generateHandoff, extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
+  generateHandoff, extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
 } from '../shared/codegen.ts';
 import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { findSensitiveGuards, findAtomicFolds, checkSpecTeeth } from '../shared/probes.ts';
 import { checkMcpModel } from '../server/lib/mcp-model-check.ts';
-import { runZ3Async } from '../server/lib/z3-service.ts';
+import { isZ3Available, runZ3Async } from '../server/lib/z3-service.ts';
 import path from 'node:path';
+import { remember, recall, type Source } from './mcp-sessions.ts';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 
 export { MCP_Z3_TIMEOUT_MS } from './z3-runner.ts';
@@ -173,7 +175,7 @@ export function verifyContractDigest(specMd: string, testModelPy: string, expect
 
 interface RpcRequest { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: Record<string, unknown> }
 interface RpcResponse { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
-type Prepared = { ok: true; ir: IR; base: IR; warnings: Diagnostic[]; opts: VerifyOptions };
+type Prepared = { ok: true; ir: IR; base: IR; provenance?: Provenance; warnings: Diagnostic[]; opts: VerifyOptions };
 
 function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 'ir', allowInvalid = false): Prepared | { ok: false; [k: string]: unknown } {
   if (!isPlain(args[field])) {
@@ -209,6 +211,10 @@ function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 
 
 export type RpcNotify = (notification: Record<string, unknown>) => void;
 export interface RpcOptions {
+  namespace?: string;
+  signal?: AbortSignal;
+  chargeZ3?: () => void;
+  demoAccess?: boolean;
   remote?: boolean;
   notify?: RpcNotify;
   callModel?: ModelCall;
@@ -216,46 +222,30 @@ export interface RpcOptions {
 }
 
 type Args = Record<string, unknown>;
-interface ToolContext {
-  specsDir?: string;
-  remote?: boolean;
-  notify?: RpcNotify;
-  progressToken?: string | number;
-  callModel?: ModelCall;
-}
+interface ToolContext extends RpcOptions { progressToken?: string | number }
 type Handler = (args: Args, ctx: ToolContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
-const sessions = new Map<string, IR>();
-function remember(ir: IR) {
-  const canonical = JSON.stringify(ir, (_, value) => isPlain(value)
-    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
-  const id = 'session_' + sha256Hex(canonical).slice(0, 12);
-  sessions.delete(id);
-  sessions.set(id, ir);
-  if (sessions.size > 64) sessions.delete(sessions.keys().next().value!);
-  return id;
-}
-
 async function resolveIr(args: Args, ctx: ToolContext, field: 'ir' | 'irA' | 'irB' = 'ir', allowInvalid = false) {
   const key = field === 'ir' ? 'specId' : field === 'irA' ? 'beforeSpecId' : 'afterSpecId';
   const id = args[key];
   if (id === undefined) return prepareIr(args, field, allowInvalid);
   if (args[field] !== undefined) return { ok: false as const, error: `Supply either ${key} or ${field}.` };
-  if (typeof id !== 'string' || !SPEC_ID_RE.test(id)) return { ok: false as const, error: 'Invalid specId.' };
-  let ir = sessions.get(id);
-  if (ir) {
-    sessions.delete(id);
-    sessions.set(id, ir);
+  let source: Source | undefined;
+  if (typeof id === 'string' && /^spec_[A-Za-z0-9_-]{22}$/.test(id)) {
+    source = recall(id, ctx.namespace);
   } else {
-    ir = (await createSpecStore({ dir: ctx.specsDir ?? defaultSpecsDir }).list(id)).specs[0]?.ir;
+    if (typeof id !== 'string' || !SPEC_ID_RE.test(id)) return { ok: false as const, error: 'Invalid specId.' };
+    const record = (await createSpecStore({ dir: ctx.specsDir ?? defaultSpecsDir }).list(id)).specs[0];
+    if (record) source = { ir: record.ir, base: record.ir, provenance: record.provenance };
   }
-  return ir ? prepareIr({ ...args, [field]: ir }, field, allowInvalid) : { ok: false as const, error: 'Unknown specId.' };
+  if (!source) return { ok: false as const, error: 'Unknown specId.' };
+  const prep = prepareIr({ ...args, [field]: source.ir }, field, allowInvalid);
+  return prep.ok ? { ...prep, base: source.base, provenance: source.provenance } : prep;
 }
-
-const withIr = (fn: (prep: Prepared, args: Args) => ReturnType<Handler>, allowInvalid = false): Handler => async (args, ctx) => {
+const withIr = (fn: (prep: Prepared, args: Args, ctx: ToolContext) => ReturnType<Handler>, allowInvalid = false): Handler => async (args, ctx) => {
   const prep = await resolveIr(args, ctx, 'ir', allowInvalid);
   if (!prep.ok) return prep;
-  const specId = args.specId ?? remember(prep.base);
-  const out = await fn(prep, args);
+  const specId = args.specId && !Object.keys(prep.opts).length ? args.specId : remember(prep, ctx.namespace);
+  const out = await fn(prep, args, ctx);
   return { ...out, specId, ...(isPlain(out.structuredContent) ? { structuredContent: { ...out.structuredContent, specId } } : {}) };
 };
 
@@ -280,16 +270,18 @@ function deadActionWarnings(result: CheckedModel, blockingTargets: string[] = []
   }));
 }
 
-function checkScenarios(ir: IR, scenarios: unknown) {
+async function checkScenarios(ir: IR, scenarios: unknown, ctx: ToolContext) {
   if (!Array.isArray(scenarios) || scenarios.length > MAX_SCENARIOS) return { ok: false, error: 'Expected at most 12 scenarios.' };
   const scenarioResults = [];
   for (const item of scenarios) {
+    if (ctx.remote) await yieldTurn();
+    if (ctx.signal?.aborted) return { ok: false, error: 'Verification canceled.' };
     if (!isPlain(item) || typeof item.label !== 'string') return { ok: false, error: 'Each scenario needs a string label.' };
     const prep = prepareIr({ ir, params: item.params, assumptions: item.assumptions });
     if (!prep.ok) return { ...prep, label: item.label };
     const result = verify(prep.ir);
     if (!result.ok) return { ok: false, label: item.label, diagnostics: result.errors };
-    scenarioResults.push({ label: item.label, verdict: result.verdict, statesExplored: result.statesExplored, brokenInvariants: brokenInvariants(result) });
+    scenarioResults.push({ solver: 'bfs', label: item.label, verdict: result.verdict, statesExplored: result.statesExplored, brokenInvariants: brokenInvariants(result) });
   }
   return { ok: true, scenarioResults };
 }
@@ -333,26 +325,30 @@ function makeProgressReporter(
 
 const TOOL_HANDLERS: Record<string, Handler> = {
   get_ir_guide: () => ({ ok: true, guide: IR_AUTHORING_GUIDE }),
-  open_workbench: withIr(prep => {
+  open_workbench: withIr(async (prep, _args, ctx) => {
     const result = verify(prep.ir);
     return { ok: result.ok, verdict: result.ok ? result.verdict : null,
       openQuestions: prep.ir.assumptions.filter(a => a.defaultState === 'unknown').map(({ id, question }) => ({ id, question })),
       counterexamples: result.ok ? result.invariants.flatMap(v => v.violation ? [{ id: v.id, name: v.name, assumptions: v.violation.assign, actions: stepActionIds(v.violation.steps) }] : []) : [],
-      structuredContent: { ir: prep.ir, result } };
+      structuredContent: { ir: prep.ir, base: prep.base, provenance: prep.provenance, z3Available: ctx.demoAccess !== false && await isZ3Available(), result } };
   }),
-  run_faithfulness_probes: withIr(({ ir }) => {
-    const opts = { baseline: verify(ir), maxMs: Infinity };
-    const { baseline, ms, ...guards } = findSensitiveGuards(ir, opts);
-    const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, opts);
-    const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, opts);
+  run_faithfulness_probes: withIr(({ ir }, _args, ctx) => {
+    const deadline = ctx.remote ? Date.now() + 8000 : Infinity;
+    const checked = verify(ir);
+    const options = () => ({ baseline: checked, maxMs: deadline - Date.now() });
+    const { baseline, ms, ...guards } = findSensitiveGuards(ir, options());
+    const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, options());
+    const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, options());
     const summary = `${guards.findings.length} guard-drop check(s) broke an invariant (confirming those guards are load-bearing); ${specTeeth.withTeeth.length}/${specTeeth.checked} invariants broke under mutation.`;
     return { ok: guards.ok && folds.ok && specTeeth.ok, summary, guards, folds, specTeeth,
       ...(specTeeth.truncated || specTeeth.inconclusive.length ? { note: 'Mutation coverage was limited by probe budgets, state bounds, or unexercised mutations. Settle open assumptions or reduce state bounds to tighten the check.' } : {}) };
   }),
-  verify_ir: withIr(async (prep, args) => {
-    const batch = args.scenarios === undefined ? undefined : checkScenarios(prep.ir, args.scenarios);
+  verify_ir: withIr(async (prep, args, ctx) => {
+    const batch = args.scenarios === undefined ? undefined : await checkScenarios(prep.ir, args.scenarios, ctx);
     if (batch && !batch.ok) return batch;
-    const job = args.useZ3 === true ? await runZ3Async(prep.ir, { includeModelCheck: true }) : null;
+    if (ctx.remote && batch) await yieldTurn();
+    if (ctx.signal?.aborted) return { ok: false, error: 'Verification canceled.' };
+    const job = args.useZ3 === true ? await runZ3Async(prep.ir, { includeModelCheck: true, signal: ctx.signal }) : null;
     if (job && !job.modelCheck) return { ok: false, error: job.ok ? 'z3_error' : job.error, message: job.ok ? 'Missing verification result.' : job.message };
     const { result, issues, question: q } = job?.modelCheck ?? checkMcpModel(prep.ir);
     if (!result.ok) return { ok: false, diagnostics: result.errors };
@@ -382,6 +378,7 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     }
     return {
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
+      ...(job && batch ? { scenarioNote: "Z3 verification covers the baseline only. Scenarios ran explicit BFS." } : {}),
       ...(receipt ? { z3: receipt } : {}),
       depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
@@ -426,12 +423,15 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     });
     if (!output.ok || !output.ir) return output;
     const { ir, ...summary } = output;
-    const specId = remember(normalizeIR(ir) as IR);
-    return { ...summary, specId, structuredContent: { ...output, specId } };
+    const provenance: Provenance = { kind: 'live_generated', model: output.model ?? undefined, prompt: args.spec,
+      passes: output.passes, usage: output.usage, faithfulnessAudit: output.faithfulnessProbe,
+      roundTripCheck: output.roundTripCheck, specTeeth: output.specTeeth };
+    const specId = remember({ ir, base: ir, provenance }, ctx.namespace);
+    return { ...summary, specId, structuredContent: { ...output, base: ir, provenance, specId } };
   },
   generate_handoff: withIr((prep, args) => {
     const omitted = strList(args.omittedSentences);
-    const h = generateHandoff(prep.ir, (omitted ? { omittedSentences: omitted } : {}) as HandoffOptions);
+    const h = generateHandoff(prep.ir, { omittedSentences: omitted, provenance: prep.provenance, baseline: prep.base });
     return { ok: true, hardened: h.hardened, contractDigest: h.contractDigest, contractDigestShort: h.contractDigestShort, files: Object.fromEntries(h.files.map((f) => [f.name, f.content])) };
   }),
   verify_contract_digest(args) {
@@ -543,6 +543,15 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     const meta = isPlain(params._meta) ? params._meta : null;
     const rawToken = meta?.progressToken;
     const progressToken = typeof rawToken === 'string' || (typeof rawToken === 'number' && Number.isFinite(rawToken)) ? rawToken : undefined;
+    if (rpcOpts.remote && name === 'verify_ir' && args.useZ3 === true) {
+      try {
+        if (!rpcOpts.chargeZ3) throw new Error('Missing HTTP verification policy.');
+        rpcOpts.chargeZ3();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, message }) }] } };
+      }
+    }
     const { structuredContent, ...out } = await handler(args, { ...rpcOpts, progressToken });
     const payload = structuredContent ?? (name === 'formalize_spec' && out.ok ? out : undefined);
     return { jsonrpc: '2.0', id, result: {

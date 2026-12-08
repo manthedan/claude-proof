@@ -299,7 +299,7 @@ test('sidebar listing: real-world and example groups, short names with acronyms,
 });
 
 test('MCP bridge sends exact decisions, contract digest and a teardown response', async t => {
-  const { connectWorkbench } = await import('../public/src/mcp-app-bridge.ts');
+  const { connectWorkbench, hostZ3 } = await import('../public/src/mcp-app-bridge.ts');
   const messages: Record<string, any>[] = [];
   const events = new EventTarget();
   const parent = { postMessage(message: Record<string, any>) { messages.push(message); } };
@@ -316,9 +316,17 @@ test('MCP bridge sends exact decisions, contract digest and a teardown response'
   ir.assumptions[0].defaultState = 'yes';
   ir.assumptions[0].yesLabel = 'Refund cash.';
   let changed = () => {};
-  const connected = connectWorkbench(() => {}, fn => { changed = fn; return () => { changed = () => {}; }; }, () => ({ ir, verdict: 'ambiguous', id: ir.id }), () => 'a'.repeat(64));
+  const { useHostTransport, setHostAvailability, getStatus } = await import('../public/src/api.ts');
+  useHostTransport(hostZ3);
+  assert.equal((await getStatus()).z3Available, false);
+  const connected = connectWorkbench(() => {}, fn => { changed = fn; return () => { changed = () => {}; }; }, () => ({ ir, verdict: 'ambiguous', id: ir.id }), () => 'a'.repeat(64), setHostAvailability);
   deliver({ id: messages[0].id, result: {} });
   await connected;
+  deliver({ method: 'ui/notifications/tool-result', params: { structuredContent: { z3Available: true } } });
+  assert.equal((await getStatus()).z3Available, true);
+  const failed = hostZ3({});
+  deliver({ id: messages.at(-1)!.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ message: 'Z3 queue full' }) }] } });
+  assert.match((await failed).message!, /Z3 queue full/);
   changed();
   await new Promise(resolve => setTimeout(resolve, 200));
   const ctx = messages.find(m => m.method === 'ui/update-model-context')!;

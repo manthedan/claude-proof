@@ -1,8 +1,8 @@
 // Entry point: wires state changes, the #spec deep link, resize, pointer, and keyboard shortcuts to views.
 import { requiredElement, toast } from './dom.ts';
-import { useHostTransport } from './api.ts';
+import { setHostAvailability, useHostTransport } from './api.ts';
 import { embedded, connectWorkbench, hostZ3 } from './mcp-app-bridge.ts';
-import { loadIRJson, S, subscribe, init, hasSpec, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
+import { loadIRJson, refreshStatus, S, subscribe, init, hasSpec, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
 import { renderTop, syncPages, shownPage as visible } from './view-top.ts';
 import { renderSidebar } from './view-sidebar.ts';
 import { renderCompose } from './view-compose.ts';
@@ -89,7 +89,8 @@ if (demoToken !== null) {
 }
 if (embedded) useHostTransport(hostZ3);
 await init(demoToken, specFromHash(window.location.hash));
-if (embedded) void connectWorkbench(ir => loadIRJson(ir, true), subscribe, () => ({ ir: S.ir, verdict: effectiveVerdict(), id: S.specId }), () => currentHandoff().out?.contractDigest ?? null).catch(e => toast(String(e)));
+if (embedded) void connectWorkbench((ir, host) => loadIRJson(ir, true, host), subscribe, () => ({ ir: S.ir, verdict: effectiveVerdict(), id: S.specId }), () => currentHandoff().out?.contractDigest ?? null,
+  value => { setHostAvailability(value); void refreshStatus(); }).catch(e => toast(String(e)));
 window.addEventListener('hashchange', () => {
   const id = specFromHash(window.location.hash);
   if (!id) return void (S.shell === 'spec' && newCheck());

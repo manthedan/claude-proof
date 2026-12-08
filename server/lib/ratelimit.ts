@@ -1,8 +1,21 @@
+import { isIPv6 } from 'node:net';
 import type { IncomingHttpHeaders } from 'node:http';
 
 export function envInt(name: string, fallback: number) {
   const n = Number.parseInt(process.env[name] ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function quotaKey(key: string) {
+  const address = key.split('%', 1)[0];
+  if (!isIPv6(address)) return key;
+  // URL parsing canonicalizes zero compression and dotted IPv4 suffixes.
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  if (canonical.startsWith('::ffff:') && /^::ffff:[a-f0-9]+:[a-f0-9]+$/.test(canonical)) return canonical;
+  const [head, tail] = canonical.split('::');
+  const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const words = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+  return words.slice(0, 4).join(':') + '::/64';
 }
 
 export function createRateLimiter({ limit = 20, windowMs = 60_000, now = Date.now, maxKeys = 5000 } = {}) {
@@ -17,25 +30,25 @@ export function createRateLimiter({ limit = 20, windowMs = 60_000, now = Date.no
       prune(list, t);
       if (!list.length) hits.delete(key);
     }
-    const target = Math.min(cap - 1, Math.floor(cap * 0.9));
-    for (const key of hits.keys()) {
-      if (hits.size <= target) break;
-      hits.delete(key);
-    }
+
   };
   return {
     limit, windowMs,
-    check(key: string) {
+    check(key: string, units = 1) {
+      key = quotaKey(key);
       const t = now();
-      if (hits.size >= cap && !hits.has(key)) sweep(t);
+      if (hits.size >= cap && !hits.has(key)) {
+        sweep(t);
+        if (hits.size >= cap) return { ok: false, limit, remaining: 0, retryAfterMs: windowMs, resetMs: windowMs };
+      }
       const list = hits.get(key) ?? [];
       if (!hits.has(key)) hits.set(key, list);
       prune(list, t);
-      if (list.length >= limit) {
-        const retryAfterMs = Math.max(1, list[0] + windowMs - t);
+      if (list.length + units > limit) {
+        const retryAfterMs = Math.max(1, (list[Math.min(list.length - 1, list.length + units - limit - 1)] ?? t) + windowMs - t);
         return { ok: false, limit, remaining: 0, retryAfterMs, resetMs: retryAfterMs };
       }
-      list.push(t);
+      for (let i = 0; i < units; i++) list.push(t);
       return { ok: true, limit, remaining: limit - list.length, retryAfterMs: 0, resetMs: list[0] + windowMs - t };
     },
     size: () => hits.size,

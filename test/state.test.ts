@@ -65,6 +65,14 @@ after(() => {
 
 const deferred = () => Promise.withResolvers<Response>();
 
+test('saving another import keeps host models out of localStorage', () => {
+  loadIRJson(JSON.stringify(getPreset('payments')), true);
+  const host = S.specId;
+  loadIRJson(JSON.stringify(getPreset('iam')));
+  assert.notEqual(S.specId, host);
+  assert.deepEqual(JSON.parse(localStorage.getItem(STORE_KEY)!).map((r: { id: string }) => r.id), [S.specId]);
+});
+
 test('uniqueId never infinite-loops on 48-char duplicate IDs and stays within 48 chars', () => {
   const longBase = `custom_${'a'.repeat(41)}`;
   assert.equal(longBase.length, 48);
@@ -301,4 +309,33 @@ test('boot isolates each restored entry and merges server records over the built
   // A server that is unreachable or returns nonsense leaves the built-ins in place.
   assert.deepEqual(mergeCatalog(builtInCatalog, undefined).map((c) => c.id), builtInCatalog.map((c) => c.id));
   assert.deepEqual(mergeCatalog(builtInCatalog, [{ id: 'iam', get ir() { throw new Error('boom'); } }]).map((c) => c.id), builtInCatalog.map((c) => c.id));
+});
+
+test('spec notes distinguish bounded action coverage and enabled one-state loops', async () => {
+  const { reachabilityNotes } = await import('../public/src/view-spec.ts');
+  const { normalizeIR } = await import('../shared/ir.ts');
+  const { verify } = await import('../shared/solver.ts');
+  const ir = normalizeIR({ vars: [{ name: 'n', type: 'int', min: 0, max: 4, init: 0 }],
+    actions: [{ id: 'advance', guardExpr: 'n < 4', effects: [{ var: 'n', expr: 'n+1' }] },
+      { id: 'wait', guardExpr: 'n == 4', effects: [{ var: 'n', expr: 'n' }] }],
+    invariants: [{ id: 'safe', expr: 'n >= 0' }] }) as import('../shared/types.ts').IR;
+  const bounded = verify(ir, { depth: 1 });
+  assert.ok(bounded.ok);
+  assert.match(reachabilityNotes(ir, bounded).join(' '), /within the explored horizon/);
+  ir.actions[0].effects[0].expr = 'n';
+  const loop = verify(ir);
+  assert.ok(loop.ok && loop.statesExplored === 1 && loop.transitions > 0);
+  assert.doesNotMatch(reachabilityNotes(ir, loop).join(' '), /Nothing can happen/);
+});
+
+test('parallel self-loop lanes have distinct endpoints and curves', async t => {
+  const { layoutMap } = await import('../public/src/view-system-map.ts');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+  const diagram = { entities: [{ id: 'system', label: 'System', role: '', vars: [] }],
+    edges: S.ir!.actions.slice(0, 2).map(a => ({ actionId: a.id, label: a.id, from: 'system', to: 'system', kind: 'flow' as const })) };
+  for (const width of [320, 960]) {
+    const [first, second] = layoutMap(diagram, width).edges;
+    for (const at of [0, 0.5, 1]) assert.notDeepEqual(first.geo.at(at), second.geo.at(at));
+  }
 });
