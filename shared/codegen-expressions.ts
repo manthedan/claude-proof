@@ -99,6 +99,25 @@ const z3And = (...parts: (string | null)[]) => {
 
 export function toZ3(src: string, ir: IR) {
   const ref = referenceEmitter(ir, 'p', 'act');
+  const kindOf = classify(ir);
+  const intParams = new Map(ir.params.filter(p => p.type === 'int').map(p => [p.name, p]));
+  const integerLiteral = (n: Expression) => {
+    if (n.t !== 'num') return null;
+    const raw = n.raw ?? String(n.v);
+    return /^-?[0-9]+$/.test(raw) ? BigInt(raw) : null;
+  };
+  const isInteger = (n: Expression): boolean => {
+    if (n.t === 'num') return integerLiteral(n) !== null;
+    if (n.t === 'id') {
+      const k = kindOf(n.name);
+      return 'v' in k ? k.v.type === 'int' : k.kind === 'param' && intParams.has(n.name);
+    }
+    if (n.t === 'un') return n.op === '-' && isInteger(n.a);
+    if (n.t === 'bin') return ['+', '-', '*', '%'].includes(n.op) && isInteger(n.a) && isInteger(n.b);
+    if (n.t === 'cond') return isInteger(n.a) && isInteger(n.b);
+    if (n.t !== 'call') return false;
+    return n.fn === 'ceil' || n.fn === 'floor' || (n.fn === 'if' ? n.args.slice(1) : n.args).every(isInteger);
+  };
   const e = (n: Expression): { code: string; def: string | null } => {
     if (n.t === 'num') return { code: numericLiteral(n, 'RealVal'), def: null };
     if (n.t === 'bool') return { code: `BoolVal(${n.v ? 'True' : 'False'})`, def: null };
@@ -121,6 +140,22 @@ export function toZ3(src: string, ir: IR) {
         const [c, a, b] = (n.t === 'cond' ? [n.c, n.a, n.b] : n.args).map(e);
         const branchDef = a.def || b.def ? `If(${unwrap(c.code)}, ${a.def ?? 'True'}, ${b.def ?? 'True'})` : null;
         return { code: `_ite(${unwrap(c.code)}, ${unwrap(a.code)}, ${unwrap(b.code)})`, def: z3And(c.def, branchDef) };
+      }
+      if (n.fn === 'floor' || n.fn === 'ceil') {
+        let num = n.args[0], denominator = 1n;
+        while (num.t === 'bin' && num.op === '/') {
+          const p = num.b.t === 'id' ? intParams.get(num.b.name) : undefined;
+          const divisor = p && p.min > 0 ? BigInt(p.value) : integerLiteral(num.b);
+          if (divisor === null || divisor <= 0n) break;
+          denominator *= divisor;
+          num = num.a;
+        }
+        if (num !== n.args[0] && isInteger(num)) {
+          const numerator = e(num);
+          const z = `_z(${unwrap(numerator.code)})`;
+          const dividend = n.fn === 'floor' ? z : `(${z} + ${denominator - 1n})`;
+          return { code: `(${dividend} / ${denominator})`, def: numerator.def };
+        }
       }
       const args = n.args.map(e);
       return { code: `_${n.fn}(${args.map((x) => unwrap(x.code)).join(', ')})`, def: z3And(...args.map((x) => x.def)) };

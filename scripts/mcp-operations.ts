@@ -78,13 +78,13 @@ function compactSteps(source: Failures[number]['trace']['steps']) {
 
 function traceOutput(failures: Failures, scenarios: Scenario[] | undefined, compact: boolean) {
   if (!compact) return { brokenInvariants: failures, ...(scenarios ? { scenarioResults: scenarios } : {}) };
-  const seen = new Map<string, { sameTraceAs: string; scenarioIndex?: number }>();
+  const seen = new Map<string, { sameTraceAs: string; invariantId: string; scenarioIndex?: number }>();
   const format = (items: Failures, label: string, index?: number) => items.map(({ id, name, trace }) => {
     const { init, steps } = compactSteps(trace.steps);
-    const key = JSON.stringify([id, init, steps]);
+    const key = JSON.stringify([init, steps]);
     const previous = seen.get(key);
     if (previous) return { id, name, ...previous, assign: trace.assign };
-    seen.set(key, { sameTraceAs: label, ...(index === undefined ? {} : { scenarioIndex: index }) });
+    seen.set(key, { sameTraceAs: label, invariantId: id, ...(index === undefined ? {} : { scenarioIndex: index }) });
     return { id, name, trace: { init, steps, assign: trace.assign } };
   });
   return { brokenInvariants: format(failures, 'baseline'), ...(scenarios ? {
@@ -184,7 +184,11 @@ const operations = {
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
       ...(job && batch ? { scenarioNote: "Z3 verification covers the baseline only. Scenarios ran explicit BFS." } : {}),
       ...(receipt ? { z3: receipt } : {}),
-      depth: result.depth, invariants, warnings: args.compact === true ? warnings.filter(w => !diagnostics.some(d => d.code === w.code && d.message === w.message)) : warnings,
+      depth: result.depth, invariants: args.compact === true ? invariants.map(({ hinges, shortestCounterexample, ...item }) =>
+        item.status === 'proven'
+          ? { ...item, ...(hinges.length ? { hinges } : {}), ...(shortestCounterexample ? { shortestCounterexample } : {}) }
+          : { ...item, hinges, shortestCounterexample }) : invariants,
+      warnings: args.compact === true ? warnings.filter(w => !diagnostics.some(d => d.code === w.code && d.message === w.message)) : warnings,
       diagnostics: args.compact === true ? [...new Map(diagnostics.map(d => [JSON.stringify(d), d])).values()] : diagnostics,
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
       ...traceOutput(brokenInvariants(result), batch?.scenarioResults as Scenario[] | undefined, args.compact === true),

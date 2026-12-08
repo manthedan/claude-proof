@@ -40,7 +40,7 @@ def check_world_symbolic(world, deadline):
     solver.add(init(states[0]))
     found, found_errors, taint = {}, {}, []
     evaluated = {iid for iid, _ in STATE_INVARIANTS}
-    saw_terminal = saw_transition = range_clipped = False
+    saw_terminal = saw_transition = range_clipped = exhausted_early = False
 
     def ask(cond):
         rem = deadline - time.monotonic()
@@ -62,29 +62,41 @@ def check_world_symbolic(world, deadline):
 
         return {"actions": [NAMES[val(a)] for a in acts[:upto]], "final": {n: show(n, val(t)) for n, t in states[upto].items()}}
 
-    def probe(iid, holds, args, upto, when=None):
-        defined = INV_DEFINED[iid](*args) if iid in INV_DEFINED else None
+    def probe(group, args, upto, when=None):
+        candidates = []
         scope = [] if when is None else [when]
-        if iid not in found:
-            m = ask(And(*scope, *([] if defined is None else [defined]), Not(holds(*args))))
-            if m is not None:
-                found[iid] = witness(m, upto)
-        if defined is not None and iid not in found_errors:
-            m = ask(And(*scope, Not(defined)))
-            if m is not None:
-                found_errors[iid] = witness(m, upto)
-                taint.append("invariant %s cannot be evaluated" % iid)
+        for iid, holds in group:
+            defined = INV_DEFINED[iid](*args) if iid in INV_DEFINED else None
+            if iid not in found:
+                candidates.append((iid, False, And(*scope, *([] if defined is None else [defined]), Not(holds(*args)))))
+            if defined is not None and iid not in found_errors:
+                candidates.append((iid, True, And(*scope, Not(defined))))
+        while candidates:
+            m = ask(Or([cond for _, _, cond in candidates]))
+            if m is None:
+                break
+            remaining = []
+            for iid, is_error, cond in candidates:
+                if is_true(m.evaluate(cond, model_completion=True)):
+                    (found_errors if is_error else found)[iid] = witness(m, upto)
+                    if is_error:
+                        taint.append("invariant %s cannot be evaluated" % iid)
+                else:
+                    remaining.append((iid, is_error, cond))
+            candidates = remaining
 
     for k in range(DEPTH + 1):
-        for aid, faults in ACTION_FAULTS:
-            if not taint and ask(faults(states[k])) is not None:
+        if ACTION_FAULTS and not taint:
+            faults = [(aid, f(states[k])) for aid, f in ACTION_FAULTS]
+            m = ask(Or([cond for _, cond in faults]))
+            if m is not None:
+                aid = next(aid for aid, cond in faults if is_true(m.evaluate(cond, model_completion=True)))
                 taint.append("action %s cannot be evaluated" % aid)
         if not range_clipped and ACTION_CLIPS and ask(Or(BoolVal(False), *[c(states[k]) for _, c in ACTION_CLIPS])) is not None:
             range_clipped = True
-        for iid, holds in STATE_INVARIANTS:
-            probe(iid, holds, (states[k],), k)
-        for iid, holds in TERMINAL_INVARIANTS:
-            probe(iid, holds, (states[k],), k, is_terminal(states[k]))
+        probe(STATE_INVARIANTS, (states[k],), k)
+        if TERMINAL_INVARIANTS:
+            probe(TERMINAL_INVARIANTS, (states[k],), k, is_terminal(states[k]))
         if TERMINAL_INVARIANTS and not saw_terminal and (
             any(iid in found or iid in found_errors for iid, _ in TERMINAL_INVARIANTS) or ask(is_terminal(states[k])) is not None
         ):
@@ -95,15 +107,18 @@ def check_world_symbolic(world, deadline):
         states.append(new_state(k + 1))
         acts.append(Int("action@" + str(k)))
         solver.add(trans(states[k], states[k + 1], acts[k]))
-        if STEP_INVARIANTS and not saw_transition and ask(BoolVal(True)) is not None:
+        if ask(BoolVal(True)) is None:
+            exhausted_early = True
+            break
+        if STEP_INVARIANTS and not saw_transition:
             saw_transition = True
             evaluated.update(iid for iid, _ in STEP_INVARIANTS)
-        for iid, holds in STEP_INVARIANTS:
-            probe(iid, holds, (states[k], states[k + 1], acts[k]), k + 1)
+        probe(STEP_INVARIANTS, (states[k], states[k + 1], acts[k]), k + 1)
     wk = tuple(world[k] for k in OPEN)
     return {
         "found": found, "errors": found_errors, "evaluated": evaluated, "truncated": False, "taint": taint,
-        "depth_limited": wk in DEPTH_LIMITED_WORLDS or wk in TRUNCATED_WORLDS, "range_clipped": range_clipped, "horizon": "recorded", "inductive": {},
+        "depth_limited": not exhausted_early and (wk in DEPTH_LIMITED_WORLDS or wk in TRUNCATED_WORLDS),
+        "range_clipped": range_clipped, "horizon": "symbolic" if exhausted_early else "recorded", "inductive": {},
     }
 
 def check_world_kinduction(world, bmc_run, deadline, max_k=INDUCTIVE_MAX_K, per_check_ms=INDUCTIVE_CHECK_MS):
@@ -330,7 +345,7 @@ def classify(runs):
     return verdicts
 
 
-def consistent(verdict, expected, proved_ind=False, iid=None):
+def consistent(verdict, expected, independent=False, iid=None):
     """Only accept stronger conclusions when their assumptions and domains are fully covered."""
     if verdict == expected:
         return True
@@ -338,10 +353,10 @@ def consistent(verdict, expected, proved_ind=False, iid=None):
         return False
     clean = not RANGE_CLIPPED_WORLDS
     if expected == "broken":
-        return verdict == "ambiguous" and iid in PARTIALLY_BROKEN and proved_ind and clean
+        return verdict == "ambiguous" and iid in PARTIALLY_BROKEN and independent and clean
     if expected == "bounded":
-        return verdict in ("proven", "ambiguous") and clean and (not TRUNCATED_WORLDS or proved_ind)
-    return expected == "incomplete" and (verdict in ("bounded", "broken") or (verdict in ("proven", "ambiguous") and proved_ind and clean))
+        return verdict in ("proven", "ambiguous") and clean and (not TRUNCATED_WORLDS or independent)
+    return expected == "incomplete" and (verdict in ("bounded", "broken") or (verdict in ("proven", "ambiguous") and independent and clean))
 
 def main():
     force_ind = "--inductive" in sys.argv
@@ -380,8 +395,13 @@ def main():
             hold = [r for r in runs if iid not in r["found"] and iid not in r["errors"]]
             if hold and all(iid in r["inductive"] for r in hold):
                 ind_sum[iid] = max(r["inductive"][iid] for r in hold)
-    agrees = all(consistent(verdicts[iid], EXPECTED[iid], iid in ind_sum, iid) for iid in EXPECTED)
-    stronger = sorted(iid for iid in EXPECTED if verdicts[iid] != EXPECTED[iid] and consistent(verdicts[iid], EXPECTED[iid], iid in ind_sum, iid))
+    def agrees_with_record(iid):
+        holding = [r for r in runs if iid not in r["found"] and iid not in r["errors"]]
+        independent = bool(holding) and all(iid in r["inductive"] or r["horizon"] == "symbolic" for r in holding)
+        return consistent(verdicts[iid], EXPECTED[iid], independent, iid)
+
+    agrees = all(agrees_with_record(iid) for iid in EXPECTED)
+    stronger = sorted(iid for iid in EXPECTED if verdicts[iid] != EXPECTED[iid] and agrees_with_record(iid))
     print()
     for iid, verdict in verdicts.items():
         mark = "ok" if verdict == EXPECTED[iid] else "ok (stronger than the recorded %s)" % EXPECTED[iid] if iid in stronger else "MISMATCH (explicit-state solver said %s)" % EXPECTED[iid]

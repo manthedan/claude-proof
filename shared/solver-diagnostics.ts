@@ -244,7 +244,7 @@ export function checkVacuity(ir: IR, opts: VerifyOptions = {}) {
     for (const a of ir.assumptions) {
       if (a.defaultState === 'unknown' && res.branchOn.includes(a.id) && used.get(a.id) && !hinged.has(a.id)) {
         push('warning', 'non_hinging_assumption', `assumption:${a.id}`,
-          `Open assumption "${a.id}" is referenced in the model, but changes zero invariant verdicts across exhaustive exploration.`);
+          `Open assumption "${a.id}" does not change any invariant verdict across exhaustive exploration. It may still affect reachable states or computed values. Use must_reach to check a specific outcome.`);
       }
     }
   }

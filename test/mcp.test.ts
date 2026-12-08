@@ -8,6 +8,7 @@ import { MAX_SPEC_CHARS } from '../server/lib/formalize.ts';
 import { fixedOverrides, getPreset } from '../shared/presets/index.ts';
 import { getStressCase } from '../evals/stress-cases.ts';
 import { findPython } from '../scripts/python-env.ts';
+import { z3TimeoutMessage } from '../scripts/z3-runner.ts';
 import { parseToolPayload, ROOT, SERVER_PATH } from './mcp-test-helpers.ts';
 
 test('MCP server handles initialize, notifications, tools/list, and unknown methods', async () => {
@@ -532,4 +533,28 @@ test('compact MCP gate, reachability and probes retain replay information', asyn
   assert.equal(verified.z3.invariants, undefined);
   assert.ok(verified.diagnostics.some((d: any) => d.code === 'dead_action' && d.target === 'action:unlock'));
   assert.ok(!verified.warnings.some((w: any) => w.actionId === 'unlock'));
+});
+
+test('timeout advice reflects the number of worlds', () => {
+  assert.match(z3TimeoutMessage(1000, 2), /settling open questions/);
+  assert.match(z3TimeoutMessage(1000, 1), /reducing depth/);
+  assert.doesNotMatch(z3TimeoutMessage(1000, 1), /open questions/);
+});
+
+test('compact verification identifies the earlier invariant within a scenario', async () => {
+  const ir = { title: 'Parameterized bound', vars: [{ name: 'x', type: 'int', min: 0, max: 2, init: 0 }],
+    params: [{ name: 'limit', type: 'int', min: 0, max: 2, value: 2 }],
+    actions: [{ id: 'advance', guardExpr: 'x < 2', effects: [{ var: 'x', expr: 'x + 1' }] }],
+    invariants: ['first', 'second'].map(id => ({ id, kind: 'state', expr: 'x <= limit' })) };
+  const result = parseToolPayload(await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'verify_ir', arguments: { ir, compact: true, scenarios: [{ label: 'strict', params: { limit: 1 } }] } } }));
+  for (const inv of result.invariants) {
+    assert.equal(inv.status, 'proven');
+    assert.ok(!('hinges' in inv) && !('shortestCounterexample' in inv));
+  }
+  const [first, second] = result.scenarioResults[0].brokenInvariants;
+  assert.ok(first.trace);
+  assert.equal(second.sameTraceAs, 'strict');
+  assert.equal(second.scenarioIndex, 0);
+  assert.equal(second.invariantId, first.id);
 });

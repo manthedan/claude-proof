@@ -10,8 +10,9 @@ import { reconcile, type BackendResult, type ReconcileVerdict } from '../shared/
 export const MCP_Z3_TIMEOUT_MS = Z3_SYMBOLIC_BUDGET_S * 1000 + 10_000;
 
 export function z3TimeoutMessage(timeout: number, worlds?: number) {
-  const scope = worlds === undefined ? '' : ` across ${worlds} open world${worlds === 1 ? '' : 's'}`;
-  return `Z3 timed out after ${timeout / 1000}s${scope} — try settling open questions first.`;
+  const scope = worlds === undefined ? '' : ` across ${worlds} world${worlds === 1 ? '' : 's'}`;
+  const advice = worlds !== undefined && worlds > 1 ? 'try settling open questions first' : 'try reducing depth or simplifying nested arithmetic or the state space';
+  return `Z3 timed out after ${timeout / 1000}s${scope} — ${advice}.`;
 }
 
 export interface Z3Out {
