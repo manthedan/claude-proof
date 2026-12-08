@@ -10,6 +10,7 @@ import {
   askPlain, selectGuarantee, hasZ3Disagreement, setPage, activeZ3,
 } from './state.ts';
 
+let language: 'python' | 'typescript' = 'python';
 let handoffCache: { key: string | null; out: ReturnType<typeof generateHandoff> | null; error: string | null } = { key: null, out: null, error: null };
 let shown: string | null = null, handoffShown: string | null = null;
 
@@ -228,9 +229,9 @@ export function nextStep(result: { counts?: Partial<Record<Verdict, number>>; de
 
 export function currentHandoff() {
   const omitted = omittedFrom(S.compiled), auditWarnings = collectAuditWarnings(S.provenance);
-  const key = JSON.stringify([activeIR(), S.base, S.provenance, omitted]);
+  const key = JSON.stringify([language, activeIR(), S.base, S.provenance, omitted]);
   if (handoffCache.key !== key) {
-    try { handoffCache = { key, out: generateHandoff(activeIR(), { omittedSentences: omitted, auditWarnings, provenance: S.provenance, baseline: S.base }), error: null }; }
+    try { handoffCache = { key, out: generateHandoff(activeIR(), { language, omittedSentences: omitted, auditWarnings, provenance: S.provenance, baseline: S.base }), error: null }; }
     catch (e) { handoffCache = { key, out: null, error: e instanceof Error ? e.message : String(e) }; }
   }
   return handoffCache;
@@ -246,7 +247,7 @@ function handoff() {
   const viewBtn = (mode: string, label: string) => btn(label, () => setHandoffView(mode), { class: ['seg-b', S.handoffView === mode && 'on'], 'aria-pressed': String(S.handoffView === mode), data: { view: mode } });
   const cmdBlock = (label: string, text: string, what: string) => h('div', { class: 'cmd' }, h('pre', { class: 'formal' }, h('code', { text })), lk(label, () => copy(text, what)));
   const z3Conflict = hasZ3Disagreement(), handoffReady = out.hardened && !z3Conflict, z3 = activeZ3();
-  const prompt = z3Conflict && out.hardened ? Z3_CONFLICT_PROMPT : out.prompt, tally = out.problems, said = problemLines(tally);
+  const prompt = z3Conflict && out.hardened ? Z3_CONFLICT_PROMPT.replace('pytest test_model.py', language === 'python' ? 'pytest test_model.py' : 'node --test test_model.test.ts') : out.prompt, tally = out.problems, said = problemLines(tally);
   const untested = said.untested ? h('p', { class: 'aside-note', id: 'handoffUntested' }, said.untested, ' ', lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null;
   const copyPrompt = () => lk('Copy prompt for Claude Code', () => copy(prompt, 'Prompt'), { id: 'copyPrompt', data: { hardened: String(handoffReady) } });
   const ks = (z3?.agrees ? z3.invariants : []).map((v) => v.inductiveK), k = ks.length && ks.every((x) => x !== null) ? Math.max(...ks.map(Number)) : null;
@@ -271,6 +272,14 @@ function handoff() {
         })),
     untested,
     z3Note,
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Handoff language' }, (['python', 'typescript'] as const).map(lang =>
+      btn(lang === 'python' ? 'Python' : 'TypeScript', () => {
+        language = lang;
+        if (S.handoffTab.startsWith('test_model')) setHandoffTab(lang === 'python' ? 'test_model.py' : 'test_model.test.ts');
+        else if (S.handoffTab.startsWith('sut_adapter')) setHandoffTab(lang === 'python' ? 'sut_adapter.py' : 'sut_adapter.ts');
+        renderOverlay();
+      }, { class: ['seg-b', lang === language && 'on'], 'aria-pressed': String(lang === language) }))),
+
     h('div', { class: 'filebar' },
       h('div', { class: 'tabs', id: 'fileTabs', role: 'tablist', 'aria-label': 'Files' }, out.files.map((f) => tab(f.name, !mcp && f.name === file.name)), tab(MCP_TAB, mcp)),
       h('div', { class: 'file-actions' }, mcp ? copyPrompt() : [
@@ -284,9 +293,9 @@ function handoff() {
         copyPrompt(),
       ])),
     mcp ? h('div', { class: 'setup', id: 'mcpSetup' },
-      h('h2', null, 'Run the exported checks'), h('p', null, 'From the folder that holds the four files:'), cmdBlock('Copy command', RUN_COMMAND, 'Command'),
-      h('p', { class: 'callout', id: 'adapterNote', role: 'note' }, h('b', null, 'Not wired to your code yet. '), h('code', { text: 'pytest test_model.py' }), ' passes against ',
-        h('code', { text: 'ReferenceModel' }), ' out of the box until you wire your real service in ', h('code', { text: 'sut_adapter.py' }), '.'),
+      h('h2', null, 'Run the exported checks'), h('p', null, 'From the folder that holds the four files:'), cmdBlock('Copy command', language === 'typescript' ? 'node --test test_model.test.ts' : RUN_COMMAND, 'Command'),
+      h('p', { class: 'callout', id: 'adapterNote', role: 'note' }, h('b', null, 'Not wired to your code yet. '), h('code', { text: language === 'typescript' ? 'node --test test_model.test.ts' : 'pytest test_model.py' }), ' passes against ',
+        h('code', { text: 'ReferenceModel' }), ' out of the box until you wire your real service in ', h('code', { text: out.files[3].name }), '.'),
       h('h2', null, 'Claude Interactive Connector'),
       h('p', null, 'Connect Claude.ai or Claude Desktop to ', h('code', { text: 'https://<your-host>/mcp' }), '.'),
       h('p', null, 'Ask Claude to author the IR and open the workbench using your subscription.'),

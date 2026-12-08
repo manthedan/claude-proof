@@ -65,6 +65,28 @@ function brokenInvariants(result: CheckedModel) {
   });
 }
 
+type Failures = ReturnType<typeof brokenInvariants>;
+interface Scenario { label: string; brokenInvariants: Failures }
+
+function traceOutput(failures: Failures, scenarios: Scenario[] | undefined, compact: boolean) {
+  if (!compact) return { brokenInvariants: failures, ...(scenarios ? { scenarioResults: scenarios } : {}) };
+  const seen = new Map<string, { sameTraceAs: string; scenarioIndex?: number }>();
+  const format = (items: Failures, label: string, index?: number) => items.map(({ id, name, trace }) => {
+    const init = trace.steps[0].state;
+    const steps = trace.steps.slice(1).map(({ index: step, actionId: action, state }, i) => ({
+      step, action, changes: Object.fromEntries(Object.entries(state).filter(([k,v]) => v !== trace.steps[i].state[k])),
+    }));
+    const key = JSON.stringify([id, init, steps]);
+    const previous = seen.get(key);
+    if (previous) return { id, name, ...previous, assign: trace.assign };
+    seen.set(key, { sameTraceAs: label, ...(index === undefined ? {} : { scenarioIndex: index }) });
+    return { id, name, trace: { init, steps, assign: trace.assign } };
+  });
+  return { brokenInvariants: format(failures, 'baseline'), ...(scenarios ? {
+    scenarioResults: scenarios.map((s,i) => ({ ...s, brokenInvariants: format(s.brokenInvariants, s.label, i) })),
+  } : {}) };
+}
+
 function deadActionWarnings(result: CheckedModel, blockingTargets: string[] = []) {
   return result.actionStats.filter(a => !a.enabled && !blockingTargets.includes(`action:${a.id}`)).map(a => ({
     code: 'dead_action_under_default_params', actionId: a.id,
@@ -144,8 +166,7 @@ const operations = {
       ...(receipt ? { z3: receipt } : {}),
       depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
-      brokenInvariants: brokenInvariants(result),
-      ...(batch ? { scenarioResults: batch.scenarioResults } : {}),
+      ...traceOutput(brokenInvariants(result), batch?.scenarioResults as Scenario[] | undefined, args.compact === true),
       ...(job?.ok && result.exhaustive && job.invariants.every(i => i.basis === 'exhaustive') && !Object.keys(job.inductive).length
         ? { z3Note: 'Explicit state space was exhausted completely across all reachable states, so k-induction was unnecessary.' } : {}),
       ...(reconciliation ? { reconciliation } : {}),
@@ -166,7 +187,9 @@ const operations = {
   },
   generate_handoff: (prep, args) => {
     const omitted = strList(args.omittedSentences);
-    const h = generateHandoff(prep.ir, { omittedSentences: omitted, provenance: prep.provenance, baseline: prep.base });
+    const language = args.language ?? 'python';
+    if (language !== 'python' && language !== 'typescript') return { ok: false, error: 'Unknown handoff language.' };
+    const h = generateHandoff(prep.ir, { language, omittedSentences: omitted, provenance: prep.provenance, baseline: prep.base });
     return { ok: true, hardened: h.hardened, contractDigest: h.contractDigest, contractDigestShort: h.contractDigestShort, files: Object.fromEntries(h.files.map((f) => [f.name, f.content])) };
   },
   must_reach: (prep, args) => {

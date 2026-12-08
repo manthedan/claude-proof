@@ -492,6 +492,14 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         must(t !== 'Run & MCP' || /claude mcp add claude-proof -- npm run mcp[^]*"mcpServers"/.test(await txt('#mcpSetup')), 'Run & MCP lacks the copy-paste Claude Code setup');
         await check(`smoke:handoff:${t}`);
       }
+      await ev(`__v.qa('[aria-label="Handoff language"] button').find(b => b.textContent === 'TypeScript').click()`);
+      for (const [name, marker] of [['test_model.test.ts', '// CONTRACT_SHA256:'], ['sut_adapter.ts', 'class SystemUnderTest']]) {
+        await ev(`__v.q('#fileTabs [data-file="${name}"]').click()`);
+        must((await txt('#viewer')).includes(marker), `Missing TypeScript preview for ${name}`);
+        await check(`smoke:handoff:${name}`);
+      }
+      await ev(`__v.qa('[aria-label="Handoff language"] button').find(b => b.textContent === 'Python').click()`);
+      await ev(`__v.q('#fileTabs [data-file="SPEC.md"]').click()`);
       for (const view of ['markdown', 'rendered']) {
         await ev(`__v.q('.seg-b[data-view="${view}"]')?.click()`);
         await check(`smoke:handoff:view:${view}`);

@@ -13,6 +13,10 @@ Save the specId returned by gate_spec. Pass it in place of ir on subsequent call
 
 To compare configurations in one call, pass verify_ir a specId and up to 12 scenarios, each with a label and optional params and assumptions. Each scenario inherits the top-level settings. scenarioResults includes the shortest observed failing trace for each violated invariant.
 
+For smaller replies, set verify_ir compact: true. Each trace gives the initial state and per-action changes. Repeated scenario traces reference the first occurrence.
+Remote HTTP compute has a 12s deadline per tool call and an 8s faithfulness probe budget. Plan for up to 80,000 states per world, depth <= 40, 12 scenarios per call, and 8 batch messages.
+For generate_handoff, language: 'python' (default) emits pytest and Hypothesis tests. Choose language: 'typescript' for a Node 24 contract runnable with node --test test_model.test.ts.
+
 ## Top-Level Fields
 
 - \`title\` (required string), \`id\` (slug), \`domain\`, \`summary\`, \`depth\` (BFS bound \`1..40\`, default \`10\`).

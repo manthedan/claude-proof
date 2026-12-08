@@ -203,10 +203,10 @@ export const utf8ToBase64 = (text: string): string => btoa(Array.from(new TextEn
 export const base64ToUtf8 = (b64: string): string => new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
 
 export function extractContractDigestHeader(src: string): { ok: true; recordedDigest: string; bodyWithoutHeader: string } | { ok: false; reason: string } {
-  const lines = src.replace(/\r\n/g, '\n').split('\n'), idxs = lines.flatMap((line, i) => (/^# CONTRACT_SHA256:/.test(line) ? [i] : []));
-  if (idxs.length !== 1 || idxs[0] !== 0) return { ok: false, reason: 'test_model.py must have a single # CONTRACT_SHA256 header on line 1.' };
-  const m = /^# CONTRACT_SHA256: ([0-9a-f]{64})$/.exec(lines[0]);
-  return m ? { ok: true, recordedDigest: m[1], bodyWithoutHeader: lines.slice(1).join('\n') } : { ok: false, reason: 'test_model.py line 1 does not match "# CONTRACT_SHA256: <64-hex>".' };
+  const lines = src.replace(/\r\n/g, '\n').split('\n'), idxs = lines.flatMap((line, i) => (/^(?:#|\/\/) CONTRACT_SHA256:/.test(line) ? [i] : []));
+  if (idxs.length !== 1 || idxs[0] !== 0) return { ok: false, reason: 'The locked test must have a single CONTRACT_SHA256 header on line 1.' };
+  const m = /^(?:#|\/\/) CONTRACT_SHA256: ([0-9a-f]{64})$/.exec(lines[0]);
+  return m ? { ok: true, recordedDigest: m[1], bodyWithoutHeader: lines.slice(1).join('\n') } : { ok: false, reason: 'The CONTRACT_SHA256 header requires a 64-hex digest.' };
 }
 
 export function contractStatementLock(ir: IR) {

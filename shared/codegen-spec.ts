@@ -10,7 +10,7 @@ export interface BaseSnapshot {
   violations: Record<string, boolean[][]>; status: Record<string, Verdict>; lock: ReturnType<typeof contractStatementLock>;
 }
 /** `baseline` is the spec as first loaded; when the live values differ from it, SPEC.md drops the authored summary that described the old ones. */
-export interface HandoffOptions extends VerifyOptions { omittedSentences?: string[]; auditWarnings?: string[]; provenance?: HandoffProvenance | null; baseline?: IR | null }
+export interface HandoffOptions extends VerifyOptions { language?: 'python' | 'typescript'; omittedSentences?: string[]; auditWarnings?: string[]; provenance?: HandoffProvenance | null; baseline?: IR | null }
 
 const STATUS_WORD: Record<Verdict, string> = { proven: 'PROVEN', bounded: 'BOUNDED', broken: 'BROKEN', ambiguous: 'AMBIGUOUS', error: 'ERROR', incomplete: 'INCOMPLETE' };
 const BLOCKING_VACUITY = new Set(['vacuous_invariant', 'dead_model']);
@@ -225,6 +225,11 @@ function describeCounterexampleLead(
   return `Shortest violating run (${steps}):`;
 }
 
+export function handoffText(text: string, language?: HandoffOptions['language']) {
+  return language === 'typescript' ? text.replaceAll('pytest test_model.py', 'node --test test_model.test.ts')
+    .replaceAll('test_model.py', 'test_model.test.ts').replaceAll('sut_adapter.py', 'sut_adapter.ts').replaceAll('# CONTRACT_SHA256', '// CONTRACT_SHA256') : text;
+}
+
 export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions, contractShort: string) {
   const { ir, result, vacuity, open, status } = baseSnap;
   const provenance = baseSnap.provenance ?? resolveHandoffProvenance(ir, opts);
@@ -257,10 +262,10 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
         : `**Status: HARDENED.** All ${result.invariants.length} invariants hold over ${boundPhrase(result)}.`
       : `**Status: NOT HARDENED.** ${describeOpenProblems(tally)}. ${result.counts.proven} of ${result.invariants.length} invariant${result.invariants.length === 1 ? '' : 's'} proven over ${boundPhrase(result)}. `
         + 'Resolve the items under "Open problems" before implementing.',
-    `\nContract digest: \`${contractShort}\` (locks both \`SPEC.md\` and \`test_model.py\` — rules, resolved assumptions, variables, parameters, actions, invariants, and test harness).\n\n`
+    handoffText(`\nContract digest: \`${contractShort}\` (locks both \`SPEC.md\` and \`test_model.py\` — rules, resolved assumptions, variables, parameters, actions, invariants, and test harness).\n\n`
       + 'Checked by Claude Proof: the rules below were compiled to a transition system and model-checked by explicit-state breadth-first search. '
       + '`model_z3.py` re-checks the same model with Z3, `test_model.py` is the locked executable contract test suite, '
-      + 'and `sut_adapter.py` is the editable adapter where you plug in your implementation.\n',
+      + 'and `sut_adapter.py` is the editable adapter where you plug in your implementation.\n', opts.language),
     '## 1. Rules', '',
     ...ir.sourceClauses.flatMap((c, i) => [
       `${i + 1}. **[${mdLine(c.id)}]** ${mdLine(renderClause(ir, c.text))}${clauseMark(c.id)}`,
@@ -369,12 +374,12 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
         + '1. Ask the spec owner the unanswered questions in section 2, or fix the rules that the counterexamples break.\n'
         + '2. Re-run Claude Proof until every invariant is proven, then regenerate this handoff.\n\n'
         + 'If you must start now, treat each counterexample in section 2 as a required regression test.'
-      : '1. Implement the actions in section 4 exactly: same guards, same effects, effects applied together.\n'
+      : handoffText('1. Implement the actions in section 4 exactly: same guards, same effects, effects applied together.\n'
         + '2. Keep `test_model.py` in the repository untouched (100% locked by `# CONTRACT_SHA256`). '
         + 'Point `SystemUnderTest` in `sut_adapter.py` at an adapter around your real implementation and run `pytest test_model.py`. '
         + 'The state machine drives random action sequences and asserts every invariant.\n'
         + '3. Run `python model_z3.py` to re-prove the invariants independently with Z3 (bounded BMC + sound `k`-induction) whenever a rule or parameter changes.\n'
-        + '4. Never weaken an invariant or edit `test_model.py` to make a test pass. If the implementation needs different behavior, change the rule in section 1, re-verify, and regenerate these files.',
+        + '4. Never weaken an invariant or edit `test_model.py` to make a test pass. If the implementation needs different behavior, change the rule in section 1, re-verify, and regenerate these files.', opts.language),
     ...(excludedCount > 0 ? ['', 'The rules in section 3 are not covered by any of the generated checks. Implement and test them separately.'] : []),
     '',
   );

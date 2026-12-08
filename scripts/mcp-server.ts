@@ -8,6 +8,7 @@ import { createSpecStore, specsDir as defaultSpecsDir } from '../server/lib/spec
 import {
   extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
 } from '../shared/codegen.ts';
+import { typescriptDeclarations } from '../shared/codegen-ts.ts';
 import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -46,17 +47,17 @@ const tool = (name: string, description: string, required: string[], properties:
 
 export const MCP_TOOLS = [
   tool('verify_ir', 'Validate and model-check a Claude Proof IR JSON; set useZ3: true to reconcile with Z3 k-induction.',
-    [], { ...source, ...verifyOpts, scenarios: arr(scenarioSchema, MAX_SCENARIOS), useZ3: b('Run Z3 (--inductive) and reconcile verdicts.') }),
+    [], { ...source, ...verifyOpts, compact: b('Return state changes per step and share identical scenario traces.'), scenarios: arr(scenarioSchema, MAX_SCENARIOS), useZ3: b('Run Z3 (--inductive) and reconcile verdicts.') }),
   tool('gate_spec', 'Run structural, coverage, parameter-faithfulness, unused-param, and vacuity gates on an IR JSON.',
     [], { ...source, sourceText: s('Optional English source text.'), ...verifyOpts }),
   tool('propose_fix', 'Deterministically search for the smallest verified rule edit that proves all invariants.',
     [], { ...source, ...verifyOpts }),
   tool('formalize_spec', 'Compile English spec using the server API key, or supply authored ir to check it locally. Supply exactly one of spec or ir.',
     [], { ir: IR_INPUT_SCHEMA, spec: s(`Plain-English spec (max ${MAX_SPEC_CHARS} chars).`), maxRepairs: n('0..4, default 2.'), checkFaithfulness: b(), includeDiagram: b() }),
-  tool('generate_handoff', 'Generate SPEC.md, model_z3.py, full-file-locked test_model.py, sut_adapter.py, and SHA-256 contractDigest.',
-    [], { ...source, ...verifyOpts, omittedSentences: arr(s()) }),
-  tool('verify_contract_digest', 'Cross-check SPEC.md and full-file-locked test_model.py against # CONTRACT_SHA256 and optional expectedDigest.',
-    ['specMd', 'testModelPy'], { specMd: s(), testModelPy: s(), expectedDigest: s('Optional 16-hex or 64-hex pinned digest.') }),
+  tool('generate_handoff', 'Generate SPEC.md, model_z3.py, a locked Python (default) or TypeScript contract, its editable adapter, and SHA-256 contractDigest.',
+    [], { ...source, ...verifyOpts, language: en(['python', 'typescript']), omittedSentences: arr(s()) }),
+  tool('verify_contract_digest', 'Cross-check SPEC.md and a locked Python or TypeScript test against CONTRACT_SHA256 and optional expectedDigest.',
+    ['specMd'], { specMd: s(), testModel: s(), testModelTs: s(), testModelPy: s(), expectedDigest: s('Optional 16-hex or 64-hex pinned digest.') }),
   tool('diff_specs', 'Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking. Supply irA or beforeSpecId, and irB or afterSpecId.',
     [], { beforeSpecId: s(), afterSpecId: s(), irA: IR_INPUT_SCHEMA, irB: IR_INPUT_SCHEMA, observableVars: arr(s()), ...verifyOpts }),
   tool('must_reach', 'Check existential reachability of a boolean state predicate via !(expr) safety duality.',
@@ -93,10 +94,10 @@ interface LockedContract {
   invariants?: { id: string; py: string }[];
 }
 
-export function verifyContractDigest(specMd: string, testModelPy: string, expectedDigestOpt?: string) {
+export function verifyContractDigest(specMd: string, testModel: string, expectedDigestOpt?: string) {
   const reasons: string[] = [];
   const req = (cond: unknown, msg: string) => { if (!cond) reasons.push(msg); };
-  const py = testModelPy.replace(/\r\n/g, '\n');
+  const model = testModel.replace(/\r\n/g, '\n');
   const pinned = typeof expectedDigestOpt === 'string' && expectedDigestOpt.trim().length > 0;
   const note = pinned ? undefined
     : 'Self-consistency check only: no expectedDigest was supplied. Pass expectedDigest from generate_handoff to pin these files against a prior handoff.';
@@ -106,27 +107,29 @@ export function verifyContractDigest(specMd: string, testModelPy: string, expect
     recordedDigest, computedDigest, specDigest, reasons: errs,
   });
 
-  const header = extractContractDigestHeader(py);
-  const b64 = /^CONTRACT_STATEMENTS_B64 = "([A-Za-z0-9+/=]+)"$/m.exec(py)?.[1];
-  const specSha = /^SPEC_MD_SHA256 = "([0-9a-f]{64})"$/m.exec(py)?.[1];
+  const header = extractContractDigestHeader(model);
+  const ts = model.startsWith('// CONTRACT_SHA256: ');
+  const filename = ts ? 'test_model.test.ts' : 'test_model.py';
+  const b64 = (ts ? /^const CONTRACT_STATEMENTS_B64 = "([A-Za-z0-9+/=]+)";$/m : /^CONTRACT_STATEMENTS_B64 = "([A-Za-z0-9+/=]+)"$/m).exec(model)?.[1];
+  const specSha = (ts ? /^const SPEC_MD_SHA256 = "([0-9a-f]{64})";$/m : /^SPEC_MD_SHA256 = "([0-9a-f]{64})"$/m).exec(model)?.[1];
   const specInfo = extractSpecDigest(specMd);
   if (!header.ok) reasons.push(header.reason);
-  req(b64, 'test_model.py is missing CONTRACT_STATEMENTS_B64.');
-  req(specSha, 'test_model.py is missing SPEC_MD_SHA256.');
+  req(b64, `${filename} is missing CONTRACT_STATEMENTS_B64.`);
+  req(specSha, `${filename} is missing SPEC_MD_SHA256.`);
   if (!specInfo.ok) reasons.push(specInfo.reason);
   if (reasons.length) return reply(false, header.ok ? header.recordedDigest : null, null, specInfo.ok ? specInfo.specDigest : null);
 
   const { recordedDigest, bodyWithoutHeader: body } = header as { ok: true; recordedDigest: string; bodyWithoutHeader: string };
   const { specDigest, canonicalSpec } = specInfo as { ok: true; specDigest: string; canonicalSpec: string };
-  let locked: LockedContract;
-  try { locked = JSON.parse(base64ToUtf8(b64!)) as LockedContract; }
+  let locked: LockedContract & Partial<Parameters<typeof typescriptDeclarations>[0]>;
+  try { locked = JSON.parse(base64ToUtf8(b64!)); }
   catch { return reply(false, recordedDigest, null, specDigest, ['CONTRACT_STATEMENTS_B64 does not decode to valid UTF-8 JSON.']); }
 
   const computedDigest = sha256Hex(body), computedSpec = sha256Hex(canonicalSpec);
-  req(computedDigest === recordedDigest, `CONTRACT_SHA256 mismatch: header ${recordedDigest} vs computed ${computedDigest} (test_model.py was modified).`);
+  req(computedDigest === recordedDigest, `CONTRACT_SHA256 mismatch: header ${recordedDigest} vs computed ${computedDigest} (${filename} was modified).`);
   req(computedSpec === specSha, `SPEC.md content mismatch: SPEC_MD_SHA256 ${specSha} vs ${computedSpec} (SPEC.md was modified).`);
   req(specDigest === computedDigest.slice(0, 16), `SPEC.md digest ${specDigest} does not match computed contract digest ${computedDigest.slice(0, 16)}.`);
-  req(specDigest === recordedDigest.slice(0, 16), `SPEC.md digest ${specDigest} does not match test_model.py ${recordedDigest.slice(0, 16)}.`);
+  req(specDigest === recordedDigest.slice(0, 16), `SPEC.md digest ${specDigest} does not match ${filename} ${recordedDigest.slice(0, 16)}.`);
 
   if (pinned) {
     const want = expectedDigestOpt!.trim().toLowerCase();
@@ -134,11 +137,19 @@ export function verifyContractDigest(specMd: string, testModelPy: string, expect
     else {
       const eq = (d: string) => (want.length === 64 ? d === want : d.startsWith(want));
       req(eq(computedDigest), `expectedDigest ${want} does not match computed digest ${computedDigest}.`);
-      req(eq(recordedDigest), `expectedDigest ${want} does not match test_model.py CONTRACT_SHA256 ${recordedDigest}.`);
+      req(eq(recordedDigest), `expectedDigest ${want} does not match ${filename} CONTRACT_SHA256 ${recordedDigest}.`);
       req(specDigest === want.slice(0, 16), `expectedDigest ${want.slice(0, 16)} does not match SPEC.md digest ${specDigest}.`);
     }
   }
 
+  if (ts) {
+    try {
+      for (const decl of typescriptDeclarations(locked as Parameters<typeof typescriptDeclarations>[0])) {
+        req(body.includes('\n' + decl + '\n'), 'TypeScript declarations differ from CONTRACT_STATEMENTS_B64.');
+      }
+    } catch { reasons.push('Malformed locked TypeScript statements.'); }
+    return reply(reasons.length === 0, recordedDigest, computedDigest, specDigest);
+  }
   if (Array.isArray(locked.params)) {
     const actual = parseLockedDict(body, 'PARAMS', 'param', /^"([^"]+)":\s*(True|False|-?\d+),?$/, (m) => [m[1], m[2]],
       new Set(locked.params.map((p) => p.name)), reasons);
@@ -294,8 +305,9 @@ const TOOL_HANDLERS: Record<string, Handler> = {
   },
   generate_handoff: withIr('generate_handoff'),
   verify_contract_digest(args) {
-    if (typeof args.specMd !== 'string' || typeof args.testModelPy !== 'string') return { ok: false, error: 'Both "specMd" and "testModelPy" strings are required.' };
-    return verifyContractDigest(args.specMd, args.testModelPy, typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
+    const model = args.testModelPy ?? args.testModelTs ?? args.testModel;
+    if (typeof args.specMd !== 'string' || typeof model !== 'string') return { ok: false, error: 'Supply specMd and a testModelPy, testModelTs, or testModel string.' };
+    return verifyContractDigest(args.specMd, model, typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
   },
   async diff_specs(args, ctx) {
     const prepA = await resolveIr(args, ctx, 'irA'), prepB = await resolveIr(args, ctx, 'irB');

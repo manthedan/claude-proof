@@ -1,9 +1,10 @@
 import type { CheckedModel, IR, Verdict, VerifyOptions } from './types.ts';
-import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance, tallyOpenProblems, claudeCodePrompt } from './codegen-spec.ts';
+import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, handoffText, isHardened, resolveHandoffProvenance, tallyOpenProblems, claudeCodePrompt } from './codegen-spec.ts';
 import { applyConfig, resolvedInits } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
 import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, header, oneLine, pyStr, pyVal } from './codegen-expressions.ts';
 import { renderPytestBody } from './codegen-hypothesis.ts';
+import { renderTypescriptBody, typescriptAdapter } from './codegen-ts.ts';
 import { renderZ3 } from './codegen-z3.ts';
 
 export { Z3_SYMBOLIC_BUDGET_S } from './codegen-z3.ts';
@@ -37,7 +38,7 @@ function snapshot(sourceIr: IR, opts: HandoffOptions) {
   const draftSpecMd = renderSpecMarkdown(baseSnap, opts, '0'.repeat(16));
   const specExtracted = extractSpecDigest(draftSpecMd);
   const specMdSha256 = sha256Hex(specExtracted.ok ? specExtracted.canonicalSpec : draftSpecMd);
-  const testModelBody = renderPytestBody(baseSnap, specMdSha256);
+  const testModelBody = opts.language === 'typescript' ? renderTypescriptBody(ir, draftSpecMd, result) : renderPytestBody(baseSnap, specMdSha256);
   const contractSha256 = sha256Hex(testModelBody), contractShort = contractSha256.slice(0, 16);
   return { ...baseSnap, specMd: renderSpecMarkdown(baseSnap, opts, contractShort), specMdSha256, testModelBody, contractSha256, contractShort };
 }
@@ -64,7 +65,7 @@ export function generateZ3(sourceIr: IR, opts: VerifyOptions & { verified?: Chec
 }
 export const generateSpecMarkdown = (sourceIr: IR, opts: HandoffOptions = {}, snap: Snap | null = null) => (snap ?? snapshot(sourceIr, opts)).specMd;
 export const generatePytest = (sourceIr: IR, opts: HandoffOptions = {}, snap: Snap | null = null) => {
-  const { testModelBody, contractSha256 } = snap ?? snapshot(sourceIr, opts);
+  const { testModelBody, contractSha256 } = snap ?? snapshot(sourceIr, { ...opts, language: 'python' });
   return `${CONTRACT_SHA256_HEADER_PREFIX}${contractSha256}\n${testModelBody}`;
 };
 
@@ -125,13 +126,18 @@ export function generateHandoff(sourceIr: IR, opts: HandoffOptions = {}) {
   const snap = snapshot(sourceIr, opts), hardened = isHardened(snap.result, snap.vacuity, snap.provenance);
   const problems = tallyOpenProblems(snap.ir, snap.result, snap.vacuity, snap.provenance);
   return {
-    hardened, problems, openProblems: problems.total, prompt: claudeCodePrompt(hardened, problems),
+    hardened, problems, openProblems: problems.total, prompt: handoffText(claudeCodePrompt(hardened, problems), opts.language),
     result: snap.result, contractDigest: snap.contractSha256, contractDigestShort: snap.contractShort,
     files: [
       { name: 'SPEC.md', language: 'markdown', content: generateSpecMarkdown(sourceIr, opts, snap) },
       { name: 'model_z3.py', language: 'python', content: generateZ3(sourceIr, opts, snap) },
-      { name: 'test_model.py', language: 'python', content: generatePytest(sourceIr, opts, snap) },
-      { name: 'sut_adapter.py', language: 'python', content: generateSutAdapter(sourceIr, opts, snap) },
+      ...(opts.language === 'typescript' ? [
+        { name: 'test_model.test.ts', language: 'typescript', content: `// CONTRACT_SHA256: ${snap.contractSha256}\n${snap.testModelBody}` },
+        { name: 'sut_adapter.ts', language: 'typescript', content: typescriptAdapter(snap.ir) },
+      ] : [
+        { name: 'test_model.py', language: 'python', content: generatePytest(sourceIr, opts, snap) },
+        { name: 'sut_adapter.py', language: 'python', content: generateSutAdapter(sourceIr, opts, snap) },
+      ]),
     ],
   };
 }
