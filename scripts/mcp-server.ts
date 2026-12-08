@@ -8,7 +8,7 @@ import { createSpecStore, specsDir as defaultSpecsDir } from '../server/lib/spec
 import {
   extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
 } from '../shared/codegen.ts';
-import { typescriptDeclarations } from '../shared/codegen-ts.ts';
+import { typescriptPrefix } from '../shared/codegen-ts.ts';
 import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -121,7 +121,7 @@ export function verifyContractDigest(specMd: string, testModel: string, expected
 
   const { recordedDigest, bodyWithoutHeader: body } = header as { ok: true; recordedDigest: string; bodyWithoutHeader: string };
   const { specDigest, canonicalSpec } = specInfo as { ok: true; specDigest: string; canonicalSpec: string };
-  let locked: LockedContract & Partial<Parameters<typeof typescriptDeclarations>[0]>;
+  let locked: LockedContract & Partial<Parameters<typeof typescriptPrefix>[0]>;
   try { locked = JSON.parse(base64ToUtf8(b64!)); }
   catch { return reply(false, recordedDigest, null, specDigest, ['CONTRACT_STATEMENTS_B64 does not decode to valid UTF-8 JSON.']); }
 
@@ -144,9 +144,8 @@ export function verifyContractDigest(specMd: string, testModel: string, expected
 
   if (ts) {
     try {
-      for (const decl of typescriptDeclarations(locked as Parameters<typeof typescriptDeclarations>[0])) {
-        req(body.includes('\n' + decl + '\n'), 'TypeScript declarations differ from CONTRACT_STATEMENTS_B64.');
-      }
+      const prefix = typescriptPrefix(locked as Parameters<typeof typescriptPrefix>[0], b64!, specSha!);
+      req(body.startsWith(prefix), 'TypeScript declarations differ from CONTRACT_STATEMENTS_B64.');
     } catch { reasons.push('Malformed locked TypeScript statements.'); }
     return reply(reasons.length === 0, recordedDigest, computedDigest, specDigest);
   }

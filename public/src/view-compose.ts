@@ -139,7 +139,7 @@ function failure(advanced: boolean) {
 }
 
 function mcpCard() {
-  const url = 'https://claude-proof.onrender.com/mcp';
+  const url = `${window.location.origin}/mcp`;
   function row(label: string, helper: string, value: string) {
     const copy = btn('Copy', async () => {
       try {
@@ -153,7 +153,7 @@ function mcpCard() {
   }
   return h('section', { class: 'composer composer-mcp', id: 'mcpCard' },
     h('h2', null, 'Create a check with your own Claude'),
-    row('Claude.ai / Desktop', 'Settings → Connectors → Add custom connector (no sign-in)', url),
+    row('Claude.ai / Desktop', 'Settings → Connectors → Add this server’s /mcp endpoint (no sign-in)', url),
     row('Claude Code CLI', 'Run in your terminal', `claude mcp add --transport http claude-proof ${url}`));
 }
 

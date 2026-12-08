@@ -83,9 +83,9 @@ function traceOutput(failures: Failures, scenarios: Scenario[] | undefined, comp
     const { init, steps } = compactSteps(trace.steps);
     const key = JSON.stringify([init, steps]);
     const previous = seen.get(key);
-    if (previous) return { id, name, ...previous, assign: trace.assign };
+    if (previous) return { id, name, kind: trace.kind, ...previous, assign: trace.assign };
     seen.set(key, { sameTraceAs: label, invariantId: id, ...(index === undefined ? {} : { scenarioIndex: index }) });
-    return { id, name, trace: { init, steps, assign: trace.assign } };
+    return { id, name, kind: trace.kind, trace: { init, steps, assign: trace.assign } };
   });
   return { brokenInvariants: format(failures, 'baseline'), ...(scenarios ? {
     scenarioResults: scenarios.map((s,i) => ({ ...s, brokenInvariants: format(s.brokenInvariants, s.label, i) })),

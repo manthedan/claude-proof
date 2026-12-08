@@ -253,7 +253,7 @@ export function contractStatementLock(ir: IR) {
       .map((a) => ({ id: a.id, state: a.defaultState, label: a.defaultState === 'yes' ? a.yesLabel : a.noLabel })),
     vars: ir.vars.map((v, i) => {
       const base = { name: v.name, type: v.type, init: resolvedInit[i], ...(isInitExpr(v) ? { initExpr: String(v.init), initPy: toPython(String(v.init), ir) } : {}) };
-      return v.type === 'int' ? { ...base, min: v.min, max: v.max } : v.type === 'enum' ? { ...base, values: v.values } : base;
+      return v.type === 'int' ? { ...base, type: v.type, min: v.min, max: v.max } : v.type === 'enum' ? { ...base, type: v.type, values: v.values } : { ...base, type: v.type };
     }),
     params: ir.params.map((p) => ({ name: p.name, type: p.type, value: p.value })),
     actions: ir.actions.map((a) => ({
@@ -263,5 +263,5 @@ export function contractStatementLock(ir: IR) {
     invariants: ir.invariants.map((v) => ({ id: v.id, kind: v.kind, expr: v.expr, py: toPython(v.expr, ir, { step: v.kind === 'step' }) })),
   };
   const json = JSON.stringify(payload), sha256 = sha256Hex(json);
-  return { json, b64: utf8ToBase64(json), sha256, short: sha256.slice(0, 16) };
+  return { payload, json, b64: utf8ToBase64(json), sha256, short: sha256.slice(0, 16) };
 }

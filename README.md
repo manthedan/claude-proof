@@ -15,6 +15,9 @@ plain English / code ──Claude──▶ transition-system IR ──gate──
 
 ## Try it live (zero setup, zero API key)
 
+> **Architecture note:** Unhobbled Claude over `/mcp` + `/proof` is the primary authoring surface (zero server API spend — and empirically outperformed our fixed server pipeline in `evals/mcp-unhobbled-results.md`).
+> The hosted browser app serves as the zero-setup Interactive Workbench and MCP App UI; the optional server-key `/api/formalize` pipeline remains intact for reproducible batch evals (`npm run eval:live`) and self-hosted document review.
+
 Two ways to try the deployed prototype right now — neither requires installing anything or providing an API key:
 
 ### 1. Interactive Browser Workbench (~30 seconds)
@@ -169,6 +172,7 @@ Nothing a model writes reaches the canvas unchecked. `shared/gate.ts` checks sch
 
 ## Evidence: Committed evaluations & dogfooding notes
 
+- **[13 blind MCP runs](evals/mcp-unhobbled-results.md):** Sonnet 5.5, Opus 5.5, and Fable 5.2 achieved `13/13` try-1 valid `gate_spec` passes at `$0` server API spend (one SNAP phrasing retry). All three corrected the fixed pipeline’s If-Match `MAY→MUST` and SNAP rounding/guard errors. Fable also ran the generated TypeScript contract with `node --test` against `server/lib/formalize-machine.ts`.
 - **7-spec Beneficial Deployments run (`evals/bendep-results.md`, `claude-opus-5-5`):** Seven curated 6-sentence statutory/clinical excerpts (stating the target safety rule, zero planted assumption switches) achieved **`7/7` clean gate pass** (`35` invariants: `1` broken, `6` ambiguous, `28` proven) and **`6/7` Z3 agreement** (`who-sam-discharge` failed Z3 with `ok: false`). Three records (`medicaid-ex-parte`, `fda-ibrance`, `epa-water-retest`) are committed verbatim in `data/specs/`; `evals/bendep-results.md` documents prompt construction, finitization guard caveats, and mutation-probe truncation.
 - **5-domain verbatim public spec run (`evals/real-world-results.md`):** Verbatim OAuth 2.0 (RFC 6749), HTTP `If-Match` (RFC 9110), AWS IAM, USDA SNAP (`7 CFR § 273.9(a)`), and Stripe Refunds achieved **`5/5` gate pass, `5/5` Z3 parity (3 with `k = 1..3` induction), and `31/31` Hypothesis tests**, while human faithfulness audits honestly rated 3 of 5 specs `Low` or `Mixed` and exposed 5 real compiler/audit bugs fixed deterministically in `2d63e1c`.
 - **28-case single-run spec smoke test (`evals/results.md`, `claude-opus-5-5`):**
@@ -195,7 +199,7 @@ Everything deterministic — the bundled specs, browser BFS, local Z3 cross-chec
 
 ```bash
 npm run check         # runs all 6 stages offline with 0 skips
-npm test              # 416 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
+npm test              # 424 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
 npm run eval:local    # 28-case deterministic eval (add -- --strict for zero skips)
 npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 ```
@@ -205,9 +209,9 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 | `npm run typecheck` | `tsc --noEmit` — passes |
 | `npm run lint` | `0` violations across `97` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
 | `npm run build` | Compiles browser ES modules + self-contained `public/dist/mcp-app.html` |
-| `npm test` | `416/416` passed, `0` skips |
+| `npm test` | `424/424` passed, `0` skips |
 | `npm run eval:local -- --strict` | `146/146` Z3 + Hypothesis checks passed, `0` skips |
-| `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `387` invariant checks across 40 seeded actions, `0` violations |
+| `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `388` invariant checks across 40 seeded actions, `0` violations |
 
 ### Environment variables
 
@@ -251,10 +255,10 @@ server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,rate
 api/        status.ts  mcp.ts  verify-z3.ts  specs.ts  formalize.ts  backtranslate.ts  naive-check.ts  propose-fix.ts
 public/     index.html  favicon.svg  styles.css  src/{app,state,storage,machines,api,dom,upload,words,view-*,overlays,mcp-app-bridge}.ts
 data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fda-ibrance, aws-iam, epa-water-retest, payments, iam, benefits, …)
-evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts  results.md  implement-results.md  real-world-results.md  bendep-results.md
+evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts  results.md  implement-results.md  real-world-results.md  bendep-results.md  mcp-unhobbled-results.md
 scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-operations.ts  mcp-sessions.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
 .claude/skills/proof/SKILL.md  /proof Claude Code skill
-test/       node --test suites (416 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
+test/       node --test suites (424 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
 ```
 
 ---

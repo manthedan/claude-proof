@@ -2,7 +2,6 @@ import type { IR, CheckedModel } from './types.ts';
 import { verify } from './solver.ts';
 import { contractStatementLock, extractSpecDigest, sha256Hex } from './codegen-expressions.ts';
 import { parse, type Expression } from './expr.ts';
-import { resolvedInits } from './ir.ts';
 
 const literal = JSON.stringify;
 
@@ -77,38 +76,24 @@ const min = (...xs: Exact[]) => xs.reduce((a,b) => op('<', a,b) ? a : b);
 const max = (...xs: Exact[]) => xs.reduce((a,b) => op('>', a,b) ? a : b);
 `;
 
-interface Statements {
-  params: { name: string; value: number | boolean }[];
-  actions: { id: string; guardExpr: string; effects: { var: string; expr: string }[] }[];
-  invariants: { id: string; kind: string; expr: string }[];
-}
+type Statements = ReturnType<typeof contractStatementLock>['payload'];
 
-export function typescriptDeclarations(ir: Statements) {
+export function typescriptPrefix(ir: Statements, b64: string, specSha: string) {
   const expr = (src: string) => expression(parse(src));
   const actions = ir.actions.map(a => `  [${literal(a.id)}, env => ${expr(a.guardExpr)}, env => ({${a.effects.map(e => `[${literal(e.var)}]: ${expr(e.expr)}`).join(', ')}})]`);
   const invariants = ir.invariants.map(v => `  [${literal(v.id)}, ${literal(v.kind)}, env => ${expr(v.expr)}]`);
-  return [
+  const declarations = [
     `const params = ${literal(Object.fromEntries(ir.params.map(p => [p.name, p.value])))};`,
     `const actions: Action[] = [\n${actions.join(',\n')}\n];`,
     `const invariants: Invariant[] = [\n${invariants.join(',\n')}\n];`,
   ];
-}
-
-export function renderTypescriptBody(ir: IR, specMd: string, result?: CheckedModel) {
-  const spec = extractSpecDigest(specMd);
-  if (!spec.ok) throw new Error(spec.reason);
-  const checked = result ?? verify(ir);
-  if (!checked.ok) throw new Error('Cannot export an invalid IR');
-  const specSha = sha256Hex(spec.canonicalSpec), lock = contractStatementLock(ir);
-  const init = resolvedInits(ir);
-  const traces = checked.branches.flatMap(b => [...Object.values(b.traces), ...Object.values(b.errorTraces)].filter(t => t !== null));
   return `import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { SystemUnderTest } from './sut_adapter.ts';
 
-const CONTRACT_STATEMENTS_B64 = "${lock.b64}";
+const CONTRACT_STATEMENTS_B64 = "${b64}";
 const SPEC_MD_SHA256 = "${specSha}";
 type Rational = { n: bigint; d: bigint };
 type Exact = Rational | boolean | string;
@@ -121,10 +106,20 @@ type Trace = { invariantId: string; assign: World; violatedAt: number; message?:
   steps: { actionId: ActionId | null; state: State }[] };
 type Domain = { type: 'int'; min: number; max: number } | { type: 'enum'; values: string[] } | { type: 'bool' };
 
-${typescriptDeclarations(ir).join('\n')}
-const initial: State = ${literal(Object.fromEntries(ir.vars.map((v,i) => [v.name, init[i]])))};
+${declarations.join('\n')}
+const initial: State = ${literal(Object.fromEntries(ir.vars.map(v => [v.name, v.init])))};
 const domains: Record<string, Domain> = ${literal(Object.fromEntries(ir.vars.map(v => [v.name, v.type === 'int' ? { type: v.type, min: v.min, max: v.max } : v.type === 'enum' ? { type: v.type, values: v.values } : { type: v.type }])))};
-const worlds: World[] = ${literal(checked.branches.map(b => b.assign))};
+`;
+}
+
+export function renderTypescriptBody(ir: IR, specMd: string, result?: CheckedModel) {
+  const spec = extractSpecDigest(specMd);
+  if (!spec.ok) throw new Error(spec.reason);
+  const checked = result ?? verify(ir);
+  if (!checked.ok) throw new Error('Cannot export an invalid IR');
+  const specSha = sha256Hex(spec.canonicalSpec), lock = contractStatementLock(ir);
+  const traces = checked.branches.flatMap(b => [...Object.values(b.traces), ...Object.values(b.errorTraces)].filter(t => t !== null));
+  return `${typescriptPrefix(lock.payload, lock.b64, specSha)}const worlds: World[] = ${literal(checked.branches.map(b => b.assign))};
 const traces: Trace[] = ${literal(traces.map(t => ({
     invariantId: t.invariantId, assign: t.assign, violatedAt: t.violatedAt, ...('message' in t ? { message: t.message } : {}),
     steps: t.steps.map(({ actionId, state }) => ({ actionId, state })),
@@ -173,8 +168,7 @@ test('contract and SPEC.md digests', () => {
   assert.equal(createHash('sha256').update(spec.replace(marker, marker.replace(bodyHash.slice(0,16), '<CONTRACT_DIGEST>'))).digest('hex'), SPEC_MD_SHA256);
 });
 
-function walk(world: World, choose: (enabled: ActionId[], step: number) => ActionId | undefined, replay?: Trace) {
-  const sut = new SystemUnderTest({ ...world });
+function walk(sut: SystemUnderTest, world: World, choose: (enabled: ActionId[], step: number) => ActionId | undefined, replay?: Trace) {
   sut.reset();
   let state = { ...initial }, prev: State | undefined, action: ActionId | undefined, step = 0;
   const known = new Set(traces.filter(t => Object.keys(world).every(k => t.assign[k] === world[k])).map(t => t.invariantId));
@@ -220,17 +214,18 @@ function walk(world: World, choose: (enabled: ActionId[], step: number) => Actio
   }
 }
 for (const [i, trace] of traces.entries()) test('counterexample ' + i + ': ' + trace.invariantId, () => {
-  walk(trace.assign, (_, i) => trace.steps[i + 1].actionId!, trace);
+  walk(new SystemUnderTest({ ...trace.assign }), trace.assign, (_, i) => trace.steps[i + 1].actionId!, trace);
 });
 test('160 seeded stateful walks', () => {
   let seed = 0x9e3779b9;
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  const systems = worlds.map(world => new SystemUnderTest({ ...world }));
   for (let run = 0; run < 160; run++) {
     const world = worlds[run % worlds.length];
     let path: ActionId[] = [];
     try {
-      walk(world, (enabled, i) => {
-        if (!enabled.length || i >= ${Math.min(25, checked.depth)}) return;
+      walk(systems[run % worlds.length], world, (enabled, i) => {
+        if (!enabled.length || i >= ${checked.depth}) return;
         const id = enabled[Math.floor(random() / 2**32 * enabled.length)];
         path.push(id);
         return id;
@@ -238,7 +233,7 @@ test('160 seeded stateful walks', () => {
     } catch (cause) {
       for (let i = path.length - 1; i >= 0; i--) {
         const shorter = path.filter((_, j) => j !== i);
-        try { walk(world, (enabled, j) => enabled.includes(shorter[j]) ? shorter[j] : undefined); }
+        try { walk(new SystemUnderTest({ ...world }), world, (enabled, j) => enabled.includes(shorter[j]) ? shorter[j] : undefined); }
         catch (err) { if (err instanceof Error && cause instanceof Error && err.message === cause.message) path = shorter; }
       }
       throw new Error('Failed walk ' + JSON.stringify({ run, world, path }), { cause });

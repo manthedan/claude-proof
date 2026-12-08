@@ -30,6 +30,8 @@ export async function landingSmoke({ ev, runSmoke, check, shot, applyViewport, s
       must(await ev(`(() => {
         const card = __v.q('#mcpCard'), box = card.getBoundingClientRect(), rows = __v.qa('#mcpCard .mcp-command');
         return card.querySelector('h2').textContent === 'Create a check with your own Claude' && rows.length === 2 &&
+          rows[0].querySelector('code').textContent === location.origin + '/mcp' &&
+          rows[1].querySelector('code').textContent === 'claude mcp add --transport http claude-proof ' + location.origin + '/mcp' &&
           rows.every(row => {
             const code = row.querySelector('code'), button = row.querySelector('button');
             return code.clientWidth > 0 && getComputedStyle(code).whiteSpace === 'nowrap' && getComputedStyle(code).overflowX === 'auto' &&

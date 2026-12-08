@@ -545,7 +545,7 @@ test('compact verification identifies the earlier invariant within a scenario', 
   const ir = { title: 'Parameterized bound', vars: [{ name: 'x', type: 'int', min: 0, max: 2, init: 0 }],
     params: [{ name: 'limit', type: 'int', min: 0, max: 2, value: 2 }],
     actions: [{ id: 'advance', guardExpr: 'x < 2', effects: [{ var: 'x', expr: 'x + 1' }] }],
-    invariants: ['first', 'second'].map(id => ({ id, kind: 'state', expr: 'x <= limit' })) };
+    invariants: [{ id: 'first', kind: 'state', expr: 'x <= limit' }, { id: 'second', kind: 'terminal', expr: 'x <= limit' }] };
   const result = parseToolPayload(await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'verify_ir', arguments: { ir, compact: true, scenarios: [{ label: 'strict', params: { limit: 1 } }] } } }));
   for (const inv of result.invariants) {
@@ -553,6 +553,8 @@ test('compact verification identifies the earlier invariant within a scenario', 
     assert.ok(!('hinges' in inv) && !('shortestCounterexample' in inv));
   }
   const [first, second] = result.scenarioResults[0].brokenInvariants;
+  assert.equal(first.kind, 'state');
+  assert.equal(second.kind, 'terminal');
   assert.ok(first.trace);
   assert.equal(second.sameTraceAs, 'strict');
   assert.equal(second.scenarioIndex, 0);

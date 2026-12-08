@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { generateHandoff } from '../shared/codegen.ts';
+import { generateHandoff, sha256Hex } from '../shared/codegen.ts';
 import type { IR } from '../shared/types.ts';
 import { normalizeIR } from '../shared/ir.ts';
 import { verifyContractDigest, handleRpc } from '../scripts/mcp-server.ts';
@@ -92,4 +92,45 @@ export class SystemUnderTest {
   const bad = execute(h, adapter.replace('this.now += 100', 'this.now += 99'));
   assert.equal(bad.status, 1, bad.log);
   assert.match(bad.log, /Failed walk/);
+});
+
+function counterHandoff() {
+  return bundle({ title: 'Counter', depth: 36, vars: [{ name: 'x', type: 'int', min: 0, max: 35, init: 0 }],
+    actions: [{ id: 'increment', guardExpr: 'x < 35', effects: [{ var: 'x', expr: 'x + 1' }] }],
+    invariants: [{ id: 'within_limit', kind: 'state', expr: 'x <= 35' }] });
+}
+
+test('seeded walks catch an adapter that stops incrementing after 25 steps', () => {
+  const h = counterHandoff();
+  assert.equal(h.result.verdict, 'proven');
+  const adapter = h.files.find(f => f.name === 'sut_adapter.ts')!.content;
+  const run = execute(h, adapter.replace('this.model.step("increment")', 'if (Number(this.readState().x) < 25) this.model.step("increment")'));
+  assert.equal(run.status, 1, run.log);
+  assert.match(run.log, /state after increment/);
+});
+
+test('seeded walks detect a no-op reset after the constructor initialized the counter', () => {
+  const h = counterHandoff();
+  const adapter = h.files.find(f => f.name === 'sut_adapter.ts')!.content;
+  const run = execute(h, adapter.replace('this.model.reset();', ''));
+  assert.equal(run.status, 1, run.log);
+  assert.match(run.log, /state after reset/);
+});
+
+test('refreshed digests cannot hide executable declarations that disagree with the statement lock', () => {
+  const h = counterHandoff();
+  const ts = h.files.find(f => f.name === 'test_model.test.ts')!.content;
+  const md = h.files.find(f => f.name === 'SPEC.md')!.content;
+  const original = ts.slice(ts.indexOf('\n') + 1);
+  for (const [from, to] of [['{"x":0}', '{"x":1}'], ['"max":35', '"max":34'], ['const params = {}', 'const params = { forged: true }'],
+    ['env => op("<",', 'env => op(">",'], ['"within_limit", "state"', '"within_limit", "step"']]) {
+    const changed = original.replace(from, to);
+    assert.notEqual(changed, original);
+    for (const body of [changed, changed + '\n/*\n' + original + '\n*/\n']) {
+      const hash = sha256Hex(body);
+      const check = verifyContractDigest(md.replace(h.contractDigestShort, hash.slice(0, 16)), '// CONTRACT_SHA256: ' + hash + '\n' + body);
+      assert.equal(check.valid, false);
+      assert.deepEqual(check.reasons, ['TypeScript declarations differ from CONTRACT_STATEMENTS_B64.']);
+    }
+  }
 });
