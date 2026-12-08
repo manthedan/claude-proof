@@ -49,7 +49,7 @@ export const MCP_TOOLS = [
   tool('verify_ir', 'Validate and model-check a Claude Proof IR JSON; set useZ3: true to reconcile with Z3 k-induction.',
     [], { ...source, ...verifyOpts, compact: b('Return state changes per step and share identical scenario traces.'), scenarios: arr(scenarioSchema, MAX_SCENARIOS), useZ3: b('Run Z3 (--inductive) and reconcile verdicts.') }),
   tool('gate_spec', 'Run structural, coverage, parameter-faithfulness, unused-param, and vacuity gates on an IR JSON.',
-    [], { ...source, sourceText: s('Optional English source text.'), ...verifyOpts }),
+    [], { ...source, compact: b(), sourceText: s('Optional English source text.'), ...verifyOpts }),
   tool('propose_fix', 'Deterministically search for the smallest verified rule edit that proves all invariants.',
     [], { ...source, ...verifyOpts }),
   tool('formalize_spec', 'Compile English spec using the server API key, or supply authored ir to check it locally. Supply exactly one of spec or ir.',
@@ -61,9 +61,9 @@ export const MCP_TOOLS = [
   tool('diff_specs', 'Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking. Supply irA or beforeSpecId, and irB or afterSpecId.',
     [], { beforeSpecId: s(), afterSpecId: s(), irA: IR_INPUT_SCHEMA, irB: IR_INPUT_SCHEMA, observableVars: arr(s()), ...verifyOpts }),
   tool('must_reach', 'Check existential reachability of a boolean state predicate via !(expr) safety duality.',
-    ['expr'], { ...source, expr: s('Boolean state expression.'), ...verifyOpts }),
+    ['expr'], { ...source, compact: b(), expr: s('Boolean state expression.'), ...verifyOpts }),
   tool('open_workbench', 'Open a check in the interactive workbench. Supply exactly one of specId or ir.', [], { specId: s(), ir: IR_INPUT_SCHEMA }),
-  tool('run_faithfulness_probes', 'Probe guard sensitivity, atomic folds and invariant mutation resistance.', [], { ...source }),
+  tool('run_faithfulness_probes', 'Probe guard sensitivity, atomic folds and invariant mutation resistance.', [], { ...source, compact: b() }),
   tool('get_ir_guide', 'Read the complete IR authoring guide.', [], {}),
 ];
 

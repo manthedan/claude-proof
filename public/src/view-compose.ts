@@ -191,6 +191,10 @@ export function renderCompose() {
     h('p', { class: 'compose-sub', text: 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' }),
     composerBox(max),
     advanced ? null : failure(false),
+    !S.live.live && S.live.known ? h('aside', { class: 'composer-mcp' },
+      h('b', null, 'Create a check with your own Claude'),
+      h('p', null, 'In Claude.ai or Desktop, add this URL in Connectors: ', h('code', null, 'https://claude-proof.onrender.com/mcp')),
+      h('p', null, 'For Claude Code, run ', h('code', null, 'claude mcp add --transport http claude-proof https://claude-proof.onrender.com/mcp'))) : null,
     starters(),
     advancedPanel(advanced)));
   const again = heldTag ? document.getElementById(heldTag) : null;

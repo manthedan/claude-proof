@@ -68,14 +68,19 @@ function brokenInvariants(result: CheckedModel) {
 type Failures = ReturnType<typeof brokenInvariants>;
 interface Scenario { label: string; brokenInvariants: Failures }
 
+function compactSteps(source: Failures[number]['trace']['steps']) {
+  const init = source[0].state;
+  const steps = source.slice(1).map(({ index: step, actionId: action, state }, i) => ({
+    step, action, changes: Object.fromEntries(Object.entries(state).filter(([k,v]) => v !== source[i].state[k])),
+  }));
+  return { init, steps };
+}
+
 function traceOutput(failures: Failures, scenarios: Scenario[] | undefined, compact: boolean) {
   if (!compact) return { brokenInvariants: failures, ...(scenarios ? { scenarioResults: scenarios } : {}) };
   const seen = new Map<string, { sameTraceAs: string; scenarioIndex?: number }>();
   const format = (items: Failures, label: string, index?: number) => items.map(({ id, name, trace }) => {
-    const init = trace.steps[0].state;
-    const steps = trace.steps.slice(1).map(({ index: step, actionId: action, state }, i) => ({
-      step, action, changes: Object.fromEntries(Object.entries(state).filter(([k,v]) => v !== trace.steps[i].state[k])),
-    }));
+    const { init, steps } = compactSteps(trace.steps);
     const key = JSON.stringify([id, init, steps]);
     const previous = seen.get(key);
     if (previous) return { id, name, ...previous, assign: trace.assign };
@@ -117,15 +122,24 @@ const operations = {
       counterexamples: result.ok ? result.invariants.flatMap(v => v.violation ? [{ id: v.id, name: v.name, assumptions: v.violation.assign, actions: stepActionIds(v.violation.steps) }] : []) : [],
       structuredContent: { ir: prep.ir, base: prep.base, provenance: prep.provenance, z3Available: ctx.z3Available, result } };
   },
-  run_faithfulness_probes: ({ ir }, _args, ctx) => {
+  run_faithfulness_probes: ({ ir }, args, ctx) => {
     const deadline = ctx.remote ? Date.now() + 8000 : Infinity;
     const checked = verify(ir);
     const options = () => ({ baseline: checked, maxMs: deadline - Date.now() });
     const { baseline, ms, ...guards } = findSensitiveGuards(ir, options());
     const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, options());
     const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, options());
-    const summary = `${guards.findings.length} guard-drop check(s) broke an invariant (confirming those guards are load-bearing); ${specTeeth.withTeeth.length}/${specTeeth.checked} invariants broke under mutation.`;
-    return { ok: guards.ok && folds.ok && specTeeth.ok, summary, guards, folds, specTeeth,
+    const skipped = checked.invariants.filter(v => v.status !== 'proven').map(({ id, status }) => ({ id, status }));
+    const skippedStatuses = [...new Set(skipped.map(v => v.status))].join('/');
+    const compact = args.compact === true;
+    const summary = `${guards.findings.length} guard-drop check(s) broke an invariant (confirming those guards are load-bearing); ${specTeeth.withTeeth.length}/${specTeeth.checked} proven invariants have teeth; ${skipped.length} ${skippedStatuses || 'non-proven'} invariant${skipped.length === 1 ? '' : 's'} skipped.`;
+    return { ok: guards.ok && folds.ok && specTeeth.ok, summary, skipped,
+      ...(compact ? { counts: { guardFindings: guards.findings.length, foldFindings: folds.findings.length,
+        proven: specTeeth.checked, withTeeth: specTeeth.withTeeth.length, skipped: skipped.length } } : {}),
+      guards: compact ? { ...guards, findings: guards.findings.map(({ actionIds, droppedConjunct, flippedInvariantId, witnessTrace }) =>
+        ({ actionIds, droppedConjunct, flippedInvariantId, witnessTrace })) } : guards,
+      folds: compact ? { ...folds, findings: folds.findings.map(({ actionId, flippedInvariantId, witnessTrace }) =>
+        ({ actionId, flippedInvariantId, witnessTrace })) } : folds, specTeeth,
       ...(specTeeth.truncated || specTeeth.inconclusive.length ? { note: 'Mutation coverage was limited by probe budgets, state bounds, or unexercised mutations. Settle open assumptions or reduce state bounds to tighten the check.' } : {}) };
   },
   verify_ir: (prep, args, ctx) => {
@@ -146,25 +160,32 @@ const operations = {
     if (job) {
       const { modelCheck, ...z3 } = job;
       receipt = z3;
+      if (args.compact === true && z3.ok) {
+        receipt = { ok: true, cached: z3.cached, agrees: z3.agrees, strategies: z3.strategies, ms: z3.ms };
+      }
       if (!z3.ok) reconciliation = z3.error === 'z3_unavailable'
         ? { usedZ3: true, z3Available: false, reason: z3.message }
         : { usedZ3: true, z3Available: true, error: z3.message };
       else {
-        invariants = invariants.map((item, i) => ({ ...item, status: z3.invariants[i].reconciled }));
+        invariants = invariants.map((item, i) => ({ ...item, ...(args.compact === true ? z3.invariants[i] : {}), status: z3.invariants[i].reconciled }));
         counts = { proven: 0, bounded: 0, broken: 0, ambiguous: 0, error: 0, incomplete: 0 };
         for (const { status: st } of invariants) if (Object.hasOwn(counts, st)) counts[st as keyof typeof counts]++;
         verdict = z3.reconciled;
         reconciliation = {
-          usedZ3: true, z3Available: true, jsVerdict: result.verdict, z3Verdicts: Object.fromEntries(z3.invariants.map(v => [v.id, v.z3Status])),
+          usedZ3: true, z3Available: true, jsVerdict: result.verdict, ...(args.compact === true ? {} : { z3Verdicts: Object.fromEntries(z3.invariants.map(v => [v.id, v.z3Status])) }),
           inductive: z3.inductive, horizon: z3.horizon, reconciledVerdict: verdict,
         };
       }
     }
+    const alreadyReported = args.compact === true ? issues.filter(d => ['dead_action', 'parameter_gated_action'].includes(d.code)).map(d => d.target) : [];
+    const warnings = [...result.warnings, ...deadActionWarnings(result, alreadyReported)];
+    const diagnostics = [...prep.warnings, ...issues];
     return {
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
       ...(job && batch ? { scenarioNote: "Z3 verification covers the baseline only. Scenarios ran explicit BFS." } : {}),
       ...(receipt ? { z3: receipt } : {}),
-      depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
+      depth: result.depth, invariants, warnings: args.compact === true ? warnings.filter(w => !diagnostics.some(d => d.code === w.code && d.message === w.message)) : warnings,
+      diagnostics: args.compact === true ? [...new Map(diagnostics.map(d => [JSON.stringify(d), d])).values()] : diagnostics,
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
       ...traceOutput(brokenInvariants(result), batch?.scenarioResults as Scenario[] | undefined, args.compact === true),
       ...(job?.ok && result.exhaustive && job.invariants.every(i => i.basis === 'exhaustive') && !Object.keys(job.inductive).length
@@ -176,7 +197,7 @@ const operations = {
     const gate = runGate(prep.ir, { sourceText: typeof args.sourceText === 'string' ? args.sourceText : undefined });
     return {
       ok: true, valid: gate.ok, clean: gate.clean, blockingCount: gate.diagnostics.filter((d) => d.blocking).length,
-      brokenInvariants: gate.result ? brokenInvariants(gate.result) : [],
+      ...traceOutput(gate.result ? brokenInvariants(gate.result) : [], undefined, args.compact === true),
       warnings: gate.result ? deadActionWarnings(gate.result, gate.diagnostics.filter(d => d.blocking && d.code === 'dead_action').map(d => d.path)) : [],
       diagnostics: gate.diagnostics, verdict: gate.result?.ok ? gate.result.verdict : null,
     };
@@ -198,7 +219,7 @@ const operations = {
     if (res.status === 'inconclusive' && res.error) return { ok: false, error: 'invalid_expr', message: res.error };
     if (res.status === 'reachable') {
       const { invariantId: _unused, violatedAt, ...rest } = res.witness;
-      return { ok: true, status: res.status, statesExplored: res.statesExplored, actions: stepActionIds(res.witness.steps), witness: { ...rest, expr: args.expr, reachedAt: violatedAt } };
+      return { ok: true, status: res.status, statesExplored: res.statesExplored, actions: stepActionIds(res.witness.steps), witness: { ...rest, ...(args.compact === true ? compactSteps(rest.steps) : {}), expr: args.expr, reachedAt: violatedAt } };
     }
     return { ok: true, ...res };
   },

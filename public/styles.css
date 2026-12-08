@@ -740,3 +740,6 @@ circle.halo { fill: var(--ink); opacity: .14; animation: halo 1.6s ease-in-out i
 html[data-mcp-app] #composerOffline, html[data-mcp-app] #sideStatus, html[data-mcp-app] .side:not(.open) { display: none; }
 html[data-mcp-app] .work { margin-left: 0; }
 html[data-mcp-app] .menu-btn, html[data-mcp-app] .side-close { display: inline-flex; }
+
+.composer-mcp { margin-block: 1rem; overflow-wrap: anywhere; }
+.composer-mcp p { margin-block: .4rem; }

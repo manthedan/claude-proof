@@ -141,7 +141,7 @@ export const formalizeMachine = defineMachine<PipelineState, PipelineEvent, { ma
       ROUNDTRIP_SKIPPED: (s) => ({ ...s, phase: 'spec_teeth' }),
       ROUNDTRIP_RESULT: (s, { roundTripCheck, extraUsage, extraCalls = 0, adopted = null }) => {
         const usage = addUsage(s.usage, extraUsage), totalCalls = s.totalCalls + extraCalls;
-        if (!adopted) return { ...s, phase: 'spec_teeth', usage, totalCalls, roundTripCheck };
+        if (!adopted?.gate.ok) return { ...s, phase: 'spec_teeth', usage, totalCalls, roundTripCheck };
         const pass = s.repairLog.length;
         return {
           ...s, phase: 'spec_teeth', usage, totalCalls, model: adopted.reply?.model || s.model,

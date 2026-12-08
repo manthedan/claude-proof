@@ -13,7 +13,7 @@ Save the specId returned by gate_spec. Pass it in place of ir on subsequent call
 
 To compare configurations in one call, pass verify_ir a specId and up to 12 scenarios, each with a label and optional params and assumptions. Each scenario inherits the top-level settings. scenarioResults includes the shortest observed failing trace for each violated invariant.
 
-For smaller replies, set verify_ir compact: true. Each trace gives the initial state and per-action changes. Repeated scenario traces reference the first occurrence.
+For smaller replies, set compact: true on gate_spec, run_faithfulness_probes, verify_ir, and must_reach. Gate, reachability, and verification traces give the initial state and per-action changes. Probe findings summarize the affected IDs and witness actions. Repeated scenario traces reference the first occurrence.
 Remote HTTP compute has a 12s deadline per tool call and an 8s faithfulness probe budget. Plan for up to 80,000 states per world, depth <= 40, 12 scenarios per call, and 8 batch messages.
 For generate_handoff, language: 'python' (default) emits pytest and Hypothesis tests. Choose language: 'typescript' for a Node 24 contract runnable with node --test test_model.test.ts.
 
@@ -39,6 +39,7 @@ Use bare variable, parameter and assumption identifiers. Params select one numer
 
 Array caps: vars <= ${LIMITS.vars}, actions <= ${LIMITS.actions}, params <= ${LIMITS.params}, assumptions <= ${LIMITS.assumptions}, invariants <= ${LIMITS.invariants}, sourceClauses <= ${LIMITS.clauses}, effects per action <= ${LIMITS.effects}, enum values <= ${LIMITS.enumValues}. Diagram caps are ${DIAGRAM_MAX_ENTITIES} entities and ${DIAGRAM_MAX_EDGES} edges. The solver branches on at most ${MAX_BRANCH_ASSUMPTIONS} open assumptions. Identifiers matching the IR identifier grammar allow up to ${MAX_ID_LEN} characters. Integer variable max - min must be <= ${LIMITS.intSpan}.
 
+Prefer threshold events (deadline_passes) over N single-day tick loops for fixed waiting windows.
 Choose a depth that covers the longest relevant scenario, usually 10–18 actions. In guards, effects, and invariants use each assumption id directly as a boolean identifier. In prose, {param} includes its unit, so omit the unit word immediately after it.
 Optional diagram: { entities: [{ id, label, vars }], edges: [{ actionId, from, to, label, kind }] }. Edge endpoints reference entity IDs.
 

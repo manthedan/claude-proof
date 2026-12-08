@@ -507,3 +507,29 @@ test('compact verification preserves verdicts and shares identical scenario trac
   for (const scenario of small.scenarioResults) assert.equal(scenario.brokenInvariants[0].sameTraceAs, 'baseline');
   assert.ok(JSON.stringify(small).length < JSON.stringify(plain).length * 0.65);
 });
+
+test('compact MCP gate, reachability and probes retain replay information', async () => {
+  const ir = { title: 'Guarded toggle', vars: [{ name: 'on', type: 'bool', init: false },
+    { name: 'locked', type: 'bool', init: true }],
+    actions: [{ id: 'toggle', guardExpr: '!on', effects: [{ var: 'on', expr: 'true' }] },
+      { id: 'unlock', guardExpr: '!locked', effects: [{ var: 'locked', expr: 'false' }] }],
+    invariants: [{ id: 'off', kind: 'state', expr: '!on' }, { id: 'lock', kind: 'state', expr: 'locked' }] };
+  const call = (name: string, args: Record<string, unknown> = {}) => handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name, arguments: { ir, compact: true, ...args } } }).then(parseToolPayload);
+  const expected = [{ step: 1, action: 'toggle', changes: { on: true } }];
+  assert.deepEqual((await call('gate_spec')).brokenInvariants[0].trace.steps, expected);
+  assert.deepEqual((await call('must_reach', { expr: 'on' })).witness.steps, expected);
+  for (const compact of [true, false]) {
+    const probes = await call('run_faithfulness_probes', { compact });
+    assert.deepEqual(probes.skipped, [{ id: 'off', status: 'broken' }]);
+    assert.match(probes.summary, /1 broken invariant.*skipped/);
+    const finding = probes.guards.findings[0];
+    assert.deepEqual(finding.witnessTrace, ['unlock']);
+    assert.equal('witnessFinalState' in finding, !compact);
+  }
+  const verified = await call('verify_ir', { useZ3: true });
+  assert.equal(verified.invariants.length, 2);
+  assert.equal(verified.z3.invariants, undefined);
+  assert.ok(verified.diagnostics.some((d: any) => d.code === 'dead_action' && d.target === 'action:unlock'));
+  assert.ok(!verified.warnings.some((w: any) => w.actionId === 'unlock'));
+});

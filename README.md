@@ -195,7 +195,7 @@ Everything deterministic — the bundled specs, browser BFS, local Z3 cross-chec
 
 ```bash
 npm run check         # runs all 6 stages offline with 0 skips
-npm test              # 415 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
+npm test              # 416 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
 npm run eval:local    # 28-case deterministic eval (add -- --strict for zero skips)
 npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 ```
@@ -205,7 +205,7 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 | `npm run typecheck` | `tsc --noEmit` — passes |
 | `npm run lint` | `0` violations across `97` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
 | `npm run build` | Compiles browser ES modules + self-contained `public/dist/mcp-app.html` |
-| `npm test` | `415/415` passed, `0` skips |
+| `npm test` | `416/416` passed, `0` skips |
 | `npm run eval:local -- --strict` | `146/146` Z3 + Hypothesis checks passed, `0` skips |
 | `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `387` invariant checks across 40 seeded actions, `0` violations |
 
@@ -254,7 +254,7 @@ data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fd
 evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts  results.md  implement-results.md  real-world-results.md  bendep-results.md
 scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-operations.ts  mcp-sessions.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
 .claude/skills/proof/SKILL.md  /proof Claude Code skill
-test/       node --test suites (415 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
+test/       node --test suites (416 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
 ```
 
 ---
