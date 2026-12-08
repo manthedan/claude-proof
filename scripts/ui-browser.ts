@@ -92,23 +92,40 @@ interface Events {
   'Network.loadingFailed': { requestId: string; canceled?: boolean; errorText: string };
 }
 
+class PortTimeout extends Error {}
+
 export async function launchBrowser(executablePath: string) {
+  try { return await launchOnce(executablePath); }
+  catch (error) {
+    if (!(error instanceof PortTimeout)) throw error;
+    return launchOnce(executablePath);
+  }
+}
+
+async function launchOnce(executablePath: string) {
   const shortTmp = process.platform !== 'win32' && tmpdir().length > 40 && existsSync('/tmp') ? '/tmp' : tmpdir();
   const userDataDir = mkdtempSync(path.join(shortTmp, 'cp-ui-'));
+  const env = { ...process.env };
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  if (shortTmp === '/tmp') env.TMPDIR = shortTmp;
   const proc = spawn(executablePath, [
     path.basename(executablePath).includes('headless') ? '--headless' : '--headless=new',
     '--remote-debugging-port=0', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-extensions',
     '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
     `--window-size=${DESKTOP.width},${DESKTOP.height}`, `--user-data-dir=${userDataDir}`, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'], env: shortTmp === '/tmp' ? { ...process.env, TMPDIR: '/tmp' } : process.env });
+  ], { stdio: ['ignore', 'ignore', 'pipe'], env });
 
   const port = await new Promise<number>((resolve, reject) => {
     let buf = '', debugPort: number | null = null;
-    const timer = setTimeout(() => reject(new Error(`Chromium did not open a DevTools port within 30s.\n${buf.slice(-500)}`)), 30_000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, 30_000);
     proc.stderr.on('data', (chunk) => {
       buf += chunk.toString('utf8');
       const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);
-      if (m && !debugPort) {
+      if (m && !debugPort && !timedOut) {
         debugPort = Number.parseInt(m[1], 10);
         clearTimeout(timer);
         resolve(debugPort);
@@ -116,6 +133,8 @@ export async function launchBrowser(executablePath: string) {
     });
     proc.once('exit', (code, signal) => {
       clearTimeout(timer);
+      if (!debugPort) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
+      if (timedOut) return reject(new PortTimeout(`Chromium did not open a DevTools port within 30s.\n${buf.slice(-500)}`));
       if (!debugPort) reject(new Error(`Chromium exited early (code=${code}, signal=${signal}).\n${buf.slice(-500)}`));
     });
   });

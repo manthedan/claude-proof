@@ -180,7 +180,7 @@ Everything deterministic — the bundled specs, browser BFS, local Z3 cross-chec
 
 ```bash
 npm run check         # runs all 6 stages offline with 0 skips
-npm test              # 406 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
+npm test              # 410 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
 npm run eval:local    # 28-case deterministic eval (add -- --strict for zero skips)
 npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 ```
@@ -190,7 +190,7 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 | `npm run typecheck` | `tsc --noEmit` — passes |
 | `npm run lint` | `0` violations across `93` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
 | `npm run build` | Compiles browser ES modules + self-contained `public/dist/mcp-app.html` |
-| `npm test` | `406/406` passed, `0` skips |
+| `npm test` | `410/410` passed, `0` skips |
 | `npm run eval:local -- --strict` | `146/146` Z3 + Hypothesis checks passed, `0` skips |
 | `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `385` invariant checks across 40 seeded actions, `0` violations |
 
@@ -212,7 +212,7 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 
 ## Hosting, Docker & Security
 
-`Dockerfile` and `render.yaml` package a non-root Node 24 + Python `.venv` (`z3-solver`, `hypothesis`, `pytest`) image that auto-deploys to Render Starter (`healthCheckPath: /api/status`, `TRUST_PROXY=1`, `robots.txt` `Disallow: /`, `X-Robots-Tag: noindex, nofollow`). `vercel.json` and `api/` remain included for Node-only hosting (where browser BFS runs locally and Z3 gracefully reports `z3_unavailable`).
+`Dockerfile` and `render.yaml` package a non-root Node 24 + Python `.venv` (`z3-solver`, `hypothesis`, `pytest`) image that auto-deploys to Render Starter (`healthCheckPath: /api/status`, `TRUST_PROXY=1`, `robots.txt` `Disallow: /`, `X-Robots-Tag: noindex, nofollow`).
 
 **Security & isolation highlights:**
 - **No client-side API keys:** `ANTHROPIC_API_KEY` is read strictly from server env and never exposed to the browser; `/mcp` works with `$0` server API spend by letting the caller's own Claude drive formalization.
@@ -238,7 +238,7 @@ public/     index.html  favicon.svg  styles.css  src/{app,state,machines,api,dom
 data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fda-ibrance, aws-iam, epa-water-retest, payments, iam, benefits, …)
 evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts
 scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
-test/       node --test suites (406 tests across expr, ir, solver, algebra, gate, codegen, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host)
+test/       node --test suites (410 tests across expr, ir, solver, algebra, gate, codegen, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host)
 ```
 
 ---

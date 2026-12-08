@@ -6,7 +6,7 @@ export function envInt(name: string, fallback: number) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-function quotaKey(key: string) {
+export function quotaKey(key: string) {
   const address = key.split('%', 1)[0];
   if (!isIPv6(address)) return key;
   // URL parsing canonicalizes zero compression and dotted IPv4 suffixes.

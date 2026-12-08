@@ -554,10 +554,20 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     }
     const { structuredContent, ...out } = await handler(args, { ...rpcOpts, progressToken });
     const payload = structuredContent ?? (name === 'formalize_spec' && out.ok ? out : undefined);
+    let text: string;
+    if (name === 'open_workbench' && out.ok) {
+      const { ir, result } = structuredContent as { ir: IR; result: CheckedModel };
+      const counts = Object.entries(result.counts).map(([status, count]) => `${count} ${status}`).join(', ');
+      const questions = ir.assumptions.filter(a => a.defaultState === 'unknown').length;
+      const title = ir.title.replace(/\s+/g, ' ');
+      text = `${title}${out.specId ? ' (specId: ' + out.specId + ')' : ''}\n${counts}, ${questions} open questions.\nFull model loaded in the interactive workbench.`;
+    } else {
+      text = typeof out.guide === 'string' ? out.guide : JSON.stringify(out, null, 2);
+    }
     return { jsonrpc: '2.0', id, result: {
       ...(name === 'open_workbench' && out.ok ? { _meta: uiMeta } : {}),
       ...(payload ? { structuredContent: payload } : {}),
-      content: [{ type: 'text', text: typeof out.guide === 'string' ? out.guide : JSON.stringify(out, null, 2) }], isError: !out.ok,
+      content: [{ type: 'text', text }], isError: !out.ok,
     } };
   } catch (err) {
     return rpcErr(id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);

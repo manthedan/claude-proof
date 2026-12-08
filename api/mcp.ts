@@ -46,6 +46,9 @@ export default async function mcp(req: IncomingMessage, res: ServerResponse) {
       return sendJson(res, err.status, { error: err.code, message: err.message }, { ...headers, ...err.extra.headers });
     }
   }
+  if (messages.filter(msg => (msg as { method?: string } | null)?.method === 'initialize').length > 1) {
+    return sendJson(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Only one initialize request is allowed per batch.' } });
+  }
   let scenarios = 0;
   for (const raw of messages) {
     const msg = raw as { method?: string; params?: { name?: string; arguments?: { scenarios?: unknown } } } | null;
@@ -68,7 +71,7 @@ export default async function mcp(req: IncomingMessage, res: ServerResponse) {
       demoAccess: hasDemoAccess(req), chargeZ3: () => enforceZ3Access(req, headers),
     });
     if (init && reply?.result) {
-      try { session = issueSession(); }
+      try { session = issueSession(clientIp(req)); }
       catch (error) { return sendJson(res, 503, { error: String(error) }); }
       res.setHeader('Mcp-Session-Id', session);
     }

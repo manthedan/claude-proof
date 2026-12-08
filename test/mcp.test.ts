@@ -22,6 +22,10 @@ const SERVER_PATH = path.join(ROOT, 'scripts', 'mcp-server.ts');
 
 function parseToolPayload(reply: Awaited<ReturnType<typeof handleRpc>>) {
   assert.ok(reply && 'result' in reply && reply.result && typeof reply.result === 'object');
+  if ('_meta' in reply.result && 'structuredContent' in reply.result) {
+    const model = reply.result.structuredContent as { result: { ok: boolean }; specId: string };
+    return { ok: model.result.ok, specId: model.specId };
+  }
   const content = (reply.result as { content: { type: string; text: string }[] }).content;
   return JSON.parse(content[0].text);
 }
@@ -1023,12 +1027,11 @@ test('Workbench resources, UI tools and probe summaries are usable without model
   for (const args of [{ ir }, { specId: 'medicaid-ex-parte' }]) {
     const response = await rpc('tools/call', { name: 'open_workbench', arguments: args });
     assert.ok(response.structuredContent.ir.title);
-    const summary = JSON.parse(response.content[0].text);
-    assert.deepEqual(summary.openQuestions.map((q: { id: string }) => q.id),
-      response.structuredContent.ir.assumptions.filter((a: { defaultState: string }) => a.defaultState === 'unknown').map((a: { id: string }) => a.id));
-    assert.deepEqual(summary.counterexamples.map((v: { id: string }) => v.id),
-      response.structuredContent.result.invariants.filter((v: { violation: unknown }) => v.violation).map((v: { id: string }) => v.id));
-    assert.equal(response.structuredContent.specId, args.specId ?? summary.specId);
+    const text = response.content[0].text;
+    assert.ok(text.includes(response.structuredContent.ir.title));
+    assert.ok(text.includes(response.structuredContent.specId));
+    assert.match(text, /open questions\.\nFull model loaded in the interactive workbench/);
+    assert.equal(text.split('\n').length, 3);
     assert.equal(response.structuredContent.result.ok, true);
   }
   const probes = async () => JSON.parse((await rpc('tools/call', { name: 'run_faithfulness_probes', arguments: { ir } })).content[0].text);
