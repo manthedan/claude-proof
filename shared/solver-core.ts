@@ -289,6 +289,7 @@ export function verify(input: unknown, opts: VerifyOptions = {}): CheckResult {
       assign, traces, errorTraces, states: run.states, transitions: run.transitions, truncated: run.truncated,
       complete: run.complete, exhaustive: run.exhaustive, rangeClipped: run.rangeClipped, terminals: run.terminals, deepest: run.deepest,
       enabled: run.enabled, evalCounts: run.evalCounts, clipped: run.clipped, evalErrors: run.evalErrors, probeStats: run.probeStats,
+      // Closure only covers the declared graph. Clipped edges and failed evaluations can hide violations.
       sound: run.exhaustive && !run.evalErrors.length && !run.rangeClipped,
     };
   });
@@ -305,6 +306,7 @@ export function verify(input: unknown, opts: VerifyOptions = {}): CheckResult {
     const errored = branches.map((b) => Boolean(b.errorTraces[inv.id]));
     const evaluated = branches.map((b) => (b.evalCounts[inv.id] ?? 0) > 0);
     const brokenIn = violated.filter(Boolean).length, errorIn = errored.filter(Boolean).length, evaluatedIn = evaluated.filter(Boolean).length;
+    // Step and terminal guarantees need an actual transition or terminal observation in the holding world.
     const hasSoundHolding = branches.some((b, i) => !violated[i] && !errored[i] && evaluated[i] && b.sound);
     const anyUnevaluatedHolding = branches.some((_, i) => !violated[i] && !errored[i] && !evaluated[i]);
     const taintedHolding = branches.find((b, i) => !violated[i] && b.evalErrors.length > 0) ?? null;

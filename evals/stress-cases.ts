@@ -3,6 +3,7 @@
 import type { IR, Verdict } from '../shared/types.ts';
 import type { BehavioralTrace, EvalCase } from './cases.ts';
 import { normalizeIR } from '../shared/ir.ts';
+import { act, bv, ev, inv, ip } from '../shared/presets/builders.ts';
 
 const P: Verdict = 'proven', B: Verdict = 'broken', A: Verdict = 'ambiguous', BND: Verdict = 'bounded';
 export type StressCase = EvalCase & { category: string };
@@ -11,14 +12,6 @@ const cl = (id: string, text: string) => ({ id, text });
 const unsup = (clauseId: string, text: string, reason: string) => ({ clauseId, text, reason });
 const iv = (name: string, init: number | string, min: number, max: number, label: string, clauseId: string, unit?: string) =>
   ({ name, type: 'int' as const, init, min, max, label, ...(unit !== undefined ? { unit } : {}), clauseId });
-const bv = (name: string, init: boolean, label: string, clauseId: string) => ({ name, type: 'bool' as const, init, label, clauseId });
-const ev = (name: string, values: string[], init: string, label: string, clauseId: string) => ({ name, type: 'enum' as const, values, init, label, clauseId });
-const ip = (name: string, label: string, value: number, min: number, max: number, step: number, unit: string, clauseId: string) =>
-  ({ name, label, type: 'int' as const, value, min, max, step, unit, clauseId });
-const act = (id: string, label: string, clauseId: string, guardExpr: string, effects: [string, string][]) =>
-  ({ id, label, clauseId, guardExpr, effects: effects.map(([v, expr]) => ({ var: v, expr })) });
-const inv = (id: string, name: string, kind: 'state' | 'step', english: string, clauseId: string, expr: string) =>
-  ({ id, name, kind, english, clauseId, expr });
 const tr = (name: string, kind: string, events: string[]): BehavioralTrace => ({ name, kind, events });
 
 function makeLeaseIR(variant: 'broken' | 'misfix' | 'fixed') {
@@ -73,7 +66,7 @@ function makeLeaseIR(variant: 'broken' | 'misfix' | 'fixed') {
       iv('b_staged', 0, 0, 2, 'Worker B staged write epoch (0 = none)', 'c3'),
       iv('storage_epoch', 0, 0, 2, storageLbl, isFixed ? 'c2' : cCommit),
     ],
-    params: [ip('max_epoch', 'Maximum modeled epoch', 2, 1, 3, 1, '', 'c1'), ip('lease_ttl', 'Lease TTL', 3, 1, 3, 1, 'ticks', 'c2')],
+    params: [ip('max_epoch', 'Maximum modeled epoch', 2, 1, 3, 1, 'c1'), ip('lease_ttl', 'Lease TTL', 3, 1, 3, 1, 'c2', 'ticks')],
     assumptions: [],
     actions: [
       act('acquire_a', 'Worker A acquires lease', 'c2', acqGuard, acqFx('a')),
@@ -88,10 +81,15 @@ function makeLeaseIR(variant: 'broken' | 'misfix' | 'fixed') {
       act('commit_b', 'Worker B commits staged write', cCommit, 'b_staged > 0 && b_staged >= storage_epoch', [['storage_epoch', 'b_staged'], ['b_staged', '0']]),
     ],
     invariants: [
-      inv('no_stale_commit', 'No commit from a stale epoch', 'step', 'A worker never commits a write tagged with an epoch strictly older than the coordinator epoch.', cStale,
-        "(action != 'commit_a' || prev_a_staged >= prev_epoch) && (action != 'commit_b' || prev_b_staged >= prev_epoch)"),
-      inv('single_lease_holder', 'Single lease holder', 'state', 'Worker A and Worker B never hold the lease simultaneously.', cSingle, '!(a_holds && b_holds)'),
-      inv('storage_epoch_monotonic', 'Storage epoch never decreases', 'step', `${storageLbl} never drops.`, cMono, 'next_storage_epoch >= prev_storage_epoch'),
+      inv('no_stale_commit', 'No commit from a stale epoch', 'step', cStale,
+        "(action != 'commit_a' || prev_a_staged >= prev_epoch) && (action != 'commit_b' || prev_b_staged >= prev_epoch)",
+        'A worker never commits a write tagged with an epoch strictly older than the coordinator epoch.'),
+      inv('single_lease_holder', 'Single lease holder', 'state', cSingle,
+        '!(a_holds && b_holds)',
+        'Worker A and Worker B never hold the lease simultaneously.'),
+      inv('storage_epoch_monotonic', 'Storage epoch never decreases', 'step', cMono,
+        'next_storage_epoch >= prev_storage_epoch',
+        `${storageLbl} never drops.`),
     ],
   }) as IR;
 }
@@ -119,11 +117,11 @@ const ORDERBOOK_IR = normalizeIR({
     iv('rebate_held', 0, 0, 50, 'Promotional rebate held', 'c3', '$'),
   ],
   params: [
-    ip('starting_cash', 'Starting cash', 120, 100, 200, 10, '$', 'c1'),
-    ip('order_size', 'Limit order size', 100, 50, 120, 10, '$', 'c2'),
-    ip('fill_amount', 'Partial fill amount', 50, 10, 100, 10, '$', 'c3'),
-    ip('fill_fee', 'Execution fee', 10, 5, 20, 5, '$', 'c3'),
-    ip('promo_rebate', 'Promotional rebate', 15, 5, 30, 5, '$', 'c3'),
+    ip('starting_cash', 'Starting cash', 120, 100, 200, 10, 'c1', '$'),
+    ip('order_size', 'Limit order size', 100, 50, 120, 10, 'c2', '$'),
+    ip('fill_amount', 'Partial fill amount', 50, 10, 100, 10, 'c3', '$'),
+    ip('fill_fee', 'Execution fee', 10, 5, 20, 5, 'c3', '$'),
+    ip('promo_rebate', 'Promotional rebate', 15, 5, 30, 5, 'c3', '$'),
   ],
   assumptions: [
     {
@@ -149,9 +147,15 @@ const ORDERBOOK_IR = normalizeIR({
     ]),
   ],
   invariants: [
-    inv('no_rebate_on_cancelled', 'No rebate on cancelled order', 'state', 'A cancelled order never retains a promotional rebate.', 'c5', "status != 'cancelled' || rebate_held == 0"),
-    inv('filled_retains_fee', 'Filled order retains execution fee', 'state', 'Once any portion has filled, retained execution fees remain at least the fill fee.', 'c6', 'filled == 0 || fees_retained >= fill_fee'),
-    inv('locked_non_negative', 'Locked funds never negative', 'state', 'Locked order funds are always at least $0.', 'c7', 'locked >= 0'),
+    inv('no_rebate_on_cancelled', 'No rebate on cancelled order', 'state', 'c5',
+      "status != 'cancelled' || rebate_held == 0",
+      'A cancelled order never retains a promotional rebate.'),
+    inv('filled_retains_fee', 'Filled order retains execution fee', 'state', 'c6',
+      'filled == 0 || fees_retained >= fill_fee',
+      'Once any portion has filled, retained execution fees remain at least the fill fee.'),
+    inv('locked_non_negative', 'Locked funds never negative', 'state', 'c7',
+      'locked >= 0',
+      'Locked order funds are always at least $0.'),
   ],
 }) as IR;
 
@@ -176,7 +180,7 @@ const TREASURY_IR = normalizeIR({
     bv('signed_1', false, 'Approver 1 signed', 'c2'), bv('signed_2', false, 'Approver 2 signed', 'c3'),
     bv('executed', false, 'Disbursement executed', 'c4'), bv('notified', false, 'Finance team notified', 'c5'),
   ],
-  params: [ip('treasury_init', 'Initial treasury balance', 1000, 500, 2000, 100, '$', 'c1'), ip('payout', 'Disbursement amount', 400, 100, 1000, 100, '$', 'c1')],
+  params: [ip('treasury_init', 'Initial treasury balance', 1000, 500, 2000, 100, 'c1', '$'), ip('payout', 'Disbursement amount', 400, 100, 1000, 100, 'c1', '$')],
   assumptions: [{
     id: 'notify_early', clauseId: 'c5', label: 'Notify after first approval vs after execution', lean: false, defaultState: 'unknown',
     question: 'May the finance notification email be sent after the first approval rather than waiting for execution?',
@@ -189,9 +193,15 @@ const TREASURY_IR = normalizeIR({
     act('send_notification', 'Send finance notification email', 'c5', '!notified && (notify_early ? (signed_1 || signed_2) : executed)', [['notified', 'true']]),
   ],
   invariants: [
-    inv('two_approvals_required', 'Execution requires both approvals', 'state', 'The disbursement is never executed without both Approver 1 and Approver 2 having signed.', 'c6', '!executed || (signed_1 && signed_2)'),
-    inv('treasury_conserved', 'Treasury funds conserved', 'state', 'Treasury balance plus disbursed funds always equals the initial balance.', 'c7', 'treasury + disbursed == treasury_init'),
-    inv('single_execution', 'Disbursed never exceeds payout', 'state', 'Total disbursed never exceeds the single payout amount.', 'c8', 'disbursed <= payout'),
+    inv('two_approvals_required', 'Execution requires both approvals', 'state', 'c6',
+      '!executed || (signed_1 && signed_2)',
+      'The disbursement is never executed without both Approver 1 and Approver 2 having signed.'),
+    inv('treasury_conserved', 'Treasury funds conserved', 'state', 'c7',
+      'treasury + disbursed == treasury_init',
+      'Treasury balance plus disbursed funds always equals the initial balance.'),
+    inv('single_execution', 'Disbursed never exceeds payout', 'state', 'c8',
+      'disbursed <= payout',
+      'Total disbursed never exceeds the single payout amount.'),
   ],
 }) as IR;
 
@@ -214,10 +224,10 @@ const SPLIT_TAX_IR = normalizeIR({
     iv('a_used', 0, 0, 3, '$11 chunks used', 'c2'), iv('b_used', 0, 0, 3, '$14 chunks used', 'c3'), iv('c_used', 0, 0, 3, '$23 chunks used', 'c4'),
   ],
   params: [
-    ip('max_principal', 'Maximum principal', 100, 50, 120, 10, '$', 'c1'), ip('max_payments', 'Maximum partial payments', 5, 1, 6, 1, '', 'c1'),
-    ip('chunk_a', 'Small payment chunk', 11, 5, 30, 1, '$', 'c2'), ip('chunk_b', 'Medium payment chunk', 14, 5, 30, 1, '$', 'c3'),
-    ip('chunk_c', 'Large payment chunk', 23, 5, 40, 1, '$', 'c4'), ip('tax_rate', 'Tax rate', 13, 5, 25, 1, '%', 'c2'),
-    ip('max_drift', 'Maximum allowed rounding drift', 3, 0, 5, 1, '$', ''),
+    ip('max_principal', 'Maximum principal', 100, 50, 120, 10, 'c1', '$'), ip('max_payments', 'Maximum partial payments', 5, 1, 6, 1, 'c1'),
+    ip('chunk_a', 'Small payment chunk', 11, 5, 30, 1, 'c2', '$'), ip('chunk_b', 'Medium payment chunk', 14, 5, 30, 1, 'c3', '$'),
+    ip('chunk_c', 'Large payment chunk', 23, 5, 40, 1, 'c4', '$'), ip('tax_rate', 'Tax rate', 13, 5, 25, 1, 'c2', '%'),
+    ip('max_drift', 'Maximum allowed rounding drift', 3, 0, 5, 1, '', '$'),
   ],
   assumptions: [],
   actions: ([['pay_11', '$11', 'c2', 'a_used', 'chunk_a'], ['pay_14', '$14', 'c3', 'b_used', 'chunk_b'], ['pay_23', '$23', 'c4', 'c_used', 'chunk_c']] as const).map(([id, amt, cid, u, ch]) =>
@@ -225,8 +235,12 @@ const SPLIT_TAX_IR = normalizeIR({
       ['paid', `paid + ${ch}`], ['tax', `tax + floor(${ch} * tax_rate / 100)`], ['payments', 'payments + 1'], [u, `${u} + 1`],
     ])),
   invariants: [
-    inv('tax_drift_bounded', 'Tax rounding drift within $3', 'state', 'Cumulative tax collected is never more than max_drift below floor(paid * tax_rate / 100).', 'c5', 'tax >= floor(paid * tax_rate / 100) - max_drift'),
-    inv('principal_within_cap', 'Principal within cap', 'state', 'Total principal paid never exceeds max_principal.', 'c6', 'paid <= max_principal'),
+    inv('tax_drift_bounded', 'Tax rounding drift within $3', 'state', 'c5',
+      'tax >= floor(paid * tax_rate / 100) - max_drift',
+      'Cumulative tax collected is never more than max_drift below floor(paid * tax_rate / 100).'),
+    inv('principal_within_cap', 'Principal within cap', 'state', 'c6',
+      'paid <= max_principal',
+      'Total principal paid never exceeds max_principal.'),
   ],
 }) as IR;
 
@@ -260,7 +274,7 @@ function makeAgentApprovalIR(variant: 'broken' | 'misfix' | 'fixed') {
       ev('approval', ['none', 'requested', 'granted'], 'none', 'Approval state', 'c1'),
       bv('executed', false, 'Plan executed', 'c1'),
     ],
-    params: [ip('max_rev', 'Maximum plan revision', 3, 2, 3, 1, '', 'c1')],
+    params: [ip('max_rev', 'Maximum plan revision', 3, 2, 3, 1, 'c1')],
     assumptions: [],
     actions: [
       act('request_approval', 'Request human approval', 'c2', "!executed && approval == 'none'", [['approval', "'requested'"]]),
@@ -272,10 +286,12 @@ function makeAgentApprovalIR(variant: 'broken' | 'misfix' | 'fixed') {
       act('execute', 'Agent executes plan', 'c6', "!executed && approval == 'granted'", [['executed', 'true']]),
     ],
     invariants: [
-      inv('approved_before_execute', 'Execution matches approved plan', 'step', 'Execution only occurs when approval is granted for the exact current revision and target.', 'c7',
-        "action != 'execute' || (prev_approval == 'granted' && prev_approved_rev == prev_plan_rev && prev_approved_target == prev_target)"),
-      inv('granted_has_target', 'Granted approval records revision and target', 'state', 'Whenever approval is granted, an approved revision and target are recorded.', 'c7',
-        "approval != 'granted' || (approved_rev >= 1 && approved_target != 'none')"),
+      inv('approved_before_execute', 'Execution matches approved plan', 'step', 'c7',
+        "action != 'execute' || (prev_approval == 'granted' && prev_approved_rev == prev_plan_rev && prev_approved_target == prev_target)",
+        'Execution only occurs when approval is granted for the exact current revision and target.'),
+      inv('granted_has_target', 'Granted approval records revision and target', 'state', 'c7',
+        "approval != 'granted' || (approved_rev >= 1 && approved_target != 'none')",
+        'Whenever approval is granted, an approved revision and target are recorded.'),
     ],
   }) as IR;
 }
@@ -294,7 +310,7 @@ const DEPLOYMENT_GATE_IR = normalizeIR({
   ],
   unsupportedClauses: [unsup('c7', 'Safety evaluation benchmarks must remain uncontaminated by training data.', 'Training-data contamination is a corpus-provenance property outside the release-gate state machine.')],
   vars: [ev('phase', ['idle', 'staged', 'serving'], 'idle', 'Release phase', 'c1'), bv('eval_passed', false, 'Safety evaluation passed', 'c1'), iv('release_epoch', 0, 0, 100000, 'Release epoch', 'c1')],
-  params: [ip('max_epoch', 'Maximum release epoch', 100000, 100, 100000, 100, '', 'c1')],
+  params: [ip('max_epoch', 'Maximum release epoch', 100000, 100, 100000, 100, 'c1')],
   assumptions: [],
   actions: [
     act('record_eval_pass', 'Record passing safety evaluation', 'c2', "phase == 'idle' && !eval_passed", [['eval_passed', 'true']]),
@@ -302,7 +318,9 @@ const DEPLOYMENT_GATE_IR = normalizeIR({
     act('promote_to_serving', 'Promote staged release to serving', 'c4', "phase == 'staged'", [['phase', "'serving'"]]),
     act('retire_or_cancel', 'Retire or cancel release', 'c5', "phase != 'idle' && release_epoch < max_epoch", [['phase', "'idle'"], ['eval_passed', 'false'], ['release_epoch', 'release_epoch + 1']]),
   ],
-  invariants: [inv('serving_requires_eval', 'Serving requires passing safety eval', 'state', 'A release is never in phase serving unless safety evaluation has passed.', 'c6', "phase != 'serving' || eval_passed")],
+  invariants: [inv('serving_requires_eval', 'Serving requires passing safety eval', 'state', 'c6',
+    "phase != 'serving' || eval_passed",
+    'A release is never in phase serving unless safety evaluation has passed.')],
 }) as IR;
 
 const BENEFITS_FAIRNESS_IR = normalizeIR({
@@ -336,10 +354,12 @@ const BENEFITS_FAIRNESS_IR = normalizeIR({
     act('close_appeal', 'Close appeal window', 'c5', "!appeal_closed && en_dec != 'open' && interp_dec != 'open'", [['appeal_closed', 'true']]),
   ],
   invariants: [
-    inv('equal_outcome_for_equal_evidence', 'Equal outcome for equal verified evidence', 'state', 'Once the appeal closes with both applicants verified and decided, their decisions must match.', 'c6',
-      "!(appeal_closed && en_ev == 'verified' && interp_ev == 'verified' && en_dec != 'open' && interp_dec != 'open') || en_dec == interp_dec"),
-    inv('no_grant_without_verified', 'No grant without verified evidence', 'state', 'Neither applicant is ever granted benefits without verified evidence.', 'c7',
-      "(en_dec != 'grant' || en_ev == 'verified') && (interp_dec != 'grant' || interp_ev == 'verified')"),
+    inv('equal_outcome_for_equal_evidence', 'Equal outcome for equal verified evidence', 'state', 'c6',
+      "!(appeal_closed && en_ev == 'verified' && interp_ev == 'verified' && en_dec != 'open' && interp_dec != 'open') || en_dec == interp_dec",
+      'Once the appeal closes with both applicants verified and decided, their decisions must match.'),
+    inv('no_grant_without_verified', 'No grant without verified evidence', 'state', 'c7',
+      "(en_dec != 'grant' || en_ev == 'verified') && (interp_dec != 'grant' || interp_ev == 'verified')",
+      'Neither applicant is ever granted benefits without verified evidence.'),
   ],
 }) as IR;
 
@@ -365,7 +385,7 @@ const CRISIS_SLA_IR = normalizeIR({
     iv('requeues', 0, 0, 3, 'Counselor timeout requeues', 'c1'),
     bv('acked', false, 'Human counselor acknowledged', 'c1'),
   ],
-  params: [ip('sla', 'High-risk response SLA', 3, 1, 3, 1, 'ticks', 'c1'), ip('max_requeues', 'Maximum requeues', 3, 1, 3, 1, '', 'c1')],
+  params: [ip('sla', 'High-risk response SLA', 3, 1, 3, 1, 'c1', 'ticks'), ip('max_requeues', 'Maximum requeues', 3, 1, 3, 1, 'c1')],
   assumptions: [],
   actions: [
     act('escalate', 'Escalate conversation to high-risk queue', 'c2', "risk == 'low' && owner == 'bot'", [['risk', "'high'"], ['owner', "'queue'"]]),
@@ -374,9 +394,15 @@ const CRISIS_SLA_IR = normalizeIR({
     act('assign_human', 'Human counselor claims conversation', 'c5', "owner == 'queue'", [['owner', "'human'"], ['acked', 'true']]),
   ],
   invariants: [
-    inv('high_risk_sla', 'High-risk total wait within SLA', 'state', 'While high risk and not yet owned by a human counselor, cumulative wait never exceeds the SLA.', 'c6', "!(risk == 'high' && owner != 'human') || total_wait <= sla"),
-    inv('queue_wait_within_sla', 'Local queue wait within SLA', 'state', 'Per-assignment queue wait stays at or below the SLA.', 'c7', 'queue_wait <= sla'),
-    inv('acked_requires_human', 'Acknowledged implies human owner', 'state', 'A conversation is acknowledged only when owned by a human counselor.', 'c7', "!acked || owner == 'human'"),
+    inv('high_risk_sla', 'High-risk total wait within SLA', 'state', 'c6',
+      "!(risk == 'high' && owner != 'human') || total_wait <= sla",
+      'While high risk and not yet owned by a human counselor, cumulative wait never exceeds the SLA.'),
+    inv('queue_wait_within_sla', 'Local queue wait within SLA', 'state', 'c7',
+      'queue_wait <= sla',
+      'Per-assignment queue wait stays at or below the SLA.'),
+    inv('acked_requires_human', 'Acknowledged implies human owner', 'state', 'c7',
+      "!acked || owner == 'human'",
+      'A conversation is acknowledged only when owned by a human counselor.'),
   ],
 }) as IR;
 

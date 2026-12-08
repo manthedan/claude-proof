@@ -145,6 +145,18 @@ export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, 
   }
 }
 
+/**
+ * Build a handler.
+ *
+ *   methods   allowed HTTP methods
+ *   claude    true for endpoints that call Claude: rate limited per client IP,
+ *             and answered with 503 `no_api_key` when the server has no key
+ *   maxBody   body size limit in bytes
+ *   before    optional async ({ req, headers }) run after the method check and
+ *             before the body is read: refuse or rate limit here so a rejected
+ *             request costs nothing. It may add response headers.
+ *   run       async ({ body, req, signal }) -> { status?, body, headers? }
+ */
 export function defineHandler({ methods = ['POST'], claude = false, maxBody = 64 * 1024, before, run }: HandlerOptions) {
   return async function handler(req: Request, res: ServerResponse) {
     const headers: Headers = {}, ac = new AbortController();

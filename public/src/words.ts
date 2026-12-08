@@ -124,7 +124,14 @@ export function resultPhrase(label: string) {
   return verb ? cap(`${participle(verb)} to ${withoutArticles(words.slice(3)).join(' ')}`) : null;
 }
 
-const RULE_VERBS = new Set('cascade ignore apply allow require include exclude expire revoke toll reverse permit prevent reject accept propagate inherit override extend suspend waive restrict enforce skip deny trigger continue remain survive carry cover bar keep lose restore cancel terminate send notify accrue vest renew lapse bind replace reduce shrink receive deliver become follow retain exceed post phase block lock count take stop pause drop grant end stay pay hold use need void settle wait fail deduplicate dedupe retry reset refund charge close treat round'.split(' '));
+const RULE_VERBS = new Set([
+  'cascade ignore apply allow require include exclude expire revoke toll reverse permit prevent',
+  'reject accept propagate inherit override extend suspend waive restrict enforce skip deny',
+  'trigger continue remain survive carry cover bar keep lose restore cancel terminate send notify',
+  'accrue vest renew lapse bind replace reduce shrink receive deliver become follow retain exceed',
+  'post phase block lock count take stop pause drop grant end stay pay hold use need void settle',
+  'wait fail deduplicate dedupe retry reset refund charge close treat round',
+].join(' ').split(' '));
 const BE = new Set(['is', 'are', 'was', 'were']);
 const MODAL_NOT: Record<string, string> = { can: 'cannot', will: 'will not', may: 'may not' };
 const NOT_A_SUBJECT = new Set('the a an its their his her this that these those which who of to in on at for by with from no each every all any some and or not never as than per'.split(' '));

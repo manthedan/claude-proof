@@ -153,3 +153,39 @@ test('hygiene/no-commented-out-code flags blocks of >= 3 commented code lines wh
     'export const ok = 1;',
   ].join('\n'));
 });
+
+test('comment checks reach trivia inside empty delimiters', () => {
+  for (const form of ['() => { MARK }', '({ MARK })', '[ MARK ]', '( MARK ) => 1', 'foo( MARK )']) {
+    assertCatches('hygiene/no-drift-markers', 'shared/example.ts', form.replace('MARK', '/* FIXME */'));
+    assertCatches('hygiene/no-commented-out-code', 'shared/example.ts', form.replace('MARK', '\n// a();\n// b();\n// c();\n'));
+  }
+  assertClean('shared/example.ts', 'const msg = `before ${1} /* TODO */ after`;');
+});
+
+test('boundary checks cover TypeScript module references and nested state targets', () => {
+  for (const source of ["export type F = import('node:fs').Stats", "import fs = require('node:fs')"]) {
+    assertCatches('boundary/shared-pure', 'shared/example.ts', source);
+  }
+  for (const target of ['S', 'S.ui', 'S.a.b']) {
+    for (const method of ['assign', 'defineProperty']) {
+      assertCatches('boundary/view-no-state-mutation', 'public/src/view-spec.ts', `Object.${method}(${target}, x, y)`);
+    }
+  }
+});
+
+test('document writers are forbidden on all global receivers', () => {
+  for (const prefix of ['', 'window.', 'self.', 'globalThis.']) {
+    for (const method of ['write', 'writeln']) {
+      assertCatches('safety/no-html-injection', 'public/src/dom.ts', `${prefix}document.${method}(s)`);
+    }
+  }
+});
+
+test('source files including scripts and evals allow 750 physical lines', () => {
+  for (const dir of ['shared', 'server', 'api', 'public/src', 'scripts', 'evals']) {
+    const file = `${dir}/example.ts`;
+    assertClean(file, '\n'.repeat(750));
+    assertCatches('hygiene/max-file-lines', file, '\n'.repeat(750) + '// final line');
+  }
+  assertClean('test/example.test.ts', '\n'.repeat(751));
+});

@@ -170,10 +170,11 @@ export function scoreProofPerRequirement(
   return { total: refInvs.length, matched, correct, details };
 }
 
-export function scoreBehavioralTraces(ir: IR, traces: BehavioralTrace[], { refActions = [] }: { refActions?: IR['actions'] } = {}) {
+export function scoreBehavioralTraces(ir: IR, traces: BehavioralTrace[], { refActions }: { refActions?: IR['actions'] } = {}) {
   if (!Array.isArray(traces) || !traces.length) return { total: 0, passed: 0, details: [] };
   const mapAction = (refId: string) => {
     if (ir.actions.some((a) => a.id === refId)) return refId;
+    if (!refActions) return null; // Local fixtures name exact actions. Only live models need alignment.
     const refAct = refActions.find((a) => a.id === refId);
     const refText = refAct ? `${refAct.id.replace(/_/g, ' ')} ${refAct.label || ''} ${refAct.description || ''}` : refId.replace(/_/g, ' ');
     let best: string | null = null, bestScore = 0;

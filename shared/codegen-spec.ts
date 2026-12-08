@@ -266,7 +266,9 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
         + '2. Re-run Claude Proof until every invariant is proven, then regenerate this handoff.\n\n'
         + 'If you must start now, treat each counterexample in section 2 as a required regression test.'
       : '1. Implement the actions in section 4 exactly: same guards, same effects, effects applied together.\n'
-        + '2. Keep `test_model.py` in the repository untouched (100% locked by `# CONTRACT_SHA256`). Point `SystemUnderTest` in `sut_adapter.py` at an adapter around your real implementation and run `pytest test_model.py`. The state machine drives random action sequences and asserts every invariant.\n'
+        + '2. Keep `test_model.py` in the repository untouched (100% locked by `# CONTRACT_SHA256`). '
+        + 'Point `SystemUnderTest` in `sut_adapter.py` at an adapter around your real implementation and run `pytest test_model.py`. '
+        + 'The state machine drives random action sequences and asserts every invariant.\n'
         + '3. Run `python model_z3.py` to re-prove the invariants independently with Z3 (bounded BMC + sound `k`-induction) whenever a rule or parameter changes.\n'
         + '4. Never weaken an invariant or edit `test_model.py` to make a test pass. If the implementation needs different behavior, change the rule in section 1, re-verify, and regenerate these files.',
     ...(excludedCount > 0 ? ['', 'The rules in section 3 are not covered by any of the generated checks. Implement and test them separately.'] : []),

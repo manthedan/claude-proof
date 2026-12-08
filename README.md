@@ -172,11 +172,11 @@ python3 -m venv .venv && .venv/bin/pip install z3-solver hypothesis pytest
 ## Layout
 
 ```
-shared/     expr.ts  ir.ts  solver.ts  algebra.ts  gate.ts  codegen.ts  fsm.ts  types.ts  presets/
-server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,ratelimit,irinput,fixes,spec-store}.ts
+shared/     expr.ts  ir.ts  solver*.ts  probes.ts  algebra.ts  gate.ts  codegen*.ts  fsm.ts  types.ts  presets/
+server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,ratelimit,faithfulness,roundtrip,fixes,spec-store}.ts
 api/        status.ts  specs.ts  formalize.ts  backtranslate.ts  naive-check.ts  propose-fix.ts
 public/     index.html  favicon.svg  styles.css  src/{app,state,machines,api,dom,upload,words,view-*,overlays}.ts
 evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts
-scripts/    build.ts  lint.ts  verify-ui.ts  mcp-server.ts  python-env.ts  curated-prompts.ts  generate-showcase-specs.ts
+scripts/    build.ts  lint.ts  verify-ui.ts  mcp-server.ts  z3-runner.ts  python-env.ts  curated-prompts.ts  generate-showcase-specs.ts
 test/       node --test suites (expr, ir, solver, algebra, gate, codegen, parity-fuzz, presets, api, claude, formalize, ratelimit, spec-store, state, state-machines, ui, lint, evals, mcp)
 ```

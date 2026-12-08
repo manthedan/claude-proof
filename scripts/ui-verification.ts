@@ -296,7 +296,9 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         must(del || ins, 'The proposed fix shows no del/ins diff');
         const seen = await ev(`({ by: __v.q('#fixBy')?.textContent ?? '', raw: __v.qa('#fixState del, #fixState ins').map((e) => e.textContent).filter((t) => /^(unknown|true|false)$/.test(t)),
           bottom: __v.q('#fixState [data-fix="apply"]').getBoundingClientRect().bottom, h: window.innerHeight })`);
-        must(/^(Found by|Suggested by)/.test(seen.by) && !seen.raw.length && seen.bottom <= seen.h, `Fix UI failed: ${j(seen)}`);
+        must(/^(Found by|Suggested by)/.test(seen.by), `Missing fix attribution: ${j(seen.by)}`);
+        must(!seen.raw.length, `Fix diff exposes raw values: ${seen.raw.join(', ')}`);
+        must(seen.bottom <= seen.h, `Apply button bottom ${seen.bottom}px exceeds viewport height ${seen.h}px`);
         await check(`smoke:fix:${id}:proposed`);
         await shot('fix');
         await click('#fixState [data-fix="discard"]');
@@ -438,7 +440,11 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
             texts: __v.qa('#auditTable [data-modeled="sets"]').map((e) => e.textContent), state: __v.q('#backState').dataset.state,
             note: __v.q('#backState').textContent, run: Boolean(__v.q('#runBack') && !__v.q('#runBack').disabled), kind: __v.q('#provenance').dataset.kind };
         })()`);
-        must(!withValues.some((c) => !m.sets.includes(c)) && !m.mixed.length && !m.texts.some((t: string) => !/^Sets: \w+ = \S/.test(t)), `Audit modeling mismatch for ${id}`);
+        const missing = withValues.filter((c) => !m.sets.includes(c));
+        must(!missing.length, `Audit omits modeled values for ${id} clauses ${missing.join(", ")}`);
+        must(!m.mixed.length, `Audit labels modeled clauses as context-only for ${id}: ${j(m.mixed)}`);
+        const malformed = m.texts.filter((t: string) => !/^Sets: \w+ = \S/.test(t));
+        must(!malformed.length, `Malformed Sets labels for ${id}: ${j(malformed)}`);
         must(m.rows && m.state === 'unavailable' && /unavailable in this mode/.test(m.note) && !m.run, `Offline audit failed for ${id}`);
         sets += m.sets.length;
         kinds.add(m.kind);
@@ -471,7 +477,9 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       }
       must(await ev<boolean>(`Boolean(__v.q('#copyFile') && __v.q('#downloadFile') && __v.q('#downloadAll'))`), 'Handoff missing Copy / Download');
       const callout = await ev(`({ issues: Boolean(__v.q('#handoffIssues')), solid: __v.q('#btnHandoff').classList.contains('solid'), label: __v.q('#btnHandoff').getAttribute('aria-label') })`);
-      must(callout.issues !== callout.solid && callout.label === (callout.solid ? 'Hand off' : 'Hand off (draft)'), 'Handoff callout/button mismatch');
+      must(callout.issues !== callout.solid, `Handoff issues=${callout.issues}, solid button=${callout.solid}`);
+      const label = callout.solid ? 'Hand off' : 'Hand off (draft)';
+      must(callout.label === label, `Expected handoff label ${j(label)}, saw ${j(callout.label)}`);
       await clickId('btnHandoff');
       must(await page() === 'spec', 'Closing the handoff did not return to the spec');
       return `${tabs.length} file tabs, 2 views, ${callout.issues ? 'unresolved-issues callout shown' : 'ready to hand off'}`;
@@ -492,7 +500,9 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         must(await ev<boolean>(`__v.kept()`), `.scrim or dialog re-mounted on starter ${i}`);
       }
       const off = await ev(`({ note: __v.q('#composerOffline')?.textContent ?? '', disabled: __v.q('#formalizeBtn').disabled, upload: __v.q('#specFile')?.accept ?? '' })`);
-      must(/unavailable in this mode/.test(off.note) && off.disabled && off.upload.includes('.md') && off.upload.includes('.txt'), 'Composer offline/upload failed');
+      must(/unavailable in this mode/.test(off.note), `Missing offline explanation: ${j(off.note)}`);
+      must(off.disabled, 'Formalize button is enabled offline');
+      must(off.upload.includes('.md') && off.upload.includes('.txt'), `Upload should accept .md and .txt, saw ${j(off.upload)}`);
       for (const open of [true, false, true]) {
         await ev(`(__v.q('#advanced').open = ${open})`);
         await sleep(30);
@@ -544,7 +554,10 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         const touch = await ev(`({ inDoc: __v.q('#doc').contains(__v.q('#question')), steppers: __v.qa('#doc .live.num .steppers').every((s) => s.getClientRects().length > 0),
           wrap: getComputedStyle(__v.q('#doc .live.num')).borderBottomStyle, value: getComputedStyle(__v.q('#doc .live.num .live-v')).borderBottomStyle,
           hint: __v.q('#question .q-hint').innerText.trim() })`);
-        must(touch.inDoc && touch.steppers && touch.wrap === 'none' && touch.value === 'dotted' && !/Point at/.test(touch.hint), `Phone touch layout failed (${j(touch)})`);
+        must(touch.inDoc, 'Phone question is outside the document');
+        must(touch.steppers, 'Phone numeric steppers are hidden');
+        must(touch.wrap === 'none' && touch.value === 'dotted', `Phone underline styles: wrapper=${touch.wrap}, value=${touch.value}`);
+        must(!/Point at/.test(touch.hint), `Phone hint asks for hover: ${j(touch.hint)}`);
         const assumption = await ev<string>(`__v.q('#question').dataset.assumption`);
         const qState = () => ev(`({ open: __v.q('#evidence').classList.contains('open'), use: __v.q('#useReading')?.dataset.value ?? null,
           reading: __v.q('#evReading')?.textContent ?? '', asked: __v.q('#question')?.dataset.assumption === ${j(assumption)}, note: Boolean(__v.q('#doc [data-note="clarified"]')) })`);

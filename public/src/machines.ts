@@ -65,8 +65,8 @@ export const serverStatusMachine = defineMachine<ServerState, Events<{ RECEIVED:
   initial: () => ({ status: 'unknown', known: false, reachable: false, live: false, model: null, limits: null }),
   onAny: {
     RECEIVED: (_s, { reachable, live, model = null, limits = null }) => ({
-      status: !reachable ? 'offline' : live ? 'live' : 'local', known: true, reachable,
-      live: reachable && live, model: reachable ? model : null, limits: reachable ? limits : null,
+      status: !reachable ? 'offline' : live ? 'live' : 'local', known: true, reachable: Boolean(reachable),
+      live: Boolean(reachable && live), model: reachable ? model : null, limits: reachable ? limits : null,
     }),
   },
 });

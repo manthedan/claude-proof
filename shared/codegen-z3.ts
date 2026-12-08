@@ -57,7 +57,9 @@ def check_world_symbolic(world):
         return model
 
     def witness(m, upto):
-        val = lambda term: concrete(m.evaluate(term, model_completion=True))  # noqa: E731
+        def val(term):
+            return concrete(m.evaluate(term, model_completion=True))
+
         return {"actions": [NAMES[val(a)] for a in acts[:upto]], "final": {n: show(n, val(t)) for n, t in states[upto].items()}}
 
     def probe(iid, holds, args, upto, when=None):
@@ -108,7 +110,9 @@ def check_world_kinduction(world, bmc_run, max_k=INDUCTIVE_MAX_K, per_check_ms=I
     if bmc_run["taint"] or bmc_run["range_clipped"]:
         return {}
     set_world(world)
-    ok_inv = lambda iid, need_eval=False: iid not in bmc_run["found"] and iid not in bmc_run["errors"] and (not need_eval or iid in bmc_run["evaluated"])  # noqa: E731
+    def ok_inv(iid, need_eval=False):
+        return iid not in bmc_run["found"] and iid not in bmc_run["errors"] and (not need_eval or iid in bmc_run["evaluated"])
+
     h_state = [(iid, fn) for iid, fn in STATE_INVARIANTS if ok_inv(iid)]
     h_step = [(iid, fn) for iid, fn in STEP_INVARIANTS if ok_inv(iid, True)]
     h_term = [(iid, fn) for iid, fn in TERMINAL_INVARIANTS if ok_inv(iid, True)]
@@ -131,7 +135,8 @@ def check_world_kinduction(world, bmc_run, max_k=INDUCTIVE_MAX_K, per_check_ms=I
             and all(is_unsat(solver, And(is_terminal(s), Not(INV_DEFINED[iid](s)))) for iid, _ in TERMINAL_INVARIANTS if iid in INV_DEFINED)
         )
 
-    step_safe = lambda solver, p, s, a: all(is_unsat(solver, Not(INV_DEFINED[iid](p, s, a))) for iid, _ in STEP_INVARIANTS if iid in INV_DEFINED)  # noqa: E731
+    def step_safe(solver, p, s, a):
+        return all(is_unsat(solver, Not(INV_DEFINED[iid](p, s, a))) for iid, _ in STEP_INVARIANTS if iid in INV_DEFINED)
 
     def base_ok(steps_needed):
         if steps_needed <= DEPTH:
@@ -187,7 +192,9 @@ def check_world_kinduction(world, bmc_run, max_k=INDUCTIVE_MAX_K, per_check_ms=I
 def check_world_explicit(world):
     set_world(world)
     names = list(INIT)
-    lift = lambda key: {n: _z(v) for n, v in zip(names, key)}  # noqa: E731
+    def lift(key):
+        return {n: _z(v) for n, v in zip(names, key)}
+
     root = tuple(INIT[n] for n in names)
     parent, found, found_errors, evaluated, taint = {root: None}, {}, {}, set(), []
     truncated = depth_limited = range_clipped = False
@@ -269,26 +276,43 @@ def check_world(world, mode, force_inductive=False):
     return check_world_explicit(world), "explicit"
 
 def classify(runs):
-    verdicts, broken_or_inc = {}, ("incomplete" if ASSUMPTIONS_TRUNCATED else "broken")
-    for iid in EXPECTED:
-        hit, err, ev = [iid in r["found"] for r in runs], [iid in r["errors"] for r in runs], [iid in r["evaluated"] for r in runs]
-        sound_hold = any(
-            not hit[i] and not err[i] and ev[i] and not r["taint"] and not r["range_clipped"]
-            and (iid in r["inductive"] or (not r["truncated"] and not r["depth_limited"]))
+    """Combine per-world results into one verdict per invariant (same rules as the explicit-state solver)."""
+    verdicts = {}
+    for inv_id in EXPECTED:
+        hit = [inv_id in r["found"] for r in runs]
+        err = [inv_id in r["errors"] for r in runs]
+        evaluated = [inv_id in r["evaluated"] for r in runs]
+        # A world backs a "holds" claim only when exhaustive or k-inductive, evaluated at least once, with zero taint and zero clipping.
+        sound_holding = any(
+            not hit[i] and not err[i] and evaluated[i] and not r["taint"] and not r["range_clipped"]
+            and (inv_id in r["inductive"] or (not r["truncated"] and not r["depth_limited"]))
             for i, r in enumerate(runs)
         )
-        inv_trunc = any(r["truncated"] and iid not in r["inductive"] for r in runs)
-        inv_bound = any((r["depth_limited"] and iid not in r["inductive"]) or r["range_clipped"] for r in runs)
-        verdicts[iid] = (
-            (broken_or_inc if any(hit) and not sound_hold else "error") if any(err)
-            else broken_or_inc if all(hit) else ("ambiguous" if sound_hold else broken_or_inc) if any(hit)
-            else "error" if any(not hit[i] and bool(r["taint"]) for i, r in enumerate(runs))
-            else "incomplete" if (inv_trunc or ASSUMPTIONS_TRUNCATED) else "bounded" if inv_bound
-            else "incomplete" if any(not hit[i] and not err[i] and not ev[i] for i in range(len(runs))) else "proven"
-        )
+        any_unevaluated_holding = any(not hit[i] and not err[i] and not evaluated[i] for i in range(len(runs)))
+        tainted_holding = any(not hit[i] and bool(r["taint"]) for i, r in enumerate(runs))
+        inv_truncated = any(r["truncated"] and inv_id not in r["inductive"] for r in runs)
+        inv_bounded = any((r["depth_limited"] and inv_id not in r["inductive"]) or r["range_clipped"] for r in runs)
+        if any(err):
+            verdicts[inv_id] = ("incomplete" if ASSUMPTIONS_TRUNCATED else "broken") if any(hit) and not sound_holding else "error"
+        elif all(hit):
+            verdicts[inv_id] = "incomplete" if ASSUMPTIONS_TRUNCATED else "broken"
+        elif any(hit):
+            verdicts[inv_id] = "ambiguous" if sound_holding else ("incomplete" if ASSUMPTIONS_TRUNCATED else "broken")
+        elif tainted_holding:
+            verdicts[inv_id] = "error"
+        elif inv_truncated or ASSUMPTIONS_TRUNCATED:
+            verdicts[inv_id] = "incomplete"
+        elif inv_bounded:
+            verdicts[inv_id] = "bounded"
+        elif any_unevaluated_holding:
+            verdicts[inv_id] = "incomplete"
+        else:
+            verdicts[inv_id] = "proven"
     return verdicts
 
+
 def consistent(verdict, expected, proved_ind=False, iid=None):
+    """Only accept stronger conclusions when their assumptions and domains are fully covered."""
     if verdict == expected:
         return True
     if ASSUMPTIONS_TRUNCATED:
@@ -380,9 +404,30 @@ export function renderZ3({ ir, result, open, fixed, status, worldKey }: BaseSnap
   const lines: (string | null)[] = [
     '#!/usr/bin/env python3',
     ...header([
-      `${oneLine(ir.title)}: bounded model check & sound k-induction with Z3.`,
-      'Usage: python model_z3.py [--symbolic | --explicit | --inductive]',
-      `Default: ${mode}. Exit 0: agrees (or soundly upgrades via k-induction). Exit 1: mismatch.`,
+      `${oneLine(ir.title)}: bounded model check with Z3.`,
+      '',
+      'Generated by Claude Proof from the declarative transition-system IR. This is',
+      'an independent re-check: the JavaScript solver enumerates states explicitly,',
+      'this script unrolls the same transition relation symbolically.',
+      '',
+      '    pip install z3-solver',
+      '    python model_z3.py [--symbolic | --explicit | --inductive]',
+      '',
+      'Strategies over the same Z3 encoding of guards, effects and invariants:',
+      '  symbolic   bounded model checking (DEPTH steps) plus sound k-induction (k=1..3)',
+      '             when a world is depth- or state-capped. Best for linear arithmetic.',
+      '  inductive  always runs k-induction (k=1..3) over arbitrary domain-valid states',
+      '             to prove invariants unboundedly when possible.',
+      '  explicit   forward reachability: Z3 evaluates the transition relation on',
+      '             concrete states. Always terminates, whatever the arithmetic.',
+      `Default here: ${mode}${mode === 'explicit' ? ' (the model multiplies or divides by state variables, which SMT solvers handle poorly)' : ', falling back to explicit if the solver gives up'}.`,
+      '',
+      'Verdicts: "proven" needs either exhaustive closure or a sound k-induction proof',
+      'with zero runtime evaluation errors and zero range/domain clipping. A world that',
+      'stops at DEPTH without an inductive proof gives "bounded" (not a proof).',
+      '',
+      'Exit status 0: Z3 reaches (or soundly upgrades via k-induction) the verdicts',
+      'recorded in EXPECTED. 1: soundness discrepancy or mismatch.',
     ]),
     `import itertools, json, sys, time
 from z3 import (And, Bool, BoolVal, If, Int, IntVal, IsInt, Not, Or, RealVal, Solver, ToInt, ToReal,
@@ -396,26 +441,86 @@ INDUCTIVE_CHECK_MS = 1500
 MAX_EXPLICIT_STATES = ${opts?.maxStates ?? MAX_STATES}
 NAMES = [${names.map(pyStr).join(', ')}]
 CODE = {name: i for i, name in enumerate(NAMES)}
-E = lambda name: IntVal(CODE[name])  # noqa: E731
-_z = lambda x: x if is_expr(x) else BoolVal(x) if isinstance(x, bool) else IntVal(x) if isinstance(x, int) else RealVal(repr(x))  # noqa: E731
-_real = lambda x: ToReal(_z(x)) if _z(x).is_int() else _z(x)  # noqa: E731
-_div = lambda x, y: _real(x) / _real(y)  # noqa: E731
-_floor = lambda x: _z(x) if _z(x).is_int() else ToInt(_z(x))  # noqa: E731
-_ceil = lambda x: _z(x) if _z(x).is_int() else -ToInt(-_z(x))  # noqa: E731
-_mod = lambda x, y: _z(x) - _z(y) * ToInt(_div(x, y))  # noqa: E731
-_ite = lambda c, a, b: If(_z(c), _z(a), _z(b))  # noqa: E731
-_eq = lambda a, b: _z(a) == _z(b)  # noqa: E731
-_nonzero = lambda x: _z(x) != 0  # noqa: E731
-_abs = lambda x: If(_z(x) >= 0, _z(x), -_z(x))  # noqa: E731
-_fits_int = lambda x, lo, hi: And(IsInt(_z(x)) if _z(x).is_real() else BoolVal(True), _z(x) >= lo, _z(x) <= hi)  # noqa: E731
-_fits_enum = lambda x, names: Or([_z(x) == E(n) for n in names])  # noqa: E731
-def _ext(hi, *xs):
+def E(name):
+    return IntVal(CODE[name])
+
+
+# -- expression helpers (same semantics as the Claude Proof expression DSL) --
+def _z(x):
+    if is_expr(x):
+        return x
+    if isinstance(x, bool):
+        return BoolVal(x)
+    return IntVal(x) if isinstance(x, int) else RealVal(repr(x))
+
+
+def _real(x):
+    x = _z(x)
+    return ToReal(x) if x.is_int() else x
+
+
+def _div(x, y):  # true division
+    return _real(x) / _real(y)
+
+
+def _floor(x):
+    x = _z(x)
+    return x if x.is_int() else ToInt(x)
+
+
+def _ceil(x):
+    x = _z(x)
+    return x if x.is_int() else -ToInt(-x)
+
+
+def _mod(x, y):  # floored modulo: the result takes the sign of the divisor
+    return _z(x) - _z(y) * ToInt(_div(x, y))
+
+
+def _ite(c, a, b):
+    return If(_z(c), _z(a), _z(b))
+
+
+def _eq(a, b):
+    return _z(a) == _z(b)
+
+
+def _nonzero(x):
+    return _z(x) != 0
+
+
+def _min(*xs):
     out = _z(xs[0])
     for x in xs[1:]:
-        out = If(_z(x) > out if hi else _z(x) < out, _z(x), out)
+        x = _z(x)
+        out = If(x < out, x, out)
     return out
-_min = lambda *xs: _ext(False, *xs)  # noqa: E731
-_max = lambda *xs: _ext(True, *xs)  # noqa: E731
+
+
+def _max(*xs):
+    out = _z(xs[0])
+    for x in xs[1:]:
+        x = _z(x)
+        out = If(x > out, x, out)
+    return out
+
+
+def _abs(x):
+    x = _z(x)
+    return If(x >= 0, x, -x)
+
+
+def _fits_int(x, lo, hi):
+    """The value is a whole number inside the variable's declared range."""
+    x = _z(x)
+    whole = IsInt(x) if x.is_real() else BoolVal(True)
+    return And(whole, x >= lo, x <= hi)
+
+
+def _fits_enum(x, names):
+    x = _z(x)
+    return Or([x == E(n) for n in names])
+
 
 P = {`,
     ...ir.params.map((p) => `    ${pyStr(p.name)}: ${p.type === 'bool' ? `BoolVal(${pyVal(p.value)})` : `IntVal(${p.value})`},`),

@@ -10,7 +10,8 @@ type Violation = ReturnType<typeof makeViolation>;
 type Report = (rule: RuleId, line: number, detail: string) => void;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SOURCE_DIRS = ['shared', 'server', 'api', 'public/src'];
+const SOURCE_DIRS = ['shared', 'server', 'api', 'public/src', 'scripts', 'evals'];
+const MAX_FILE_LINES = 750;
 const FSM_PURE_FILES = new Set(['shared/fsm.ts', 'public/src/machines.ts', 'server/lib/formalize-machine.ts']);
 const FSM_FORBIDDEN_GLOBALS = new Set([
   'document', 'window', 'fetch', 'localStorage', 'sessionStorage', 'setTimeout', 'setInterval',
@@ -25,6 +26,10 @@ const DRIFT_MARKER_RE = /\b(?:TODO|FIXME|HACK|XXX)\b|@ts-(?:ignore|nocheck)\b|es
 const isAssign = (k: ts.SyntaxKind) => k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment;
 
 export const RULES = Object.freeze({
+  'hygiene/max-file-lines': {
+    why: 'Large source files make engine and workflow boundaries difficult to review.',
+    fix: 'Move a cohesive responsibility into a sibling module.',
+  },
   'boundary/shared-pure': {
     why: '`shared/` must stay pure and isomorphic so the browser, Node server, and Z3 codegen share one engine.',
     fix: 'Only import relative modules inside `shared/`. Move Node/server/DOM I/O to `server/lib/` or `public/src/`, or pass callbacks/data as arguments.',
@@ -73,19 +78,18 @@ const makeViolation = (rule: RuleId, file: string, line: number, detail: string)
 const isGlobalObj = (expr: ts.Expression, names: string[]) => ts.isIdentifier(expr) && names.includes(expr.text);
 const globalRefName = (expr: ts.Expression, names: string[]) => {
   if (ts.isIdentifier(expr) && names.includes(expr.text)) return expr.text;
-  if (ts.isPropertyAccessExpression(expr) && isGlobalObj(expr.expression, ['globalThis', 'window']) && names.includes(expr.name.text)) {
+  if (ts.isPropertyAccessExpression(expr) && isGlobalObj(expr.expression, ['globalThis', 'window', 'self']) && names.includes(expr.name.text)) {
     return expr.name.text;
   }
   return null;
 };
 
 function isRootedInS(expr: ts.Expression): boolean {
-  let cur = expr, steps = 0;
+  let cur = expr;
   while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
     cur = cur.expression;
-    steps++;
   }
-  return steps > 0 && ts.isIdentifier(cur) && cur.text === 'S';
+  return ts.isIdentifier(cur) && cur.text === 'S';
 }
 
 const CODE_LINE_RE = [
@@ -103,15 +107,23 @@ const looksLikeCode = (raw: string) => {
 };
 
 function checkComments(sf: ts.SourceFile, source: string, report: Report) {
-  const seen = new Map<number, ts.CommentRange>();
-  const walk = (node: ts.Node) => {
-    for (const pos of [node.pos, node.end]) {
-      for (const r of [...(ts.getLeadingCommentRanges(source, pos) ?? []), ...(ts.getTrailingCommentRanges(source, pos) ?? [])]) {
-        seen.set(r.pos, r);
+  const comments: { pos: number; end: number; kind: ts.SyntaxKind }[] = [];
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, source);
+  // Scan trivia before each parsed token. The parser already resolved template tails and regex literals.
+  function walk(node: ts.Node) {
+    if (ts.isToken(node)) {
+      scanner.resetTokenState(node.pos);
+      const start = node.getStart(sf);
+      while (scanner.getTextPos() < start) {
+        const kind = scanner.scan();
+        if (kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+          comments.push({ pos: scanner.getTokenStart(), end: scanner.getTextPos(), kind });
+        }
       }
+    } else if (!ts.isJSDoc(node)) {
+      for (const child of node.getChildren(sf)) walk(child);
     }
-    ts.forEachChild(node, walk);
-  };
+  }
   walk(sf);
   let runStart: number | null = null, runEnd: number | null = null, codeCount = 0;
   const flush = () => {
@@ -121,7 +133,7 @@ function checkComments(sf: ts.SourceFile, source: string, report: Report) {
     runStart = runEnd = null;
     codeCount = 0;
   };
-  for (const r of [...seen.values()].sort((a, b) => a.pos - b.pos)) {
+  for (const r of comments) {
     const line = sf.getLineAndCharacterOfPosition(r.pos).line + 1;
     const isLine = r.kind === ts.SyntaxKind.SingleLineCommentTrivia;
     const text = isLine ? source.slice(r.pos + 2, r.end) : source.slice(r.pos + 2, r.end - 2);
@@ -154,6 +166,12 @@ export function lintFile(relPath: string, source: string) {
   const sf = ts.createSourceFile(norm, source, ts.ScriptTarget.Latest, true);
   const violations: Violation[] = [];
   const report: Report = (rule, line, detail) => violations.push(makeViolation(rule, norm, line, detail));
+  if (SOURCE_DIRS.some((dir) => norm.startsWith(dir + '/')) && !norm.endsWith('.test.ts')) {
+    const lines = sf.getLineStarts().length - Number(!source || /[\r\n]$/.test(source));
+    if (lines > MAX_FILE_LINES) report('hygiene/max-file-lines', MAX_FILE_LINES + 1, `File has ${lines} lines (maximum ${MAX_FILE_LINES}).`);
+  }
+  // Tooling and eval harnesses share the size budget. Architecture rules target product modules.
+  if (norm.startsWith('scripts/') || norm.startsWith('evals/')) return violations;
   const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
 
   const boundary = norm.startsWith('shared/')
@@ -180,6 +198,10 @@ export function lintFile(relPath: string, source: string) {
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
       checkImport(n.moduleSpecifier.text, n.moduleSpecifier);
     }
+    if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal)) {
+      checkImport(n.argument.literal.text, n.argument.literal);
+    }
+    if (ts.isExternalModuleReference(n) && ts.isStringLiteral(n.expression)) checkImport(n.expression.text, n.expression);
     if (ts.isCallExpression(n)) {
       const { expression: expr, arguments: [arg0] } = n;
       if ((expr.kind === ts.SyntaxKind.ImportKeyword || isGlobalObj(expr, ['require'])) && arg0 && ts.isStringLiteral(arg0)) {
@@ -189,13 +211,13 @@ export function lintFile(relPath: string, source: string) {
       if (dyn) report('safety/no-dynamic-code', lineOf(n), `Forbidden dynamic code execution "${dyn}()".`);
       if (ts.isPropertyAccessExpression(expr)) {
         const name = expr.name.text;
-        if (checkView && isGlobalObj(expr.expression, ['Object']) && (name === 'assign' || name === 'defineProperty') && arg0 && isGlobalObj(arg0, ['S'])) {
+        if (checkView && isGlobalObj(expr.expression, ['Object']) && (name === 'assign' || name === 'defineProperty') && arg0 && isRootedInS(arg0)) {
           report('boundary/view-no-state-mutation', lineOf(n), `Direct mutation of S via Object.${name}(S, ...).`);
         }
         if (checkView && MUTATING_METHODS.has(name) && isRootedInS(expr)) {
           report('boundary/view-no-state-mutation', lineOf(n), `In-place mutating call \`${expr.getText(sf)}(...)\` on application state \`S\`.`);
         }
-        if (isGlobalObj(expr.expression, ['document']) && DOC_WRITE_METHODS.has(name)) {
+        if (globalRefName(expr.expression, ['document']) && DOC_WRITE_METHODS.has(name)) {
           report('safety/no-html-injection', lineOf(n), `Forbidden call "document.${name}()".`);
         }
         if (name === 'catch' && arg0 && (ts.isArrowFunction(arg0) || ts.isFunctionExpression(arg0)) && ts.isBlock(arg0.body) && !arg0.body.statements.length) {
@@ -244,6 +266,7 @@ export function lintProject(rootDir = ROOT) {
   const walk = (dir: string) => {
     for (const name of readdirSync(dir).sort()) {
       const full = path.join(dir, name);
+      if (name.startsWith('.')) continue;
       if (statSync(full).isDirectory()) walk(full);
       else if (name.endsWith('.ts')) files.push(full);
     }

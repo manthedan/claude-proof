@@ -56,6 +56,7 @@ function parseForwardedRight(header: string | string[] | undefined, hops: number
 export function clientIp(req: { headers?: IncomingHttpHeaders; socket?: { remoteAddress?: string } }) {
   const h = req?.headers ?? {}, real = typeof h['x-real-ip'] === 'string' ? h['x-real-ip'].trim() : '';
   const fallback = req?.socket?.remoteAddress || 'unknown', hops = envInt('TRUST_PROXY_HOPS', 1);
+  // Forwarding headers are client-controlled unless a trusted proxy rewrites them.
   if (process.env.VERCEL) return parseForwardedRight(h['x-vercel-forwarded-for'], 1) || real || parseForwardedRight(h['x-forwarded-for'], hops) || fallback;
   if (process.env.TRUST_PROXY === '1') return parseForwardedRight(h['x-forwarded-for'], hops) || real || fallback;
   return fallback;

@@ -14,7 +14,9 @@ const UI_OUT = path.join(ROOT, 'evals', '.out', 'ui-verify');
 export function parseArgs(argv: string[]) {
   let steps = 40, seed = 1337, out = path.join(UI_OUT, 'report.json'), strict = false, shots: string | null = null;
   for (let i = 0; i < argv.length; i++) {
-    const [flag, eqVal] = argv[i].split('=');
+    const arg = argv[i], equals = arg.indexOf('=');
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    const eqVal = equals < 0 ? undefined : arg.slice(equals + 1);
     const val = () => eqVal ?? argv[++i];
     if (flag === '--steps') steps = Math.max(1, Number.parseInt(val() ?? '', 10) || 40);
     else if (flag === '--seed') seed = Number.parseInt(val() ?? '', 10) || 1337;

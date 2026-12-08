@@ -328,9 +328,25 @@ function compare() {
 }
 
 const EXAMPLES = [
-  ['Escrow refund and chargeback', 'A buyer deposits $80 in escrow. Support may refund the deposit until delivery is confirmed. The bank can reverse a disputed payment even after a refund was approved. The buyer must never receive more than the original deposit.'],
-  ['Agent tool approval', 'An agent must get operator approval before calling a tool that changes a customer record. Approval names the tool and the customer. A timed-out tool call can be retried, and the operator can revoke approval at any time. Every change must have a current approval for that customer.'],
-  ['Order cancellation and fill', 'A trader offers three lots for sale. The exchange may fill part of an order while a cancellation is pending. A canceled order releases its unsold lots. The exchange can resend a fill notice. A lot must never be both sold and released.'],
+  [
+    'Escrow refund and chargeback',
+    'A buyer deposits $80 in escrow. Support may refund the deposit until delivery is confirmed. The '
+      + 'bank can reverse a disputed payment even after a refund was approved. The buyer must never '
+      + 'receive more than the original deposit.',
+  ],
+  [
+    'Agent tool approval',
+    'An agent must get operator approval before calling a tool that changes a customer record. '
+      + 'Approval names the tool and the customer. A timed-out tool call can be retried, and the '
+      + 'operator can revoke approval at any time. Every change must have a current approval for that '
+      + 'customer.',
+  ],
+  [
+    'Order cancellation and fill',
+    'A trader offers three lots for sale. The exchange may fill part of an order while a '
+      + 'cancellation is pending. A canceled order releases its unsold lots. The exchange can resend a '
+      + 'fill notice. A lot must never be both sold and released.',
+  ],
 ] as const;
 
 const GAP_CATEGORIES: [string, string, Set<string>][] = [

@@ -1275,3 +1275,12 @@ test('AST anti-cheat rejects typing.sys.modules escape, module internals, and fr
     assert.equal(res.ok, false, `${label} must be rejected by AST anti-cheat`);
   }
 });
+
+test('local stress traces require exact fixture action IDs', () => {
+  const lease = present(getStressCase('lease-broken'));
+  const trace = { name: 'acquire', kind: 'allowed', events: ['acquire_a'] };
+  assert.equal(scoreBehavioralTraces(lease.ir, [trace]).passed, 1);
+  const renamed = scoreBehavioralTraces(lease.ir, [{ ...trace, events: ['acquire_a_renamed'] }]);
+  assert.equal(renamed.passed, 0);
+  assert.equal(renamed.details[0].reason, 'unmapped_action');
+});
