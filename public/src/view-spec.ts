@@ -6,7 +6,7 @@ import { check } from '../shared/expr.ts';
 import { type polarity, renderClauseSegments, auditSummary, varIds, shown } from './words.ts';
 import {
   activeIR, S, setParam, setAssumption, setPage, selectGuarantee, previewReading,
-  addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec,
+  addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec, effectiveInvStatus, z3ForInvariant,
 } from './state.ts';
 
 const stop = (fn: (e: MouseEvent) => void) => (e: MouseEvent) => {
@@ -219,7 +219,7 @@ function verdictLead(ir: IR) {
   ];
   const parts: unknown[] = [];
   for (const [st, say] of kinds) {
-    const list = invs.filter((v) => v.status === st);
+    const list = invs.filter((v) => effectiveInvStatus(v) === st);
     if (!list.length) continue;
     const n = list.length, subject = parts.length ? String(n) : n === total && total > 1 ? `All ${total} guarantees` : `${n} of ${plural(total, 'guarantee')}`;
     parts.push(btn(`${subject} ${say(n)}.`, () => {
@@ -308,8 +308,10 @@ export function renderSpec() {
     r?.ok ? h('section', { 'aria-labelledby': 'h-guarantees' },
       h('h2', { id: 'h-guarantees', text: 'Guarantees' }),
       h('ol', { class: 'guarantees' }, invs.map((v) => {
-        const m = MARK[v.status] ?? MARK.incomplete, c = sentenceOf.get(v.id), custom = ir.invariants.find((x) => x.id === v.id)?.custom;
-        return h('li', { class: ['g', m.cls, S.focus === v.id && 'sel'], data: { inv: v.id, status: v.status, clause: v.clauseId || null } },
+        const status = effectiveInvStatus(v), z3Inv = status === 'proven' && v.status !== 'proven' ? z3ForInvariant(v.id) : null;
+        const m = MARK[status] ?? MARK.incomplete, c = sentenceOf.get(v.id), custom = ir.invariants.find((x) => x.id === v.id)?.custom;
+        const z3Tag = z3Inv ? (z3Inv.inductiveK ? ` (unbounded · Z3 k=${z3Inv.inductiveK})` : ' (unbounded · Z3)') : null;
+        return h('li', { class: ['g', m.cls, S.focus === v.id && 'sel'], data: { inv: v.id, status, clause: v.clauseId || null } },
           h('span', { class: 'gut mark', role: 'img', 'aria-label': m.say, title: m.say, text: m.glyph }),
           h('div', {
             class: 'g-b', role: 'button', tabindex: '0', 'aria-current': S.focus === v.id ? 'true' : null,
@@ -322,7 +324,8 @@ export function renderSpec() {
             },
           },
           h('p', { class: 'txt' }, c ? clauseText(ir, c.text).body : v.english || v.name,
-            v.status === 'bounded' ? h('span', { class: 'g-depth', text: ` to ${plural(r.depth, 'step')}` }) : null),
+            status === 'bounded' ? h('span', { class: 'g-depth', text: ` to ${plural(r.depth, 'step')}` })
+              : z3Tag ? h('span', { class: 'g-depth', text: z3Tag }) : null),
           custom ? btn('×', stop(() => removeInvariant(v.id)), { class: 'g-x', 'aria-label': `Remove ${v.name}`, title: 'Remove this guarantee' }) : null));
       })),
       S.adding ? builder(ir) : h('p', { class: 'g-add' }, lk('Add a guarantee', () => setAdding(true), { id: 'addGuarantee' }))) : null,

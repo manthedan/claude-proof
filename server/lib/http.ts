@@ -65,8 +65,8 @@ type ErrorDetails = Record<string, unknown> & { headers?: Headers };
 interface HandlerOptions {
   methods?: string[]; claude?: boolean; maxBody?: number;
   before?: (context: { req: Request; headers: Headers }) => void | Promise<void>;
-  run: (context: { req: Request; body: Record<string, unknown>; signal: AbortSignal }) =>
-    Promise<{ status?: number; body: unknown; headers?: Headers }> | { status?: number; body: unknown; headers?: Headers };
+  run: (context: { req: Request; res: ServerResponse; body: Record<string, unknown>; headers: Headers; signal: AbortSignal }) =>
+    Promise<{ status?: number; body: unknown; headers?: Headers } | void> | { status?: number; body: unknown; headers?: Headers } | void;
 }
 
 export class HttpError extends Error {
@@ -160,8 +160,10 @@ export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, 
 export function defineHandler({ methods = ['POST'], claude = false, maxBody = 64 * 1024, before, run }: HandlerOptions) {
   return async function handler(req: Request, res: ServerResponse) {
     const headers: Headers = {}, ac = new AbortController();
-    const onClose = () => { if (!res.writableEnded) ac.abort(); };
-    res.on?.('close', onClose);
+    const onResClose = () => { if (!res.writableEnded) ac.abort(); };
+    const onReqClose = () => { if (!req.complete && !res.writableEnded) ac.abort(); };
+    res.on?.('close', onResClose);
+    req.on?.('close', onReqClose);
     try {
       if (!methods.includes(req.method ?? '')) {
         throw new HttpError(405, 'method_not_allowed', `Use ${methods.join(' or ')}.`, { headers: { allow: methods.join(', ') } });
@@ -177,8 +179,8 @@ export function defineHandler({ methods = ['POST'], claude = false, maxBody = 64
       }
       if (before) await before({ req, headers });
       const body = req.method === 'POST' ? await readJson(req, maxBody) : {};
-      const out = await run({ body, req, signal: ac.signal });
-      if (!res.writableEnded) sendJson(res, out.status ?? 200, out.body, { ...headers, ...(out.headers ?? {}) });
+      const out = await run({ body, req, res, headers, signal: ac.signal });
+      if (out && !res.writableEnded) sendJson(res, out.status ?? 200, out.body, { ...headers, ...(out.headers ?? {}) });
     } catch (err) {
       if (res.writableEnded) return;
       if (res.headersSent) {
@@ -196,7 +198,8 @@ export function defineHandler({ methods = ['POST'], claude = false, maxBody = 64
         sendJson(res, 500, { error: 'internal_error', message: 'Unexpected server error.' }, headers);
       }
     } finally {
-      res.off?.('close', onClose);
+      res.off?.('close', onResClose);
+      req.off?.('close', onReqClose);
     }
   };
 }

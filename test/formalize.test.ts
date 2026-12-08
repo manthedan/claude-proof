@@ -8,6 +8,7 @@ import {
   groupSensitiveGuardCandidates,
   applyGuardFaithfulnessJudgements,
   verifySupportingQuote,
+  type FormalizeProgressEvent,
 } from '../server/lib/formalize.ts';
 import {
   FORMALIZE_EXAMPLE,
@@ -1291,4 +1292,60 @@ test('round-trip audit runs AFTER faithfulness rewrites and preserves invented_r
   assert.match(FORMALIZE_SYSTEM, /Parameter-coupled thresholds/);
   assert.match(FORMALIZE_SYSTEM, /Partial-abstraction abstention/);
   assert.match(FORMALIZE_SYSTEM, /MAY.*MUST/);
+});
+
+test('formalizePipeline emits onProgress phase transitions and ir_ready before decoupled diagram', async () => {
+  const bad = good();
+  bad.actions[0].guardExpr = 'balance >= cost';
+  const events: FormalizeProgressEvent[] = [];
+  const { callModel } = scripted([bad, good(), exampleDiagram()]);
+
+  const out = await formalizePipeline({
+    spec, callModel, includeDiagram: true, checkFaithfulness: true, roundTrip: false,
+    onProgress: (ev) => events.push(ev),
+  });
+  assert.equal(out.ok, true);
+  assert.ok(out.ir.diagram);
+
+  const phases = events.filter((e): e is Extract<FormalizeProgressEvent, { type: 'phase' }> => e.type === 'phase');
+  assert.deepEqual(
+    phases.map((p) => p.phase),
+    ['formalize', 'repair', 'abstain', 'faithfulness_probe', 'spec_teeth'],
+    'every FSM transition emits a structured phase progress event',
+  );
+  assert.equal(phases[0].pass, 0);
+  assert.equal(phases[1].pass, 1);
+  assert.ok(phases[1].blocking >= 1, 'repair phase reports blocking diagnostic count');
+
+  const irReadyIdx = events.findIndex((e) => e.type === 'ir_ready');
+  const diagramIdx = events.findIndex((e) => e.type === 'diagram');
+  const doneIdx = events.findIndex((e) => e.type === 'done');
+  assert.ok(irReadyIdx > 0, 'ir_ready is emitted');
+  assert.ok(diagramIdx > irReadyIdx, 'diagram is emitted strictly after ir_ready');
+  assert.ok(doneIdx > diagramIdx, 'done is emitted strictly after diagram');
+
+  const irReady = events[irReadyIdx];
+  assert.equal(irReady.type, 'ir_ready');
+  assert.equal(irReady.ir.diagram, null, 'ir_ready snapshot unlocks workspace before diagram generation');
+  const diagEv = events[diagramIdx];
+  assert.equal(diagEv.type, 'diagram');
+  assert.deepEqual(diagEv.diagram.entities.map((e) => e.id), ['card', 'merchant']);
+
+  // When diagram generation fails, ir_ready and done still emit cleanly with no diagram event.
+  const degradedEvents: FormalizeProgressEvent[] = [];
+  let n = 0;
+  const degraded = await formalizePipeline({
+    spec, includeDiagram: true,
+    onProgress: (ev) => degradedEvents.push(ev),
+    callModel: async () => {
+      n++;
+      if (n === 1) return { json: good(), model: 'm', usage: { input: 10, output: 5 }, ms: 1 };
+      throw new Error('diagram unavailable');
+    },
+  });
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.ir.diagram, null);
+  assert.ok(degradedEvents.some((e) => e.type === 'ir_ready'));
+  assert.equal(degradedEvents.some((e) => e.type === 'diagram'), false);
+  assert.equal(degradedEvents.at(-1)?.type, 'done');
 });

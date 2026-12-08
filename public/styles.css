@@ -255,6 +255,10 @@ ins { color: var(--ink); font-weight: 600; text-decoration: none; }
 .starters { margin-top: 10px; font-size: 14px; color: var(--ink-2); }
 .count { float: right; margin-left: 12px; }
 .sheet-foot { display: flex; align-items: center; justify-content: flex-end; gap: 18px; margin-top: 16px; }
+.composer-phases { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--ink-2); display: grid; gap: 3px; }
+.composer-phases li.active { color: var(--ink); font-weight: 500; }
+.composer-phases .ph-mark { display: inline-block; width: 14px; color: var(--ink-3); }
+.composer-phases li.done .ph-mark { color: var(--green, var(--ink-2)); }
 .advanced { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .advanced summary { font-size: 14px; }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 48px; margin-top: 8px; }

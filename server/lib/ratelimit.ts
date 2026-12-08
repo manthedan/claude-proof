@@ -47,6 +47,10 @@ let shared: ReturnType<typeof createRateLimiter> | undefined;
 export const claudeLimiter = () => (shared ??= createRateLimiter({ limit: envInt('RATE_LIMIT_MAX', 20), windowMs: envInt('RATE_LIMIT_WINDOW_MS', 60_000) }));
 export const resetClaudeLimiter = () => { shared = undefined; };
 
+let z3Shared: ReturnType<typeof createRateLimiter> | undefined;
+export const z3Limiter = () => (z3Shared ??= createRateLimiter({ limit: envInt('Z3_RATE_LIMIT_MAX', 60), windowMs: envInt('Z3_RATE_LIMIT_WINDOW_MS', 60_000) }));
+export const resetZ3Limiter = () => { z3Shared = undefined; };
+
 function parseForwardedRight(header: string | string[] | undefined, hops: number) {
   if (!header) return null;
   const parts = (Array.isArray(header) ? header.join(',') : String(header)).split(',').map((s) => s.trim()).filter(Boolean);

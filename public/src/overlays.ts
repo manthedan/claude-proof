@@ -377,6 +377,18 @@ export function formalizeGapSummary(diagnostics: (Pick<Diagnostic, 'code'> & Par
   return { blocking, warnings, categories, text };
 }
 
+const PHASE_LABEL: Record<string, (pass: number) => string> = {
+  formalize: () => 'Compiling rules',
+  repair: (pass) => (pass > 1 ? `Refining rules (pass ${pass})` : 'Refining rules'),
+  abstain: () => 'Checking coverage',
+  faithfulness_probe: () => 'Checking unstated assumptions',
+  faithfulness_audit: () => 'Auditing translation',
+  round_trip: () => 'Verifying read-back',
+  spec_teeth: () => 'Stress-testing guarantees',
+};
+const phaseText = (phase: string, pass: number, active: boolean) =>
+  `${(PHASE_LABEL[phase] ?? (() => 'Checking rules'))(pass)}${active ? '…' : ''}`;
+
 function composer() {
   const c = S.composer, live = Boolean(S.live.live), max = S.live.limits?.specChars ?? 6000, advanced = c.mode === 'json';
   const count = h('span', { class: 'quiet count' }), elapsed = h('span', { id: 'elapsed', text: '0s' });
@@ -424,7 +436,15 @@ function composer() {
       EXAMPLES.map(([label, text], i) => [i ? ', ' : '', lk(label, () => prefillComposer({ mode: 'english', text }), { class: 'lk starter', disabled: c.busy })]),
       ', or ', upload, lk('upload a .md or .txt file', () => upload.click(), { id: 'uploadBtn', disabled: c.busy }), '.', count),
     !live ? h('p', { class: 'aside-note', id: 'composerOffline' }, 'Live drafting is unavailable in this mode. A model file can still be loaded under Advanced.') : null,
-    c.busy ? h('p', { class: 'aside-note', id: 'composerBusy' }, 'Drafting and checking. This usually takes one to three minutes. ', elapsed, ' ', lk('Cancel', cancelFormalize)) : null,
+    c.busy ? h('div', { class: 'aside-note', id: 'composerBusy' },
+      h('p', null, c.phase === 'saving' ? 'Saving spec… ' : c.phases.length ? 'Working through your rules. ' : 'Drafting and checking. This usually takes one to three minutes. ', elapsed, ' ', lk('Cancel', cancelFormalize)),
+      c.phases.length ? h('ol', { class: 'composer-phases', id: 'composerPhases', 'aria-live': 'polite' },
+        c.phases.map((p, i) => {
+          const active = c.phase === 'formalizing' && i === c.phases.length - 1;
+          return h('li', { class: active ? 'active' : 'done', 'aria-current': active ? 'step' : null, data: { phase: p.phase } },
+            h('span', { class: 'ph-mark', 'aria-hidden': 'true', text: active ? '·' : '✓' }),
+            ' ', phaseText(p.phase, p.pass, active), p.detail ? h('span', { class: 'quiet', text: ` (${p.detail})` }) : null);
+        })) : null) : null,
     advanced ? null : failure,
     advanced ? null : h('div', { class: 'sheet-foot' }, lk('Cancel', closeOverlay), go),
     h('details', {

@@ -1,8 +1,8 @@
 // Audit page: read-back table, translation review, round-trip check, stress test, provenance, out of scope.
 import { requiredElement, h, btn, lk, fill, plural, omittedFrom, uncheckedList } from './dom.ts';
 import { renderClause, formatValue } from '../shared/ir.ts';
-import { readable, auditSummary, UNRESOLVED_WORD } from './words.ts';
-import { activeIR, S, toggleBack, fetchBack, backSig, isBackStale } from './state.ts';
+import { readable, auditSummary, UNRESOLVED_WORD, verdictWord } from './words.ts';
+import { activeIR, S, toggleBack, fetchBack, backSig, isBackStale, activeZ3, runZ3Check } from './state.ts';
 
 const PASS_LABELS: Record<string, string> = {
   formalize: 'First draft', repair: 'Repair pass', roundtrip_repair: 'Round-trip revision', faithfulness: 'Faithfulness check',
@@ -114,11 +114,38 @@ function provenance() {
         pass.diagnostics?.length ? h('ul', null, pass.diagnostics.slice(0, 6).map((d) => h('li', { class: 'quiet' }, h('code', { text: d.code }), ` ${d.message}`))) : null)))) : null);
 }
 
+function z3CrossCheck() {
+  if (!S.live.z3Available) return null;
+  const ir = activeIR(), curHash = backSig(ir), z = S.z3, receipt = activeZ3();
+  const isChecking = z.status === 'checking' && z.irHash === curHash;
+  const isError = z.status === 'error' && z.irHash === curHash;
+  const control = isChecking
+    ? h('p', { class: 'aside-note', id: 'z3State', data: { state: 'checking' } }, 'Running independent Z3 check…')
+    : isError
+      ? h('p', { class: 'aside-note bad', id: 'z3State', data: { state: 'error' } }, z.error, ' ', lk('Try again', () => runZ3Check('manual')))
+      : receipt
+        ? h('p', { class: ['aside-note', !receipt.agrees && 'bad'], id: 'z3State', data: { state: 'ready', cached: String(receipt.cached) } },
+          receipt.agrees ? 'Confirmed by independent SMT check' : 'Independent SMT check found a discrepancy',
+          receipt.cached ? ' (cached).' : ` (${receipt.ms} ms).`, ' ', lk('Run again', () => runZ3Check('manual')))
+        : h('p', { class: 'aside-note', id: 'z3State', data: { state: 'idle' } },
+          'Cross-check every guarantee with an independent Z3 SMT check. ',
+          btn('Cross-check with Z3', () => runZ3Check('manual'), { class: 'btn', id: 'runZ3' }));
+  return h('section', { 'aria-labelledby': 'h-z3', id: 'z3Section' },
+    h('h2', { id: 'h-z3', text: 'Independent check' }), control,
+    receipt ? h('ul', { class: 'facts', id: 'z3Receipts' }, receipt.invariants.map((inv) => {
+      const upgraded = inv.jsStatus !== inv.reconciled;
+      const basisNote = inv.inductiveK !== null ? `unbounded · k=${inv.inductiveK}` : inv.basis;
+      return h('li', { class: inv.agrees ? null : 'warn', data: { inv: inv.id, reconciled: inv.reconciled } },
+        h('p', null, h('b', { text: inv.name }), `: ${verdictWord(inv.reconciled)}`, upgraded ? ` (upgraded from ${verdictWord(inv.jsStatus)})` : ''),
+        h('p', { class: 'quiet', text: basisNote }));
+    })) : null);
+}
+
 export function renderAudit() {
   const ir = activeIR(), omitted = omittedFrom(S.compiled);
   fill(requiredElement('page-audit'), h('div', { class: 'audit-doc' },
     h('h1', { text: 'Audit' }), h('p', { class: 'lead' }, 'Does the checked model say what the text says?'),
-    readBack(), review(), roundTripReview(), teeth(), provenance(),
+    z3CrossCheck(), readBack(), review(), roundTripReview(), teeth(), provenance(),
     h('section', { 'aria-labelledby': 'h-scope' }, h('h2', { id: 'h-scope', text: 'Out of scope' }),
       !ir.unsupportedClauses.length && !omitted.length
         ? h('p', { class: 'aside-note', id: 'scopeNone' }, 'Every sentence is part of the checked model.')

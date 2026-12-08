@@ -5,7 +5,7 @@ import { stepActionIds, type findDistinguishingQuestion, type proposeFix, type r
 
 type Events<P> = { [K in keyof P]: { type: K } & P[K] }[keyof P];
 type Effect = { type: string };
-type StatusResp = { reachable: boolean; live: boolean; model?: string | null; limits?: { specChars: number } | null };
+type StatusResp = { reachable: boolean; live: boolean; z3Available?: boolean; model?: string | null; limits?: { specChars: number } | null };
 type ServerState = StatusResp & { status: string; known: boolean };
 type ReqDone = { reqId: number; sig: string; currentSig: string };
 type Question = ReturnType<typeof findDistinguishingQuestion>;
@@ -30,13 +30,37 @@ type CompareMeta = { model: string; ms: number; usage?: { output: number }; trun
 type CompareState = { status: string; reqId: number; text: string | null; prompt: string | null; error: string | null; sig: string | null; meta: CompareMeta | null };
 type CompareEvent = Events<{ ASK_START: { reqId: number; sig: string }; ASK_SUCCESS: ReqDone & { text: string; prompt: string; meta: CompareMeta }; ASK_ERROR: ReqDone & { error: string }; SPEC_CHANGED: { currentSig: string }; LOAD_SPEC: object }>;
 type RepairPass = { kind: string; pass: number; clean?: boolean; diagnostics?: Diagnostic[]; blocking?: number; reason?: string; candidates?: number; converted?: number; unresolved?: number };
-type ComposerState = { mode: string; phase: string; text: string; json: string; startedAt: number; reqId: number; error: string | null; diagnostics: Diagnostic[] | null; log: RepairPass[] | null; busy: boolean };
+export type ComposerPhase = { phase: string; pass: number; blocking: number; ms: number; detail?: string };
+type ComposerState = { mode: string; phase: string; text: string; json: string; startedAt: number; reqId: number; error: string | null; diagnostics: Diagnostic[] | null; log: RepairPass[] | null; phases: ComposerPhase[]; busy: boolean };
 type ComposerEvent = Events<{
   SET_MODE: { mode: string }; SET_TEXT: { text: string }; SET_JSON: { json: string }; PREFILL: { mode?: string; text?: string; json?: string };
   UPLOAD_OK: { text: string }; UPLOAD_ERROR: { error: string }; CLEAR_ERROR: object; LOAD_JSON_OK: object;
   LOAD_JSON_ERROR: { error: string; diagnostics?: Diagnostic[] | null }; START_FORMALIZE: { reqId: number; startedAt?: number };
+  FORMALIZE_PROGRESS: ComposerPhase & { reqId: number };
   ENTER_SAVING: { reqId: number }; COMPLETE_FORMALIZE: { reqId: number }; CANCEL_FORMALIZE: object;
   FAIL_FORMALIZE: { reqId: number; error?: string | null; diagnostics?: Diagnostic[] | null; log?: RepairPass[] | null };
+}>;
+export type Z3InvariantResult = {
+  id: string; name: string; jsStatus: string; z3Status: string | null;
+  reconciled: string; basis: string; inductiveK: number | null; agrees: boolean;
+};
+export type Z3Receipt = {
+  cached: boolean; agrees: boolean; strategies: string[]; inductive: Record<string, number>;
+  reconciled: string; invariants: Z3InvariantResult[]; ms: number;
+};
+export type Z3State = {
+  status: 'idle' | 'checking' | 'ready' | 'error';
+  irHash: string | null;
+  reqId: number;
+  trigger: 'auto' | 'manual' | null;
+  receipt: Z3Receipt | null;
+  error: string | null;
+};
+type Z3Event = Events<{
+  START: { reqId: number; irHash: string; trigger: 'auto' | 'manual' };
+  RESOLVE: { reqId: number; irHash: string; currentHash: string; receipt: Z3Receipt };
+  FAIL: { reqId: number; irHash: string; currentHash: string; error: string };
+  INVALIDATE: { currentHash?: string | null };
 }>;
 type Assignment = Record<string, boolean>;
 type CanvasState = { source: string; mode: string; dockTab: string; invId: string | null; path: string[]; world: Assignment; step: number; playing: boolean };
@@ -62,20 +86,21 @@ const isStale = (m: { status: string; sig: string | null } | null | undefined, c
 
 export const serverStatusMachine = defineMachine<ServerState, Events<{ RECEIVED: StatusResp }>, void, Effect>({
   id: 'serverStatus', stateKey: 'status', states: ['unknown', 'offline', 'local', 'live'], events: ['RECEIVED'],
-  initial: () => ({ status: 'unknown', known: false, reachable: false, live: false, model: null, limits: null }),
+  initial: () => ({ status: 'unknown', known: false, reachable: false, live: false, z3Available: false, model: null, limits: null }),
   onAny: {
-    RECEIVED: (_s, { reachable, live, model = null, limits = null }) => ({
+    RECEIVED: (_s, { reachable, live, z3Available = false, model = null, limits = null }) => ({
       status: !reachable ? 'offline' : live ? 'live' : 'local', known: true, reachable: Boolean(reachable),
-      live: Boolean(reachable && live), model: reachable ? model : null, limits: reachable ? limits : null,
+      live: Boolean(reachable && live), z3Available: Boolean(reachable && z3Available),
+      model: reachable ? model : null, limits: reachable ? limits : null,
     }),
   },
 });
 
 export const normalizeServerStatus = (raw: Partial<ServerState> | null | undefined): ServerState =>
-  raw?.status && serverStatusMachine.states.includes(raw.status) ? (raw as ServerState)
+  raw?.status && serverStatusMachine.states.includes(raw.status) ? ({ z3Available: false, ...raw } as ServerState)
     : !raw?.known ? serverStatusMachine.initial()
       : serverStatusMachine.transition(serverStatusMachine.initial(), {
-        type: 'RECEIVED', reachable: Boolean(raw.reachable), live: Boolean(raw.live), model: raw.model ?? null, limits: raw.limits ?? null,
+        type: 'RECEIVED', reachable: Boolean(raw.reachable), live: Boolean(raw.live), z3Available: Boolean(raw.z3Available), model: raw.model ?? null, limits: raw.limits ?? null,
       });
 
 const fixMeta = (s: FixState, ev: RepairMeta) => (s.via === 'claude' ? { proposals: ev.proposals, model: ev.model } : { tried: ev.tried });
@@ -157,7 +182,7 @@ export const compareMachine = defineMachine<CompareState, CompareEvent, void, Ef
 
 export const isCompareStale = isStale;
 const withBusy = (s: Omit<ComposerState, 'busy'>): ComposerState => ({ ...s, busy: s.phase === 'formalizing' || s.phase === 'saving' });
-const composerIdle = (s: ComposerState, patch: Partial<ComposerState> = {}) => withBusy({ ...s, phase: 'idle', error: null, diagnostics: null, log: null, ...patch });
+const composerIdle = (s: ComposerState, patch: Partial<ComposerState> = {}) => withBusy({ ...s, phase: 'idle', error: null, diagnostics: null, log: null, phases: [], ...patch });
 
 const composerEditable: EventHandlers<ComposerState, ComposerEvent, Effect> = {
   SET_MODE: (s, { mode }) => ((mode !== 'english' && mode !== 'json') || (s.mode === mode && s.phase === 'idle' && !s.error) ? null : composerIdle(s, { mode })),
@@ -168,27 +193,62 @@ const composerEditable: EventHandlers<ComposerState, ComposerEvent, Effect> = {
     text: text !== undefined ? String(text) : s.text, json: json !== undefined ? String(json) : s.json,
   }),
   UPLOAD_OK: (s, { text }) => composerIdle(s, { text: String(text ?? '') }),
-  UPLOAD_ERROR: (s, { error }) => withBusy({ ...s, phase: 'error', error: String(error ?? 'Could not read file.'), diagnostics: null, log: null }),
+  UPLOAD_ERROR: (s, { error }) => withBusy({ ...s, phase: 'error', error: String(error ?? 'Could not read file.'), diagnostics: null, log: null, phases: [] }),
   CLEAR_ERROR: (s) => (s.phase === 'idle' && !s.error && !s.diagnostics && !s.log ? null : composerIdle(s)),
   LOAD_JSON_OK: (s) => composerIdle(s, { json: '' }),
-  LOAD_JSON_ERROR: (s, { error, diagnostics = null }) => withBusy({ ...s, phase: 'error', error: String(error ?? 'Invalid IR JSON.'), diagnostics, log: null }),
+  LOAD_JSON_ERROR: (s, { error, diagnostics = null }) => withBusy({ ...s, phase: 'error', error: String(error ?? 'Invalid IR JSON.'), diagnostics, log: null, phases: [] }),
 };
 const composerPending: EventHandlers<ComposerState, ComposerEvent, Effect> = {
   COMPLETE_FORMALIZE: (s, { reqId }) => (reqId !== s.reqId ? null : composerIdle(s, { text: '' })),
-  FAIL_FORMALIZE: (s, { reqId, error = null, diagnostics = null, log = null }) => (reqId !== s.reqId ? null : withBusy({ ...s, phase: error ? 'error' : 'idle', error, diagnostics, log })),
-  CANCEL_FORMALIZE: (s) => eff(withBusy({ ...s, phase: 'idle' }), 'abortFormalize'),
+  FAIL_FORMALIZE: (s, { reqId, error = null, diagnostics = null, log = null }) => (reqId !== s.reqId ? null : withBusy({ ...s, phase: error ? 'error' : 'idle', error, diagnostics, log, phases: [] })),
+  CANCEL_FORMALIZE: (s) => eff(withBusy({ ...s, phase: 'idle', phases: [] }), 'abortFormalize'),
 };
 
 export const composerMachine = defineMachine<ComposerState, ComposerEvent, void, Effect>({
   id: 'composer', stateKey: 'phase', states: ['idle', 'formalizing', 'saving', 'error'],
-  events: ['SET_MODE', 'SET_TEXT', 'SET_JSON', 'PREFILL', 'UPLOAD_OK', 'UPLOAD_ERROR', 'CLEAR_ERROR', 'START_FORMALIZE', 'ENTER_SAVING', 'COMPLETE_FORMALIZE', 'FAIL_FORMALIZE', 'CANCEL_FORMALIZE', 'LOAD_JSON_OK', 'LOAD_JSON_ERROR'],
-  initial: () => withBusy({ mode: 'english', phase: 'idle', text: '', json: '', startedAt: 0, error: null, diagnostics: null, log: null, reqId: 0 }),
+  events: ['SET_MODE', 'SET_TEXT', 'SET_JSON', 'PREFILL', 'UPLOAD_OK', 'UPLOAD_ERROR', 'CLEAR_ERROR', 'START_FORMALIZE', 'FORMALIZE_PROGRESS', 'ENTER_SAVING', 'COMPLETE_FORMALIZE', 'FAIL_FORMALIZE', 'CANCEL_FORMALIZE', 'LOAD_JSON_OK', 'LOAD_JSON_ERROR'],
+  initial: () => withBusy({ mode: 'english', phase: 'idle', text: '', json: '', startedAt: 0, error: null, diagnostics: null, log: null, phases: [], reqId: 0 }),
   transitions: {
     idle: composerEditable, error: composerEditable, saving: composerPending,
-    formalizing: { ENTER_SAVING: (s, { reqId }) => (reqId !== s.reqId ? null : withBusy({ ...s, phase: 'saving' })), ...composerPending },
+    formalizing: {
+      FORMALIZE_PROGRESS: (s, { reqId, phase, pass, blocking, ms, detail }) => {
+        if (reqId !== s.reqId) return null;
+        const entry: ComposerPhase = { phase, pass, blocking, ms, ...(detail ? { detail } : {}) };
+        const last = s.phases.at(-1);
+        const phases = last && last.phase === phase && last.pass === pass ? [...s.phases.slice(0, -1), entry] : [...s.phases, entry];
+        return withBusy({ ...s, phases });
+      },
+      ENTER_SAVING: (s, { reqId }) => (reqId !== s.reqId ? null : withBusy({ ...s, phase: 'saving' })),
+      ...composerPending,
+    },
   },
   onAny: { START_FORMALIZE: (s, { reqId, startedAt = Date.now() }) => eff(composerIdle(s, { phase: 'formalizing', startedAt, reqId }), 'abortFormalize') },
 });
+
+const emptyZ3 = (reqId = 0): Z3State => ({ status: 'idle', irHash: null, reqId, trigger: null, receipt: null, error: null });
+
+export const z3Machine = defineMachine<Z3State, Z3Event, void, Effect>({
+  id: 'z3', stateKey: 'status', states: ['idle', 'checking', 'ready', 'error'],
+  events: ['START', 'RESOLVE', 'FAIL', 'INVALIDATE'],
+  initial: () => emptyZ3(),
+  transitions: {
+    checking: {
+      RESOLVE: (s, { reqId, irHash, currentHash, receipt }) =>
+        (reqId !== s.reqId || irHash !== s.irHash || irHash !== currentHash ? null
+          : { status: 'ready', irHash, reqId, trigger: s.trigger, receipt, error: null }),
+      FAIL: (s, { reqId, irHash, currentHash, error }) =>
+        (reqId !== s.reqId || irHash !== s.irHash || irHash !== currentHash ? null
+          : { status: 'error', irHash, reqId, trigger: s.trigger, receipt: null, error }),
+    },
+  },
+  onAny: {
+    START: (_s, { reqId, irHash, trigger }) => eff({ status: 'checking', irHash, reqId, trigger, receipt: null, error: null }, 'abortZ3'),
+    INVALIDATE: (s, { currentHash = null }) =>
+      (s.status === 'idle' || (currentHash !== null && s.irHash === currentHash) ? null : eff(emptyZ3(s.reqId), 'abortZ3')),
+  },
+});
+
+export const isZ3Current = (z3: Z3State, currentHash: string) => z3.status === 'ready' && z3.irHash === currentHash && z3.receipt !== null;
 
 export const overlayMachine = defineMachine<
   { kind: string; handoffTab: string; handoffView: string },
@@ -283,5 +343,5 @@ export const pageMachine = defineMachine<PageState, PageEvent>({
 
 export const FRONTEND_MACHINES = Object.freeze({
   serverStatus: serverStatusMachine, fix: fixMachine, backtranslate: backtranslateMachine,
-  compare: compareMachine, composer: composerMachine, overlay: overlayMachine, canvas: canvasMachine, page: pageMachine,
+  compare: compareMachine, composer: composerMachine, z3: z3Machine, overlay: overlayMachine, canvas: canvasMachine, page: pageMachine,
 });

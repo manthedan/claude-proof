@@ -1,11 +1,11 @@
 // Top bar: spec switcher, page tabs, overflow menu, and Hand off button.
 import { requiredElement, h, btn, fill, heldId, focusId } from './dom.ts';
 import {
-  S, allSpecs, loadSpec, removeCustom, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, setAdding, resetSpec, undo, editRules,
+  S, allSpecs, loadSpec, removeCustom, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, setAdding, resetSpec, undo, editRules, effectiveVerdict,
 } from './state.ts';
 
 const PAGES = [['spec', 'Spec'], ['diagram', 'Diagram'], ['audit', 'Audit']] as const;
-export const allHold = () => Boolean(S.result?.ok && S.result.verdict === 'proven');
+export const allHold = () => Boolean(S.result?.ok && effectiveVerdict() === 'proven');
 const menuItem = (id: string, label: string, onclick: () => void, disabled = false) =>
   btn(label, onclick, { class: 'menu-item', id, role: 'menuitem', disabled });
 

@@ -11,14 +11,17 @@ import { specsHandler } from '../api/specs.ts';
 import { createSpecStore } from '../server/lib/spec-store.ts';
 import { readJson, signDemoCookie } from '../server/lib/http.ts';
 import { setClaudeTransport, ClaudeError, DEFAULT_MODEL } from '../server/lib/claude.ts';
-import { resetClaudeLimiter } from '../server/lib/ratelimit.ts';
-import { FORMALIZE_EXAMPLE } from '../server/lib/prompts.ts';
+import { resetClaudeLimiter, resetZ3Limiter } from '../server/lib/ratelimit.ts';
+import { clearZ3Cache, setZ3PythonOverride } from '../server/lib/z3-service.ts';
+import { FORMALIZE_EXAMPLE, DIAGRAM_SYSTEM } from '../server/lib/prompts.ts';
 import { getPreset, fixedOverrides } from '../shared/presets/index.ts';
+import { getStressCase } from '../evals/stress-cases.ts';
+import { findPython } from '../scripts/python-env.ts';
 import { applyEdits } from '../shared/solver.ts';
 import { proposeFixWithClaude } from '../server/lib/fixes.ts';
 import { normalizeIR } from '../shared/ir.ts';
 
-const ENV_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_MODEL', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'TRUST_PROXY', 'VERCEL', 'DEMO_ACCESS_TOKEN'];
+const ENV_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_MODEL', 'RATE_LIMIT_MAX', 'RATE_LIMIT_WINDOW_MS', 'Z3_RATE_LIMIT_MAX', 'TRUST_PROXY', 'VERCEL', 'DEMO_ACCESS_TOKEN'];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 let server: ReturnType<typeof createServer>;
 let port: number;
@@ -53,12 +56,17 @@ before(async () => {
 });
 after(async () => {
   setClaudeTransport(null);
+  setZ3PythonOverride(undefined);
+  clearZ3Cache();
   for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
 });
 beforeEach(() => {
   for (const k of ENV_KEYS) delete process.env[k];
   resetClaudeLimiter();
+  resetZ3Limiter();
+  clearZ3Cache();
+  setZ3PythonOverride(undefined);
   setClaudeTransport(null);
 });
 
@@ -743,4 +751,125 @@ test('POST /api/specs enforces DEMO_ACCESS_TOKEN with 401 when writable specs ar
     body: JSON.stringify({ ...payload, id: 'demo_gated_spec_2' }),
   });
   assert.equal(okCookie.status, 200);
+});
+
+// --- SSE streaming formalize & async Z3 verification ---------------------------
+
+function parseSseFrames(text: string) {
+  return text.split('\n\n').filter((b) => b.trim()).map((block) => {
+    let event = 'message';
+    const data: string[] = [];
+    for (const line of block.split('\n')) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+    }
+    return { event, data: data.length ? JSON.parse(data.join('\n')) : null };
+  }).filter((f) => f.data !== null);
+}
+
+test('POST /api/formalize streams SSE phases, ir_ready, diagram, and done; preserves JSON errors when offline', async () => {
+  // Offline (no API key) preserves exact 503 JSON error even when Accept: text/event-stream is sent.
+  const offline = await post('/api/formalize', { spec: FORMALIZE_EXAMPLE.spec }, { accept: 'text/event-stream' });
+  assert.equal(offline.status, 503);
+  assert.equal(offline.json.error, 'no_api_key');
+
+  const bad = JSON.parse(JSON.stringify(FORMALIZE_EXAMPLE.ir));
+  bad.actions[0].guardExpr = 'balance >= cost';
+  const diagram = {
+    entities: [
+      { id: 'card', label: 'Gift card', vars: ['balance'] },
+      { id: 'merchant', label: 'Merchant', vars: ['purchases', 'refunds'] },
+    ],
+    edges: [
+      { action: 'purchase', from: 'card', to: 'merchant', label: 'spend' },
+      { action: 'refund', from: 'merchant', to: 'card', label: 'refund' },
+    ],
+  };
+  let calls = 0;
+  live(async (req) => {
+    calls++;
+    if (req.system === DIAGRAM_SYSTEM) return { json: diagram, model: 'scripted-model', usage: { input: 5, output: 10 }, ms: 2 };
+    return { json: calls === 1 ? bad : FORMALIZE_EXAMPLE.ir, model: 'scripted-model', usage: { input: 10, output: 20 }, ms: 3 };
+  });
+
+  const sse = await post('/api/formalize', { spec: FORMALIZE_EXAMPLE.spec, roundTrip: false }, { accept: 'text/event-stream' });
+  assert.equal(sse.status, 200);
+  assert.match(String(sse.headers['content-type'] ?? ''), /text\/event-stream/);
+  const frames = parseSseFrames(sse.text);
+  const types = frames.map((f) => f.event);
+  assert.ok(types.includes('phase'));
+  assert.ok(types.indexOf('ir_ready') > 0);
+  assert.ok(types.indexOf('diagram') > types.indexOf('ir_ready'));
+  assert.equal(types.at(-1), 'done');
+
+  const irReadyFrame = frames.find((f) => f.event === 'ir_ready')!;
+  assert.equal(irReadyFrame.data.ok, true);
+  assert.equal(irReadyFrame.data.ir.diagram, null);
+  const doneFrame = frames.at(-1)!;
+  assert.equal(doneFrame.data.ok, true);
+  assert.ok(doneFrame.data.ir.diagram);
+});
+
+test('GET /api/status reports z3Available and POST /api/verify-z3 upgrades bounded specs with LRU caching and strict validation', async () => {
+  const statusRes = await request('GET', '/api/status');
+  assert.equal(statusRes.status, 200);
+  assert.equal(typeof statusRes.json.z3Available, 'boolean');
+
+  // Malformed IR rejection
+  const missingIr = await post('/api/verify-z3', {});
+  assert.deepEqual([missingIr.status, missingIr.json.error], [400, 'invalid_request']);
+
+  const emptyVars = await post('/api/verify-z3', { ir: { ...getPreset('payments'), vars: [] } });
+  assert.deepEqual([emptyVars.status, emptyVars.json.error], [422, 'invalid_ir']);
+
+  const badExpr = getPreset('payments');
+  badExpr.invariants[0].expr = 'unknown_var > 0';
+  const badIr = await post('/api/verify-z3', { ir: badExpr });
+  assert.deepEqual([badIr.status, badIr.json.error], [422, 'invalid_ir']);
+
+  // Unavailable Z3 returns 503 z3_unavailable cleanly
+  setZ3PythonOverride(null);
+  const noZ3 = await post('/api/verify-z3', { ir: getPreset('payments') });
+  assert.equal(noZ3.status, 503);
+  assert.deepEqual([noZ3.json.ok, noZ3.json.error], [false, 'z3_unavailable']);
+  setZ3PythonOverride(undefined);
+
+  // Live real Z3 test: deployment-gate-k-inductive upgrades JS bounded -> Z3 proven (k=2), 2nd call hits LRU cache.
+  if (findPython()?.z3) {
+    const kGate = getStressCase('deployment-gate-k-inductive')!.ir;
+    assert.equal(checked(kGate).verdict, 'bounded', 'JS BFS baseline is bounded');
+
+    const first = await post('/api/verify-z3', { ir: kGate });
+    assert.equal(first.status, 200);
+    assert.equal(first.json.ok, true);
+    assert.equal(first.json.cached, false);
+    assert.equal(first.json.agrees, true);
+    assert.equal(first.json.reconciled, 'proven');
+    assert.equal(first.json.inductive.serving_requires_eval, 2);
+    const inv = first.json.invariants.find((x: { id: string }) => x.id === 'serving_requires_eval');
+    assert.ok(inv);
+    assert.equal(inv.jsStatus, 'bounded');
+    assert.equal(inv.z3Status, 'proven');
+    assert.equal(inv.reconciled, 'proven');
+    assert.equal(inv.basis, 'inductive');
+    assert.equal(inv.inductiveK, 2);
+    assert.equal(inv.agrees, true);
+
+    // Second identical request hits content-addressed LRU cache instantaneously
+    const second = await post('/api/verify-z3', { ir: kGate });
+    assert.equal(second.status, 200);
+    assert.equal(second.json.ok, true);
+    assert.equal(second.json.cached, true);
+    assert.equal(second.json.reconciled, 'proven');
+    assert.equal(second.json.inductive.serving_requires_eval, 2);
+
+    // Demo auth gating when DEMO_ACCESS_TOKEN is set
+    process.env.DEMO_ACCESS_TOKEN = 'z3-demo-secret';
+    const denied = await post('/api/verify-z3', { ir: kGate });
+    assert.equal(denied.status, 401);
+    const allowed = await post('/api/verify-z3', { ir: kGate }, { 'x-demo-token': 'z3-demo-secret' });
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.json.cached, true);
+  }
 });

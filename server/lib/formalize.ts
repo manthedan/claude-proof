@@ -17,20 +17,42 @@ export const MAX_SPEC_CHARS = 6000, MAX_REPAIR_PASSES = 2;
 const MAX_DIAGNOSTICS_IN_PROMPT = 24;
 const errMsg = (err: unknown, fallback: string) => String((err && typeof err === 'object' && 'message' in err && err.message) || fallback);
 
+export type FormalizeOutcome = ReturnType<typeof buildFormalizeOutcome>;
+export type FormalizeProgressEvent =
+  | { type: 'phase'; phase: string; pass: number; blocking: number; ms: number; detail?: string }
+  | ({ type: 'ir_ready' } & Extract<FormalizeOutcome, { ok: true }>)
+  | { type: 'diagram'; diagram: NonNullable<IR['diagram']>; usage?: { input: number; output: number }; ms: number }
+  | ({ type: 'done' } & FormalizeOutcome);
+
 export async function formalizePipeline({
   spec, callModel, maxRepairs = MAX_REPAIR_PASSES, checkFaithfulness = true,
   roundTrip = callModel === callClaude && isLive(), includeDiagram = true,
-  budgetMs = 270_000, callTimeoutMs = 150_000, signal = null, now = Date.now,
+  budgetMs = 270_000, callTimeoutMs = 150_000, signal = null, now = Date.now, onProgress,
 }: {
   spec: string; callModel: ModelCall; maxRepairs?: number; checkFaithfulness?: boolean;
   roundTrip?: boolean; includeDiagram?: boolean; budgetMs?: number; callTimeoutMs?: number;
-  signal?: AbortSignal | null; now?: () => number;
+  signal?: AbortSignal | null; now?: () => number; onProgress?: (event: FormalizeProgressEvent) => void;
 }) {
   const started = now(), remMs = () => budgetMs - (now() - started);
   const stepTimeout = () => Math.max(1000, Math.min(callTimeoutMs, Math.max(1000, remMs())));
   const maxAssumptions = Math.min(LIMITS.assumptions, MAX_BRANCH_ASSUMPTIONS);
   let st = formalizeMachine.initial({ maxRepairs, checkFaithfulness, checkRoundTrip: roundTrip });
-  const dispatch = (event: PipelineEvent) => { st = formalizeMachine.transition(st, event); };
+  const emitPhase = () => {
+    if (!onProgress || st.phase === 'succeeded' || st.phase === 'failed') return;
+    const gate = st.previousGate ?? st.finalGate;
+    const blocking = gate ? gate.diagnostics.filter((d) => d.blocking).length : 0;
+    const detail = st.phase === 'repair' && gate
+      ? (blocking ? `${blocking} blocking issue${blocking === 1 ? '' : 's'}` : gate.diagnostics.length ? `${gate.diagnostics.length} warning${gate.diagnostics.length === 1 ? '' : 's'}` : undefined)
+      : st.phase === 'faithfulness_audit' && st.probeContext?.candidates.length
+        ? `${st.probeContext.candidates.length} candidate${st.probeContext.candidates.length === 1 ? '' : 's'}`
+        : undefined;
+    onProgress({ type: 'phase', phase: st.phase, pass: st.pass, blocking, ms: now() - started, ...(detail ? { detail } : {}) });
+  };
+  emitPhase();
+  const dispatch = (event: PipelineEvent) => {
+    st = formalizeMachine.transition(st, event);
+    emitPhase();
+  };
 
   while (st.phase !== 'succeeded' && st.phase !== 'failed') {
     if (st.phase === 'formalize' || st.phase === 'repair') {
@@ -128,6 +150,9 @@ export async function formalizePipeline({
   }
 
   const outcome = buildFormalizeOutcome(st, now() - started);
+  if (outcome.ok) {
+    onProgress?.({ type: 'ir_ready', ...outcome, ir: { ...outcome.ir }, usage: { ...outcome.usage } });
+  }
   if (outcome.ok && includeDiagram && !outcome.ir.diagram && !signal?.aborted && remMs() > 1000) {
     try {
       outcome.totalCalls += 1;
@@ -136,11 +161,16 @@ export async function formalizePipeline({
         outcome.usage = { input: outcome.usage.input + (diagramReply.usage.input ?? 0), output: outcome.usage.output + (diagramReply.usage.output ?? 0) };
       }
       const withDiagram = normalizeIR({ ...outcome.ir, diagram: diagramReply.json });
-      if (withDiagram.diagram && validateIR(withDiagram).ok) outcome.ir = withDiagram as IR;
+      if (withDiagram.diagram && validateIR(withDiagram).ok) {
+        outcome.ir = withDiagram as IR;
+        outcome.ms = now() - started;
+        onProgress?.({ type: 'diagram', diagram: outcome.ir.diagram!, ...(diagramReply.usage ? { usage: diagramReply.usage } : {}), ms: outcome.ms });
+      }
     } catch (err) {
       if (signal?.aborted) throw err;
     }
     outcome.ms = now() - started;
   }
+  onProgress?.({ type: 'done', ...outcome });
   return outcome;
 }

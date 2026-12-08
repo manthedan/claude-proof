@@ -1,26 +1,26 @@
-export { CANVAS_MODES, isBackStale, isCompareStale } from './machines.ts';
+export { CANVAS_MODES, isBackStale, isCompareStale, isZ3Current } from './machines.ts';
+export { uniqueId, mergeCatalog } from './storage.ts';
 import {
   canvasMachine, overlayMachine, pageMachine, composerMachine, serverStatusMachine, fixMachine,
-  backtranslateMachine, compareMachine, normalizeServerStatus, effectiveCanvasMode,
+  backtranslateMachine, compareMachine, z3Machine, isZ3Current, normalizeServerStatus, effectiveCanvasMode,
 } from './machines.ts';
-import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, Diagnostic } from '../shared/types.ts';
+import {
+  SESSION_ONLY, uniqueId, mergeCatalog, saveCustomRecords, loadCustomRecords,
+  type Compilation, type WorkspaceRecord,
+} from './storage.ts';
+import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, InvariantVerdict, Diagnostic, Verdict } from '../shared/types.ts';
 import { PRESETS } from '../shared/presets/index.ts';
 import { findDistinguishingQuestion, replay, verify, proposeFix, applyEdits, describeEdit, isProvenSound } from '../shared/solver.ts';
 import { LIMITS, renderClause, cloneIR, normalizeIR, validateIR, formatValue } from '../shared/ir.ts';
-import { post, getStatus, getSpecs } from './api.ts';
+import { post, postStream, getStatus, getSpecs } from './api.ts';
 import { runGate, uncoveredSentences } from '../shared/gate.ts';
 
-const STORE_KEY = 'claude-proof.custom.v1';
-const SESSION_ONLY = 'This browser could not save your specs (storage is full or blocked). They stay open in this tab only and will be gone after a reload.';
-
 let canvasState = canvasMachine.initial(), overlayState = overlayMachine.initial(), pageState = pageMachine.initial();
-let searchTimer: ReturnType<typeof setTimeout> | null = null, playTimer: ReturnType<typeof setInterval> | null = null;
+let searchTimer: ReturnType<typeof setTimeout> | null = null, playTimer: ReturnType<typeof setInterval> | null = null, z3Timer: ReturnType<typeof setTimeout> | null = null;
 
 interface RevisionNote { kind: 'amended' | 'clarified'; clauseId: string; text: string; param?: string; assumptionId?: string; from?: string; to?: string; formal?: boolean }
 type Snapshot = { label: string; mergeKey: string | null; ir: IR; notes: RevisionNote[] };
 type Receipt = { assumptionId: string; label: string; clauseId: string; value: Reading; via: string; text: string; before: CheckedModel['counts']; after: CheckedModel['counts']; ms: number; states: number };
-type Compilation = { via?: string; model?: string; passes?: number; ms?: number; acceptedPass?: number; omitted?: string[]; abstained?: string[]; diagnostics?: Diagnostic[]; repairLog?: NonNullable<ReturnType<typeof composerMachine.initial>['log']> };
-type WorkspaceRecord = { id: string; title: string; domain?: string; ir: IR; provenance?: Provenance | null; sourceText?: string; meta?: Compilation | null };
 type Repair = NonNullable<ReturnType<typeof fixMachine.initial>['fix']>;
 
 export const S = {
@@ -36,7 +36,7 @@ export const S = {
   view: { source: canvasState.source, invId: canvasState.invId, path: canvasState.path, world: canvasState.world, step: canvasState.step },
   run: null as ReturnType<typeof replay> | null, mode: canvasState.mode, playing: canvasState.playing, dockTab: canvasState.dockTab,
   fix: null as ReturnType<typeof fixMachine.initial> | null,
-  back: backtranslateMachine.initial(), compare: compareMachine.initial(), composer: composerMachine.initial(),
+  back: backtranslateMachine.initial(), compare: compareMachine.initial(), composer: composerMachine.initial(), z3: z3Machine.initial(),
   overlay: null as string | null, handoffTab: overlayState.handoffTab, handoffView: overlayState.handoffView,
   page: pageState.page, menu: pageState.menu, sheet: pageState.sheet, adding: pageState.adding,
 };
@@ -87,6 +87,10 @@ function reqSlot(extra?: () => void) {
 }
 
 const backSlot = reqSlot(), plainSlot = reqSlot(), formalizeSlot = reqSlot();
+const z3Slot = reqSlot(() => {
+  if (z3Timer) clearTimeout(z3Timer);
+  z3Timer = null;
+});
 const fixSlot = reqSlot(() => {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = null;
@@ -110,7 +114,7 @@ function runEffects(effects: { type: string }[], { deferFetchBack = false } = {}
   let pendingFetchBack = false;
   const fx: Record<string, () => void> = {
     abortFix: () => fixSlot.abort(), abortBack: () => backSlot.abort(), abortPlain: () => plainSlot.abort(),
-    abortFormalize: () => formalizeSlot.abort(), stopPlayTimer, startPlayTimer,
+    abortFormalize: () => formalizeSlot.abort(), abortZ3: () => z3Slot.abort(), stopPlayTimer, startPlayTimer,
     fetchBack: () => { if (deferFetchBack) pendingFetchBack = true; else void fetchBack(); },
     cancelFormalizeIfBusy: () => { if (S.composer.busy) dComposer({ type: 'CANCEL_FORMALIZE' }); },
     clearComposerError: () => { dComposer({ type: 'CLEAR_ERROR' }); },
@@ -140,6 +144,7 @@ const dFix = dispatcher(fixMachine, () => S.fix ?? fixMachine.initial(), (st) =>
 const dBack = dispatcher(backtranslateMachine, () => S.back, (st) => { S.back = st; });
 const dCompare = dispatcher(compareMachine, () => S.compare, (st) => { S.compare = st; });
 const dComposer = dispatcher(composerMachine, () => S.composer, (st) => { S.composer = st; });
+const dZ3 = dispatcher(z3Machine, () => S.z3, (st) => { S.z3 = st; });
 const dOverlay = dispatcher(overlayMachine, () => overlayState, (st) => {
   overlayState = st;
   Object.assign(S, { overlay: st.kind === 'closed' ? null : st.kind, handoffTab: st.handoffTab, handoffView: st.handoffView });
@@ -183,12 +188,14 @@ function commitWithBack(pendingFetchBack: boolean, afterRecompute?: () => void) 
   afterRecompute?.();
   emit();
   if (pendingFetchBack) fetchBack();
+  maybeAutoZ3();
 }
 function finishMutation({ invalidateFix = true, afterRecompute }: { invalidateFix?: boolean; afterRecompute?: () => void } = {}) {
   if (invalidateFix) dFix({ type: 'INVALIDATE' });
   S.receipt = null;
   stopPlaying();
   const sig = backSig(activeIR());
+  dZ3({ type: 'INVALIDATE', currentHash: sig });
   dCompare({ type: 'SPEC_CHANGED', currentSig: sig });
   commitWithBack(dBack({ type: 'SPEC_CHANGED', currentSig: sig, live: Boolean(S.live.live) }, { deferFetchBack: true }).pendingFetchBack, afterRecompute);
 }
@@ -198,6 +205,7 @@ export function loadSpec(id: string | null) {
   S.provenance = preset?.provenance ?? custom?.provenance ?? null;
   if (!source) return;
   dFix({ type: 'INVALIDATE' });
+  dZ3({ type: 'INVALIDATE' });
   dCompare({ type: 'LOAD_SPEC' });
   const { pendingFetchBack } = dBack({ type: 'LOAD_SPEC', live: Boolean(S.live.live) }, { deferFetchBack: true });
   Object.assign(S, {
@@ -218,46 +226,22 @@ export function undo() {
 }
 
 function persistCustom() {
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(S.custom));
+  if (saveCustomRecords(S.custom)) {
     if (!S.storage.ok) {
       S.storage = { ...S.storage, ok: true, message: null };
       emit('notice');
     }
     return true;
-  } catch {
-    S.storage = { ...S.storage, ok: false, message: SESSION_ONLY };
-    emit('notice');
-    return false;
   }
+  S.storage = { ...S.storage, ok: false, message: SESSION_ONLY };
+  emit('notice');
+  return false;
 }
 
-const tryValidIR = (entry: unknown, normalize = false): IR | null => {
-  try {
-    if (!entry || typeof entry !== 'object') return null;
-    const raw = (entry as { ir?: unknown }).ir;
-    const ir = normalize ? normalizeIR(raw) : raw;
-    return validateIR(ir).ok ? (ir as IR) : null;
-  } catch { return null; }
-};
-
 function restoreCustom() {
-  let raw: unknown;
-  try { raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null'); } catch { return; }
-  if (!Array.isArray(raw)) return;
-  let skipped = 0;
-  for (const item of raw) {
-    const ir = tryValidIR(item, true);
-    if (!ir) {
-      skipped++;
-      continue;
-    }
-    const meta = item.meta && typeof item.meta === 'object' ? item.meta : null;
-    const provenance = item.provenance && typeof item.provenance === 'object' ? item.provenance
-      : meta?.via === 'claude' ? { kind: 'live_generated' as const, model: meta.model, prompt: item.sourceText, passes: meta.passes } : null;
-    if (!S.catalog.some((p) => p.id === ir.id) && !S.custom.some((c) => c.id === ir.id)) {
-      S.custom.push({ id: ir.id, title: ir.title, ir, sourceText: String(item.sourceText ?? ''), meta, provenance });
-    }
+  const { records, skipped } = loadCustomRecords(S.catalog);
+  for (const r of records) {
+    if (!S.custom.some((c) => c.id === r.id)) S.custom.push(r);
   }
   if (skipped) {
     S.storage = { ...S.storage, skipped, message: `${skipped} saved ${skipped === 1 ? 'spec' : 'specs'} in this browser could not be read and ${skipped === 1 ? 'was' : 'were'} skipped.` };
@@ -265,12 +249,6 @@ function restoreCustom() {
   }
 }
 
-export function uniqueId(baseId: string, taken: Set<string>, maxLen = 48) {
-  const base = String(baseId || 'custom_spec').slice(0, maxLen);
-  let id = base;
-  for (let n = 2; taken.has(id); n++) id = `${base.slice(0, Math.max(1, maxLen - `_${n}`.length))}_${n}`;
-  return id;
-}
 const assignWorkspaceId = (ir: { id: string }) =>
   (ir.id = uniqueId(ir.id || 'custom_spec', new Set([...S.catalog, ...S.custom].map((r) => r.id)), 48));
 
@@ -401,14 +379,62 @@ export function applyFix(fix: Repair) {
 }
 export const discardFix = () => emitIf(dFix({ type: 'INVALIDATE' }).changed);
 
+export const activeZ3 = () => (S.ir && isZ3Current(S.z3, backSig(S.ir)) ? S.z3.receipt : null);
+export const z3ForInvariant = (id: string) => activeZ3()?.invariants.find((x) => x.id === id) ?? null;
+export function effectiveInvStatus(v: InvariantVerdict): Verdict {
+  if (v.status === 'proven') return 'proven';
+  if (v.status === 'bounded' || v.status === 'incomplete') {
+    const z = z3ForInvariant(v.id);
+    if (z?.reconciled === 'proven') return 'proven';
+    if (z?.reconciled === 'broken') return 'broken';
+  }
+  return v.status;
+}
+export function effectiveVerdict(): Verdict | null {
+  if (!S.result?.ok) return null;
+  if (isProvenSound(S.result)) return 'proven';
+  const list = S.result.invariants.map(effectiveInvStatus);
+  return (['broken', 'error', 'ambiguous', 'incomplete', 'bounded'] as const).find((k) => list.includes(k)) ?? 'proven';
+}
+
+export async function runZ3Check(trigger: 'auto' | 'manual' = 'manual') {
+  if (!S.ir || !S.result?.ok || !S.live.z3Available) return;
+  const irHash = backSig(S.ir), reqId = z3Slot.id + 1;
+  dZ3({ type: 'START', reqId, irHash, trigger });
+  z3Slot.id = reqId;
+  const c = new AbortController();
+  z3Slot.attach(c);
+  if (trigger === 'manual') emit();
+  const res = await post('/api/verify-z3', { ir: S.ir }, { signal: c.signal });
+  z3Slot.release(c);
+  if (res.aborted) return;
+  const currentHash = S.ir ? backSig(S.ir) : '';
+  emitIf(dZ3(res.ok && res.data?.ok
+    ? { type: 'RESOLVE', reqId, irHash, currentHash, receipt: res.data }
+    : { type: 'FAIL', reqId, irHash, currentHash, error: res.message || 'Independent Z3 check failed.' }).changed);
+}
+
+function maybeAutoZ3() {
+  if (!S.live.z3Available || !S.ir || !S.result?.ok || isProvenSound(S.result)) return;
+  if (S.result.verdict !== 'bounded' && S.result.verdict !== 'incomplete') return;
+  const irHash = backSig(S.ir);
+  if (S.z3.irHash === irHash && (S.z3.status === 'checking' || S.z3.status === 'ready')) return;
+  if (z3Timer) clearTimeout(z3Timer);
+  z3Timer = setTimeout(() => {
+    z3Timer = null;
+    void runZ3Check('auto');
+  }, 60);
+}
+
 export async function refreshStatus(demoToken: string | null = null) {
   const st = await getStatus(demoToken);
   S.live = serverStatusMachine.transition(normalizeServerStatus(S.live), {
-    type: 'RECEIVED', reachable: Boolean(st.reachable), live: Boolean(st.live), model: st.model ?? null, limits: st.limits ?? null,
+    type: 'RECEIVED', reachable: Boolean(st.reachable), live: Boolean(st.live), z3Available: Boolean(st.z3Available), model: st.model ?? null, limits: st.limits ?? null,
   });
   const { pendingFetchBack } = dBack({ type: 'LIVE_CHANGED', live: S.live.live, currentSig: S.ir ? backSig(activeIR()) : null }, { deferFetchBack: true });
   emit();
   if (pendingFetchBack) fetchBack();
+  maybeAutoZ3();
 }
 
 export function toggleBack() {
@@ -452,44 +478,98 @@ export function applyComposerUpload({ text = null, error = null }: { text?: stri
   emit('overlay');
 }
 
+async function commitFormalized(d: Record<string, unknown>, spec: string, reqId: number, controller: AbortController) {
+  const ir = normalizeIR(d.ir), gate = runGate(ir, { sourceText: spec });
+  if (!gate.ok) {
+    dComposer({ type: 'FAIL_FORMALIZE', reqId, error: 'The server returned a model that does not pass the local gate. Nothing was loaded.', diagnostics: gate.diagnostics, log: null });
+    emit('overlay');
+    return null;
+  }
+  const provenance: Provenance = {
+    kind: 'live_generated', prompt: spec, model: d.model as string | undefined, generatedAt: new Date().toISOString(),
+    passes: d.passes as number | undefined, usage: d.usage as Provenance['usage'],
+    faithfulnessAudit: d.faithfulnessProbe as Provenance['faithfulnessAudit'],
+    ...(d.roundTripCheck ? { roundTripCheck: d.roundTripCheck as Provenance['roundTripCheck'] } : {}),
+    specTeeth: d.specTeeth as Provenance['specTeeth'],
+  };
+  const id = assignWorkspaceId(ir), record: WorkspaceRecord = { id, title: ir.title, domain: ir.domain, provenance, ir: ir as IR };
+  const meta: Compilation = {
+    model: d.model as string | undefined, passes: d.passes as number | undefined, acceptedPass: d.acceptedPass as number | undefined,
+    repairLog: d.repairLog as Compilation['repairLog'], abstained: d.abstained as string[] | undefined,
+    omitted: uncoveredSentences(ir, spec), ms: d.ms as number | undefined, diagnostics: d.diagnostics as Diagnostic[] | undefined, via: 'claude',
+  };
+  let onServer = false;
+  if (S.specsWritable) {
+    dComposer({ type: 'ENTER_SAVING', reqId });
+    const saved = await post('/api/specs', record, { signal: controller.signal });
+    onServer = saved.ok && saved.data?.persisted === 'disk';
+    if (reqId !== formalizeSlot.id) {
+      if (onServer) S.catalog.push({ ...record, meta });
+      emit();
+      return null;
+    }
+  }
+  if (onServer) S.catalog.push({ ...record, meta });
+  else {
+    S.custom.push({ ...record, meta, sourceText: spec });
+    persistCustom();
+  }
+  dComposer({ type: 'COMPLETE_FORMALIZE', reqId });
+  dOverlay({ type: 'CLOSE' });
+  loadSpec(id);
+  return { id, record, onServer };
+}
+
 export async function formalize(text: string) {
   const spec = text.trim(), reqId = formalizeSlot.id + 1;
   dComposer({ type: 'START_FORMALIZE', reqId, startedAt: Date.now() });
   formalizeSlot.id = reqId;
-  const { res, controller } = await formalizeSlot.post('/api/formalize', { spec }, 'overlay');
-  if (reqId !== formalizeSlot.id) return;
-  if (res.ok && res.data?.ok) {
-    const d = res.data, ir = normalizeIR(d.ir), gate = runGate(ir, { sourceText: spec });
-    if (!gate.ok) {
-      dComposer({ type: 'FAIL_FORMALIZE', reqId, error: 'The server returned a model that does not pass the local gate. Nothing was loaded.', diagnostics: gate.diagnostics, log: null });
-      return emit('overlay');
-    }
-    const provenance: Provenance = {
-      kind: 'live_generated', prompt: spec, model: d.model, generatedAt: new Date().toISOString(), passes: d.passes, usage: d.usage,
-      faithfulnessAudit: d.faithfulnessProbe, ...(d.roundTripCheck ? { roundTripCheck: d.roundTripCheck } : {}), specTeeth: d.specTeeth,
-    };
-    const id = assignWorkspaceId(ir), record = { id, title: ir.title, domain: ir.domain, provenance, ir: ir as IR };
-    const meta = { model: d.model, passes: d.passes, acceptedPass: d.acceptedPass, repairLog: d.repairLog, abstained: d.abstained, omitted: uncoveredSentences(ir, spec), ms: d.ms, diagnostics: d.diagnostics, via: 'claude' };
-    let onServer = false;
-    if (S.specsWritable) {
-      dComposer({ type: 'ENTER_SAVING', reqId });
-      formalizeSlot.attach(controller);
-      const saved = await post('/api/specs', record, { signal: controller.signal });
-      onServer = saved.ok && saved.data?.persisted === 'disk';
-      if (reqId !== formalizeSlot.id) {
-        if (onServer) S.catalog.push({ ...record, meta });
-        return emit();
+  const controller = new AbortController();
+  formalizeSlot.attach(controller);
+  emit('overlay');
+
+  let loaded: { id: string; record: WorkspaceRecord; onServer: boolean } | null = null;
+  let commitTask: Promise<void> | null = null;
+  let diagramTask: Promise<void> | null = null;
+
+  const res = await postStream('/api/formalize', { spec }, {
+    signal: controller.signal,
+    onEvent: (event, ev) => {
+      if (event === 'phase') {
+        if (reqId !== formalizeSlot.id || loaded) return;
+        dComposer({
+          type: 'FORMALIZE_PROGRESS', reqId, phase: String(ev.phase ?? ''), pass: Number(ev.pass ?? 0),
+          blocking: Number(ev.blocking ?? 0), ms: Number(ev.ms ?? 0),
+          ...(typeof ev.detail === 'string' ? { detail: ev.detail } : {}),
+        });
+        emit('overlay');
+      } else if (event === 'ir_ready' && ev.ok === true) {
+        if (reqId !== formalizeSlot.id || loaded) return;
+        commitTask = (async () => { loaded = await commitFormalized(ev, spec, reqId, controller); })();
+      } else if (event === 'diagram' && ev.diagram) {
+        diagramTask = (async () => {
+          if (commitTask) await commitTask;
+          if (!loaded) return;
+          const withDiag = normalizeIR({ ...loaded.record.ir, diagram: ev.diagram });
+          if (!withDiag.diagram || !validateIR(withDiag).ok) return;
+          loaded.record.ir = { ...loaded.record.ir, diagram: withDiag.diagram };
+          if (!loaded.onServer) persistCustom();
+          if (S.specId === loaded.id && S.ir) {
+            S.ir.diagram = withDiag.diagram;
+            if (S.base) S.base.diagram = withDiag.diagram;
+            emit('canvas');
+          }
+        })();
       }
-      formalizeSlot.release(controller);
-    }
-    if (onServer) S.catalog.push({ ...record, meta });
-    else {
-      S.custom.push({ ...record, meta, sourceText: spec });
-      persistCustom();
-    }
-    dComposer({ type: 'COMPLETE_FORMALIZE', reqId });
-    dOverlay({ type: 'CLOSE' });
-    return loadSpec(id);
+    },
+  });
+  if (commitTask) await commitTask;
+  if (diagramTask) await diagramTask;
+  formalizeSlot.release(controller);
+  if (loaded || reqId !== formalizeSlot.id) return;
+  if (res.ok && res.data?.ok) {
+    await commitFormalized(res.data, spec, reqId, controller);
+    return;
   }
   dComposer({ type: 'FAIL_FORMALIZE', reqId, error: res.aborted ? null : res.message, diagnostics: res.data?.diagnostics ?? null, log: res.data?.repairLog ?? null });
   emit('overlay');
@@ -624,18 +704,6 @@ export function openOverlay(name: string) {
 export const closeOverlay = () => emitIf(dOverlay({ type: 'CLOSE' }).changed, 'overlay');
 export const setHandoffTab = (tab: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_TAB', tab }).changed, 'overlay');
 export const setHandoffView = (view: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_VIEW', view }).changed, 'overlay');
-
-export function mergeCatalog(builtIn: WorkspaceRecord[], records: unknown) {
-  const byId = new Map(builtIn.map((r) => [r.id, r])), order: string[] = [];
-  for (const r of Array.isArray(records) ? records : []) {
-    try {
-      if (!r || typeof r.id !== 'string' || !tryValidIR(r)) continue;
-      if (!order.includes(r.id)) order.push(r.id);
-      byId.set(r.id, r);
-    } catch { continue; }
-  }
-  return [...order, ...builtIn.map((r) => r.id).filter((id) => !order.includes(id))].map((id) => byId.get(id)!);
-}
 
 export async function init(demoToken: string | null = null) {
   const { specs, writable } = await getSpecs();

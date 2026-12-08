@@ -1,6 +1,6 @@
 // Entry point: wires state changes, resize, pointer, and keyboard shortcuts to views.
 import { requiredElement, toast } from './dom.ts';
-import { S, subscribe, init, closeOverlay, closeMenu, closeSheet, stepBy } from './state.ts';
+import { S, subscribe, init, closeOverlay, closeMenu, closeSheet, stepBy, effectiveVerdict } from './state.ts';
 import { renderTop, syncPages } from './view-top.ts';
 import { renderSpec, syncDoc } from './view-spec.ts';
 import { renderCanvas, renderDockPanel } from './view-canvas.ts';
@@ -46,7 +46,7 @@ subscribe((scope: string) => {
   }
   if (scope !== 'overlay') {
     document.title = `${S.ir.title} · Claude Proof`;
-    document.body.dataset.verdict = S.result?.ok ? S.result.verdict : 'invalid';
+    document.body.dataset.verdict = effectiveVerdict() ?? 'invalid';
   }
   renderTop();
   showPage();

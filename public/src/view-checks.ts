@@ -5,7 +5,7 @@ import { isProvenSound, narrate } from '../shared/solver.ts';
 import { LIMITS } from '../shared/ir.ts';
 import {
   activeIR, activeResult, S, setStep, stepBy, togglePlay, setDepth, setPage, closeSheet,
-  searchFix, askClaudeFix, applyFix, discardFix, undo, setAssumption,
+  searchFix, askClaudeFix, applyFix, discardFix, undo, setAssumption, effectiveInvStatus, effectiveVerdict, z3ForInvariant,
 } from './state.ts';
 import { readable, spaced, shown } from './words.ts';
 import { blame } from './blame.ts';
@@ -26,12 +26,14 @@ function failingFacts(v: InvariantVerdict, steps: NonNullable<typeof S.run>['ste
 }
 
 function statusLine(v: InvariantVerdict) {
+  const status = effectiveInvStatus(v), z3Inv = status === 'proven' && v.status !== 'proven' ? z3ForInvariant(v.id) : null;
   const depth = activeResult().depth, n = v.counterexample ? v.counterexample.steps.length - 1 : 0;
-  return v.status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
-    : v.status === 'ambiguous' ? 'Depends on open question'
-    : v.status === 'error' ? 'Could not be evaluated'
-    : v.status === 'incomplete' ? (v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end')
-    : v.status === 'bounded' ? (v.brokenIn ? `Broken in some readings; the rest checked ${plural(depth, 'step')} deep` : `Checked ${plural(depth, 'step')} deep`)
+  return status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
+    : status === 'ambiguous' ? 'Depends on open question'
+    : status === 'error' ? 'Could not be evaluated'
+    : status === 'incomplete' ? (v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end')
+    : status === 'bounded' ? (v.brokenIn ? `Broken in some readings; the rest checked ${plural(depth, 'step')} deep` : `Checked ${plural(depth, 'step')} deep`)
+    : z3Inv ? `Holds across every reachable state (unbounded · Z3${z3Inv.inductiveK ? ` k=${z3Inv.inductiveK}` : ''})`
     : 'Holds across every reachable state';
 }
 
@@ -124,15 +126,16 @@ export function renderEvidence() {
   back.onclick = closeSheet;
   const v = S.result?.ok ? S.result.invariants.find((x) => x.id === S.focus) : null;
   if (!v) return void fill(el);
+  const status = effectiveInvStatus(v);
   const held = heldId(el), heldStep = el.contains(document.activeElement) ? document.activeElement?.closest('[data-step]')?.getAttribute('data-step') : null;
-  const tone = v.status === 'broken' || v.status === 'error' ? 'bad' : v.status === 'ambiguous' || v.status === 'incomplete' ? 'warn' : '';
+  const tone = status === 'broken' || status === 'error' ? 'bad' : status === 'ambiguous' || status === 'incomplete' ? 'warn' : '';
   const open = onScreen(v) ? activeIR().assumptions.filter((a) => a.defaultState === 'unknown' && v.hinges.some((x) => x.id === a.id)) : [];
   const q = S.question, useVal = q && S.sheet && S.view.source === 'question' && q.invariantId === v.id ? (S.view.world[q.assumptionId] === true ? 'yes' : 'no') : null;
-  const depth = activeIR().depth, fixable = v.status !== 'proven' && !isProvenSound(activeResult());
+  const depth = activeIR().depth, fixable = status !== 'proven' && !isProvenSound(activeResult()) && effectiveVerdict() !== 'proven';
   fill(el,
     btn('×', closeSheet, { class: 'sheet-x', id: 'sheetClose', 'aria-label': 'Close' }),
     h('h2', { id: 'evTitle', text: v.english || v.name }),
-    h('p', { class: ['ev-status', tone], id: 'evStatus', data: { status: v.status }, text: statusLine(v) }),
+    h('p', { class: ['ev-status', tone], id: 'evStatus', data: { status }, text: statusLine(v) }),
     v.status === 'error' && v.error ? h('p', { class: 'ev-note', text: v.error.message }) : null,
     open.length ? h('p', { class: 'ev-reading', id: 'evReading' }, open.map((a, i) => [i ? ' ' : '', h('b', null, `If “${S.view.world[a.id] === true ? a.yesLabel : a.noLabel}”`)]),
       S.view.source === 'question' ? ' — previewing, nothing is settled yet.' : null) : null,
@@ -149,7 +152,7 @@ export function renderEvidence() {
     fixArea(v),
     h('p', { class: 'ev-foot' },
       fixable && !S.fix ? lk('Propose a fix', searchFix, { class: 'lk strong', id: 'proposeFix' }) : null,
-      v.status === 'bounded' ? h('span', { class: 'deeper' },
+      status === 'bounded' ? h('span', { class: 'deeper' },
         lk('Check deeper', () => setDepth(depth + 1), { class: 'lk strong', id: 'checkDeeper', disabled: depth >= LIMITS.depthMax }),
         h('span', { class: 'quiet', text: ` now ${plural(depth, 'step')}` })) : null,
       lk('Diagram →', () => setPage('diagram'), { id: 'toDiagram' })));

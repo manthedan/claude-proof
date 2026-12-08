@@ -35,6 +35,8 @@ const {
   compareMachine,
   isCompareStale,
   composerMachine,
+  z3Machine,
+  isZ3Current,
   overlayMachine,
   canvasMachine,
   effectiveCanvasMode,
@@ -42,7 +44,7 @@ const {
 const {
   S, activeResult, loadSpec, setParam, setAssumption, undo, setStep, togglePlay, stopPlaying,
   walk, backToTrace, setMode, setDockTab, openOverlay, closeOverlay, setHandoffTab, setHandoffView,
-  toggleBack, askPlain, askClaudeFix, formalize, loadIRJson,
+  toggleBack, askPlain, askClaudeFix, formalize, loadIRJson, runZ3Check, backSig, effectiveInvStatus,
 } = await import('../public/src/state.ts');
 import { FORMALIZE_EXAMPLE } from '../server/lib/prompts.ts';
 import { getPreset } from '../shared/presets/index.ts';
@@ -693,4 +695,148 @@ test('manual setStep pauses active playback, and askClaudeFix is guarded when sp
   assert.equal(S.receipt, null);
   setMode('all');
   assert.equal(S.mode, 'all');
+});
+
+// --- 9. z3Machine stale-hash rejection & composerMachine live phase progress ----
+
+test('z3Machine drops stale responses whose irHash or reqId does not match the active spec', () => {
+  const receipt = {
+    cached: false, agrees: true, strategies: ['kinduction'], inductive: { inv1: 2 },
+    reconciled: 'proven',
+    invariants: [{ id: 'inv1', name: 'Inv 1', jsStatus: 'bounded', z3Status: 'proven', reconciled: 'proven', basis: 'inductive', inductiveK: 2, agrees: true }],
+    ms: 42,
+  };
+  let st = z3Machine.initial();
+  assert.equal(st.status, 'idle');
+
+  const started = z3Machine.step(st, { type: 'START', reqId: 1, irHash: 'hash-A', trigger: 'auto' });
+  assert.equal(started.changed, true);
+  assert.equal(started.state.status, 'checking');
+  assert.deepEqual(started.effects, [{ type: 'abortZ3' }]);
+  st = started.state;
+
+  // Stale currentHash (user edited spec while Z3 was running) -> dropped cleanly!
+  const staleHash = z3Machine.step(st, { type: 'RESOLVE', reqId: 1, irHash: 'hash-A', currentHash: 'hash-B', receipt });
+  assert.equal(staleHash.changed, false);
+  assert.equal(staleHash.state.status, 'checking');
+  assert.equal(staleHash.state.receipt, null);
+
+  // Stale reqId -> dropped cleanly!
+  const staleReq = z3Machine.step(st, { type: 'RESOLVE', reqId: 99, irHash: 'hash-A', currentHash: 'hash-A', receipt });
+  assert.equal(staleReq.changed, false);
+
+  // Stale FAIL with wrong hash -> dropped cleanly!
+  const staleFail = z3Machine.step(st, { type: 'FAIL', reqId: 1, irHash: 'hash-A', currentHash: 'hash-B', error: 'timeout' });
+  assert.equal(staleFail.changed, false);
+
+  // Matching reqId + irHash + currentHash -> resolves cleanly!
+  const ok = z3Machine.step(st, { type: 'RESOLVE', reqId: 1, irHash: 'hash-A', currentHash: 'hash-A', receipt });
+  assert.equal(ok.changed, true);
+  assert.equal(ok.state.status, 'ready');
+  assert.equal(isZ3Current(ok.state, 'hash-A'), true);
+  assert.equal(isZ3Current(ok.state, 'hash-B'), false);
+
+  // INVALIDATE with a new hash clears receipt and aborts any in-flight request
+  const inv = z3Machine.step(ok.state, { type: 'INVALIDATE', currentHash: 'hash-B' });
+  assert.equal(inv.changed, true);
+  assert.equal(inv.state.status, 'idle');
+  assert.equal(inv.state.receipt, null);
+  assert.deepEqual(inv.effects, [{ type: 'abortZ3' }]);
+});
+
+test('composerMachine tracks live formalization phase progress and clears it on completion or cancel', () => {
+  let st = composerMachine.initial();
+  assert.deepEqual(st.phases, []);
+
+  // FORMALIZE_PROGRESS outside formalizing is ignored
+  assert.equal(composerMachine.step(st, { type: 'FORMALIZE_PROGRESS', reqId: 1, phase: 'formalize', pass: 0, blocking: 0, ms: 0 }).changed, false);
+
+  st = composerMachine.transition(st, { type: 'START_FORMALIZE', reqId: 3, startedAt: 100 });
+  assert.equal(st.phase, 'formalizing');
+  assert.deepEqual(st.phases, []);
+
+  // Wrong reqId ignored
+  assert.equal(composerMachine.step(st, { type: 'FORMALIZE_PROGRESS', reqId: 2, phase: 'formalize', pass: 0, blocking: 0, ms: 5 }).changed, false);
+
+  // Matching reqId appends distinct phases and updates identical (phase, pass)
+  st = composerMachine.transition(st, { type: 'FORMALIZE_PROGRESS', reqId: 3, phase: 'formalize', pass: 0, blocking: 0, ms: 5 });
+  st = composerMachine.transition(st, { type: 'FORMALIZE_PROGRESS', reqId: 3, phase: 'repair', pass: 1, blocking: 2, ms: 120, detail: '2 blocking issues' });
+  st = composerMachine.transition(st, { type: 'FORMALIZE_PROGRESS', reqId: 3, phase: 'abstain', pass: 1, blocking: 0, ms: 200 });
+  assert.deepEqual(st.phases.map((p) => p.phase), ['formalize', 'repair', 'abstain']);
+  assert.equal(st.phases[1].detail, '2 blocking issues');
+
+  // COMPLETE_FORMALIZE resets phases
+  const done = composerMachine.transition(st, { type: 'COMPLETE_FORMALIZE', reqId: 3 });
+  assert.equal(done.phase, 'idle');
+  assert.deepEqual(done.phases, []);
+});
+
+test('SSE formalize() unlocks spec on ir_ready and attaches late diagram without resetting user edits', async () => {
+  const ir = normalizeIR(FORMALIZE_EXAMPLE.ir);
+  const diagram = {
+    entities: [
+      { id: 'card', label: 'Gift card', vars: ['balance'] },
+      { id: 'merchant', label: 'Merchant', vars: ['purchases', 'refunds'] },
+    ],
+    edges: [
+      { action: 'purchase', from: 'card', to: 'merchant', label: 'spend' },
+      { action: 'refund', from: 'merchant', to: 'card', label: 'refund' },
+    ],
+  };
+  const gateRelease = Promise.withResolvers<void>();
+  const enc = new TextEncoder();
+  const sseBody = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(enc.encode(`event: phase\ndata: ${JSON.stringify({ type: 'phase', phase: 'formalize', pass: 0, blocking: 0, ms: 1 })}\n\n`));
+      controller.enqueue(enc.encode(`event: ir_ready\ndata: ${JSON.stringify({ type: 'ir_ready', ok: true, ir, model: 'test-model', passes: 1, acceptedPass: 0, repairLog: [], abstained: [], diagnostics: [], ms: 10 })}\n\n`));
+      await gateRelease.promise;
+      controller.enqueue(enc.encode(`event: diagram\ndata: ${JSON.stringify({ type: 'diagram', diagram, ms: 25 })}\n\n`));
+      controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ type: 'done', ok: true, ir: { ...ir, diagram }, model: 'test-model', passes: 1, acceptedPass: 0, repairLog: [], abstained: [], diagnostics: [], ms: 25 })}\n\n`));
+      controller.close();
+    },
+  });
+  globalThis.fetch = async () => new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+
+  openOverlay('composer');
+  const task = formalize(FORMALIZE_EXAMPLE.spec);
+  // Wait until ir_ready has unlocked the workspace
+  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(S.overlay, null, 'workspace unlocks immediately upon ir_ready before diagram arrives');
+  assert.equal(S.ir?.diagram, null, 'diagram has not arrived yet');
+  // User edits a parameter while diagram is still generating!
+  setParam('price', 30);
+  assert.equal(S.ir?.params.find((p) => p.name === 'price')?.value, 30);
+
+  // Now release the late diagram event
+  gateRelease.resolve();
+  await task;
+  assert.ok(S.ir?.diagram, 'late diagram attached seamlessly to active spec');
+  assert.equal(S.ir?.params.find((p) => p.name === 'price')?.value, 30, 'user parameter edit is preserved when late diagram attaches');
+});
+
+test('runZ3Check drops stale response if user edits spec mid-flight', async () => {
+  S.live = serverStatusMachine.transition(serverStatusMachine.initial(), {
+    type: 'RECEIVED', reachable: true, live: false, z3Available: true, model: null, limits: null,
+  });
+  loadSpec('payments');
+  const d = deferred();
+  globalThis.fetch = (_url, init) => {
+    init?.signal?.addEventListener('abort', () => {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      d.reject(err);
+    });
+    return d.promise;
+  };
+  const p = runZ3Check('manual');
+  assert.equal(S.z3.status, 'checking');
+  const beforeHash = backSig(present(S.ir));
+  assert.equal(S.z3.irHash, beforeHash);
+
+  // User edits a param mid-flight -> Z3 request is invalidated & aborted
+  setParam('dedupe_webhooks', true);
+  assert.equal(S.z3.status, 'idle');
+  await p;
+  assert.equal(S.z3.status, 'idle');
+  assert.equal(effectiveInvStatus(activeResult().invariants[0]), activeResult().invariants[0].status);
 });

@@ -10,14 +10,17 @@ import formalize from '../api/formalize.ts';
 import backtranslate from '../api/backtranslate.ts';
 import naiveCheck from '../api/naive-check.ts';
 import proposeFix from '../api/propose-fix.ts';
+import verifyZ3 from '../api/verify-z3.ts';
 import { demoCookieHeader, sendJson } from './lib/http.ts';
 import { isLive, modelName } from './lib/claude.ts';
+import { detectPythonEnv } from './lib/z3-service.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'dist'), SHARED_DIR = path.join(PUBLIC_DIR, 'shared');
 const API: Record<string, typeof specs> = {
   '/api/specs': specs, '/api/status': status, '/api/formalize': formalize,
   '/api/backtranslate': backtranslate, '/api/naive-check': naiveCheck, '/api/propose-fix': proposeFix,
+  '/api/verify-z3': verifyZ3,
 };
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -68,6 +71,7 @@ async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, 
 }
 
 export function createServer() {
+  void detectPythonEnv();
   return http.createServer((req, res) => {
     let url: URL;
     try {
