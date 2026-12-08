@@ -1,13 +1,14 @@
 // Workspace header: sidebar toggle (narrow screens), open check title, page tabs, edit actions, and Hand off.
 import { requiredElement, h, btn, fill, heldId, focusId } from './dom.ts';
-import { hasBlockingAuditCaveats } from '../shared/codegen.ts';
+import { liveProblems } from './problems.ts';
 import {
   S, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, toggleDrawer, setAdding, resetSpec, undo, editRules, effectiveVerdict, hasZ3Disagreement,
 } from './state.ts';
 
 const PAGES = [['spec', 'Spec'], ['diagram', 'Diagram'], ['audit', 'Audit']] as const;
 export const shownPage = () => (S.shell === 'compose' ? 'compose' : S.overlay === 'handoff' ? 'handoff' : S.page);
-export const allHold = () => Boolean(S.result?.ok && effectiveVerdict() === 'proven' && !hasBlockingAuditCaveats(S.provenance));
+/** Solid only when nothing is open: the same tally Spec, Hand off, and SPEC.md state, so the button never contradicts them. */
+export const allHold = () => Boolean(S.result?.ok && effectiveVerdict() === 'proven' && liveProblems()?.total === 0);
 const menuItem = (id: string, label: string, onclick: () => void, disabled = false, cls: string | null = null) =>
   btn(label, onclick, { class: ['menu-item', cls], id, role: 'menuitem', disabled });
 const drawerBtn = () => btn(h('span', { class: 'bars', 'aria-hidden': 'true' }), toggleDrawer, {
@@ -53,7 +54,8 @@ export function renderTop() {
         class: ['btn', ready && 'solid', handoff && 'on'], id: 'btnHandoff', 'aria-pressed': String(handoff),
         'aria-label': ready ? 'Hand off' : 'Hand off (draft)', data: { ready: String(ready) },
         title: ready ? 'Every guarantee holds' : hasZ3Disagreement() ? 'Independent Z3 check disagrees with the local check; inspect Audit before handing off'
-          : effectiveVerdict() === 'proven' ? 'The translation audit left findings unresolved; the handoff says which' : 'Some guarantees are unresolved; the handoff says which',
+          : effectiveVerdict() !== 'proven' ? 'Some guarantees are unresolved; the handoff says which'
+            : liveProblems()?.vacuous ? 'Some guarantees hold only because nothing tests them; the handoff says which' : 'The translation audit left findings unresolved; the handoff says which',
       })));
   focusId(held);
 }

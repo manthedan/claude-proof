@@ -23,12 +23,14 @@ const { S, activeResult, activeIR, loadSpec, loadIRJson } = await import('../pub
 const { blame, blameStep } = await import('../public/src/blame.ts');
 const { verdictWord, previewContext, auditSummary } = await import('../public/src/words.ts');
 const { readSpecFile } = await import('../public/src/upload.ts');
-const { remaining, nextStep } = await import('../public/src/overlays.ts');
+const { nextStep } = await import('../public/src/overlays.ts');
+const { problemLines } = await import('../public/src/problems.ts');
 const { formalizeGapSummary, phaseText } = await import('../public/src/view-compose.ts');
 const { statusOf, specFromHash, hashForSpec, shortName, listSpecs, isListed } = await import('../public/src/shell.ts');
 const { passLabel } = await import('../public/src/view-audit.ts');
 const { getPreset } = await import('../shared/presets/index.ts');
 const { normalizeIR, renderClause, hasTrailingUnit } = await import('../shared/ir.ts');
+const { tallyOpenProblems } = await import('../shared/codegen.ts');
 
 beforeEach(() => { S.custom = []; loadSpec('iam'); });
 
@@ -100,7 +102,8 @@ test('symmetric conditions keep both operands as offending; only a real implicat
 
 test('bounded is its own word and never reads as ambiguous or proven', () => {
   assert.equal(verdictWord('bounded'), 'bounded');
-  assert.equal(verdictWord('broken'), 'violated');
+  assert.equal(verdictWord('broken'), 'broken');
+  assert.equal(verdictWord('ambiguous'), 'open question');
   assert.equal(verdictWord('proven'), 'proven');
 });
 
@@ -156,11 +159,15 @@ test('an uploaded spec must be clean, non-blank UTF-8 text', async () => {
 
 // --- handoff banner --------------------------------------------------------------------
 
-test('the handoff banner counts bounded guarantees and never dereferences an empty list', () => {
-  assert.equal(remaining({ broken: 2, ambiguous: 1 }), '2 violated and 1 ambiguous guarantee remain');
-  assert.equal(remaining({ bounded: 1 }), '1 bounded guarantee remains');
-  assert.equal(remaining({ broken: 1, bounded: 2 }), '1 violated and 2 bounded guarantees remain');
-  for (const empty of [{}, { proven: 3 }, { bounded: 0, broken: 0 }, undefined]) assert.equal(remaining(empty), 'Not every guarantee is proven');
+test('every screen words one open-problem tally the same way, with untested guarantees kept out of the count', () => {
+  const tally = (over: object) => ({ broken: 0, ambiguous: 0, unproven: 0, vacuous: 0, caveats: 0, total: 0, untested: 0, ...over });
+  assert.deepEqual(problemLines(tally({ broken: 2, ambiguous: 1, total: 3 })), { open: '3 open problems: 2 guarantees can be broken, 1 guarantee depends on an open question.', untested: '' });
+  assert.deepEqual(problemLines(tally({ ambiguous: 2, caveats: 1, total: 3, untested: 4 })),
+    { open: '3 open problems: 2 guarantees depend on an open question, 1 audit finding is unresolved.', untested: '4 guarantees were not stress-tested (not blocking).' });
+  assert.deepEqual(problemLines(tally({ vacuous: 3, total: 3 })), { open: '3 open problems: 3 guarantees hold only because nothing tests them.', untested: '' });
+  assert.deepEqual(problemLines(tally({ untested: 1 })), { open: '', untested: '1 guarantee was not stress-tested.' });
+  assert.match(nextStep({ depth: 5, counts: {} }, tally({ vacuous: 1, total: 1 })), /so every guarantee is actually exercised/);
+  assert.match(nextStep({ depth: 5, counts: {} }, tally({ caveats: 1, total: 1 })), /Review the audit findings/);
   assert.match(nextStep({ depth: 5, counts: { bounded: 2 } }), /Checked to 5 steps only, not proven/);
   assert.equal(nextStep({ depth: 5, counts: { bounded: 2, broken: 1 } }), 'Fix the spec before handing off.');
 });
@@ -179,7 +186,7 @@ test('a depth-bounded model is summarised as bounded, not as "0 guarantees ambig
   assert.equal(result.counts.ambiguous ?? 0, 0);
   loadIRJson(JSON.stringify(ir));
   assert.equal(activeResult().verdict, 'bounded');
-  assert.equal(remaining(activeResult().counts), '1 bounded guarantee remains');
+  assert.equal(problemLines(tallyOpenProblems(activeIR(), activeResult())).open, '1 open problem: 1 guarantee is not fully checked.');
   assert.ok(getPreset('iam'));
 });
 

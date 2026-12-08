@@ -566,12 +566,16 @@ export function sanitizeUnit(unit?: string): string | undefined {
   return trimmed && trimmed.length <= 12 && SAFE_UNIT_RE.test(trimmed) ? trimmed : undefined;
 }
 
+/** A count of exactly one takes the unit's singular ("1 sample", never "1 samples"); short symbols (ms, bps) are left alone. */
+const singularUnit = (unit: string) => (/[A-Za-z]{4}$/.test(unit) && !/(?:ss|us|is|[bfkmr]ps)$/i.test(unit)
+  ? unit.replace(/ies$/, 'y').replace(/(?<=[sxz]|ch|sh)es$/, '').replace(/s$/, '') : unit);
+
 export function formatValue(value: unknown, unit?: string) {
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
   if (typeof value !== 'number') return String(value);
   if (unit === '$') return `${value < 0 ? '−' : ''}$${Math.abs(value).toLocaleString('en-US')}`;
   if (unit === '%') return `${value}%`;
-  return unit ? `${value} ${unit}` : String(value);
+  return unit ? `${value} ${Math.abs(value) === 1 ? singularUnit(unit) : unit}` : String(value);
 }
 
 export function clauseParts<P extends { name: string }>(ir: { params: P[] }, srcText: string) {
@@ -613,4 +617,14 @@ export function renderClause(ir: { params: { name: string; value?: unknown; unit
     const next = parts[i + 1];
     return formatValue(val, typeof val === 'number' && next?.t === 'text' && hasTrailingUnit(part.param.unit, next.v) ? undefined : part.param.unit);
   }).join('');
+}
+
+const looseText = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/** The parts of a source clause left out of the check (empty when none), or 'all' when nothing in the checked model comes from it. */
+export function uncheckedParts(ir: IR, c: IR['sourceClauses'][number]): 'all' | IR['unsupportedClauses'] {
+  const outs = ir.unsupportedClauses.filter((u) => u.clauseId === c.id);
+  if (!outs.length) return [];
+  const whole = new RegExp(`^${clauseParts(ir, c.text).map((part) => (part.t === 'text' ? looseText(part.v) : '.*')).join('\\s*')}$`);
+  const used = [ir.actions, ir.invariants, ir.assumptions, ir.params].some((list) => list.some((x) => x.clauseId === c.id));
+  return !used || outs.some((u) => whole.test(looseText(u.text))) ? 'all' : outs;
 }

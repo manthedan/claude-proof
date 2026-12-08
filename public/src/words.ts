@@ -3,7 +3,7 @@ import { clauseParts, formatValue, hasTrailingUnit } from '../shared/ir.ts';
 import type { IR, ParamDef, Value } from '../shared/types.ts';
 
 const VERDICT_WORD: Record<string, string> = {
-  broken: 'violated', error: 'error', ambiguous: 'ambiguous', incomplete: 'incomplete', bounded: 'bounded', proven: 'proven', disagreement: 'disagreement',
+  broken: 'broken', error: 'error', ambiguous: 'open question', incomplete: 'incomplete', bounded: 'bounded', proven: 'proven', disagreement: 'disagreement',
 };
 export const VERDICT_CLASS: Record<string, string> = {
   BROKEN: 'broken', ERROR: 'broken', AMBIGUOUS: 'ambiguous', INCOMPLETE: 'ambiguous', BOUNDED: 'bounded', PROVEN: 'proven', DISAGREEMENT: 'broken',

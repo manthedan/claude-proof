@@ -1,8 +1,10 @@
 // Audit page: read-back table, translation review, round-trip check, stress test, provenance, out of scope.
-import { requiredElement, h, btn, lk, fill, plural, omittedFrom, uncheckedList, envKey } from './dom.ts';
+import { requiredElement, h, btn, lk, fill, plural, omittedFrom, uncheckedList, envKey, joinList } from './dom.ts';
 import { renderClause, formatValue } from '../shared/ir.ts';
 import { readable, auditSummary, UNRESOLVED_WORD, verdictWord } from './words.ts';
+import { stressTestOutcome } from '../shared/codegen.ts';
 import { activeIR, S, toggleBack, fetchBack, backSig, isBackStale, activeZ3, runZ3Check } from './state.ts';
+import { liveWarnings } from './problems.ts';
 
 const PASS_LABELS: Record<string, string> = {
   formalize: 'First draft', repair: 'Repair pass', roundtrip_repair: 'Round-trip revision', faithfulness: 'Faithfulness check',
@@ -86,16 +88,30 @@ function roundTripReview() {
 }
 
 function teeth() {
-  const t = S.provenance?.specTeeth;
-  if (!t) return null;
-  const name = (id: string) => activeIR().invariants.find((v) => v.id === id)?.name ?? id;
-  const li = (id: string) => h('li', { text: name(id) });
+  const t = S.provenance?.specTeeth, ir = activeIR();
+  // A step guarantee that only repeats a rule's own condition holds by construction: catching a broken rule proves little, so it is never listed as an unqualified catch.
+  const echo = new Map(liveWarnings().filter((w) => w.code === 'guard_echo_invariant').map((w) => [w.target.replace(/^invariant:/, ''), /action "([^"]+)"/.exec(w.message)?.[1] ?? null]));
+  if (!t && !echo.size) return null;
+  const name = (id: string) => ir.invariants.find((v) => v.id === id)?.name ?? id, li = (id: string) => h('li', { data: { inv: id }, text: name(id) });
+  const out = t ? stressTestOutcome(ir, t) : null, caught = out?.caught.filter((id) => !echo.has(id)) ?? [], total = ir.invariants.length;
+  const echoLi = (id: string) => h('li', { data: { inv: id, note: 'echo' } }, h('p', { text: name(id) }),
+    h('p', { class: 'quiet' }, `It repeats the condition of “${ir.actions.find((a) => a.id === echo.get(id))?.label ?? echo.get(id) ?? 'a rule'}”, so it holds whenever that rule fires`,
+      out?.caught.includes(id) ? ' and fails only when that same rule is the one broken.' : '.'));
+  const tally = out ? ([
+    [caught.length, 'caught a broken rule'], [out.caught.length - caught.length, 'only repeat a rule’s own condition', 'only repeats a rule’s own condition'],
+    [out.survived.length, 'did not react'], [out.inconclusive.length, 'could not be tested'],
+    [out.notReached.length, ...(t?.truncated ? ['were not reached before the budget ran out', 'was not reached before the budget ran out'] : ['were not part of this test', 'was not part of this test'])],
+  ] as [number, string, string?][]).filter(([n]) => n).map(([n, many, one]) => `${n} ${n === 1 ? one ?? many : many}`) : [];
   return h('section', { 'aria-labelledby': 'h-teeth' },
     h('h2', { id: 'h-teeth', text: 'Stress test' }),
-    h('p', { class: 'aside-note' }, `Each guarantee was re-checked against deliberately broken rules, to see that it can fail at all. ${plural(t.checked, 'guarantee')} tested${t.truncated ? ', before the budget ran out' : ''}.`),
-    factGroup('Caught a broken rule', t.withTeeth, li),
-    factGroup('Did not react to any broken rule', t.survivedMutations, li, 'warn'),
-    factGroup('Could not be tested', t.inconclusive, li, 'warn'));
+    h('p', { class: 'aside-note', id: 'teethNote', data: { total: String(total) } }, t
+      ? `Each guarantee was re-checked against deliberately broken rules, to see that it can fail at all. Of ${plural(total, 'guarantee')}: ${joinList(tally)}.`
+      : 'No stress test was recorded for these rules.'),
+    factGroup('Caught a broken rule', caught, li),
+    factGroup('Holds by construction', [...echo.keys()].filter((id) => ir.invariants.some((v) => v.id === id)), echoLi, 'muted'),
+    factGroup('Did not react to any broken rule', out?.survived, li, 'warn'),
+    factGroup('Could not be tested', out?.inconclusive, li, 'warn'),
+    factGroup(t?.truncated ? 'Not reached before the budget ran out' : 'Not part of this test', out?.notReached, li, 'muted'));
 }
 
 function provenance() {
@@ -128,22 +144,33 @@ const Z3_BASIS: Record<string, [string, string]> = {
   inductive: ['inductive', 'Z3 proved it for runs of any length by induction.'],
 };
 
+/** Manual cross-check clicks this session, per spec and values: a first answer never reads "(cached)", even when the server had it ready. */
+const z3Clicks = new Map<string, number>();
+function crossCheck() {
+  const key = backSig(activeIR());
+  z3Clicks.set(key, (z3Clicks.get(key) ?? 0) + 1);
+  runZ3Check('manual');
+}
+
 function z3CrossCheck() {
   if (!S.live.z3Available) return null;
   const ir = activeIR(), curHash = backSig(ir), z = S.z3, receipt = activeZ3();
+  const cached = Boolean(receipt?.cached && (z3Clicks.get(curHash) ?? 0) > 1);
   const isChecking = z.status === 'checking' && z.irHash === curHash;
   const isError = z.status === 'error' && z.irHash === curHash;
   const control = isChecking
     ? h('p', { class: 'aside-note', id: 'z3State', data: { state: 'checking' } }, 'Running independent Z3 check…')
     : isError
-      ? h('p', { class: 'aside-note bad', id: 'z3State', data: { state: 'error' } }, z.error, ' ', lk('Try again', () => runZ3Check('manual')))
+      ? h('p', { class: 'aside-note bad', id: 'z3State', data: { state: 'error' } }, z.error, ' ', lk('Try again', crossCheck))
       : receipt
-        ? h('p', { class: ['aside-note', !receipt.agrees && 'bad'], id: 'z3State', data: { state: 'ready', cached: String(receipt.cached) } },
-          receipt.agrees ? 'Confirmed by independent SMT check' : 'Independent SMT check found a discrepancy',
-          receipt.cached ? ' (cached).' : ` (${receipt.ms} ms).`, ' ', lk('Run again', () => runZ3Check('manual')))
+        ? [h('p', { class: ['aside-note', !receipt.agrees && 'bad'], id: 'z3State', data: { state: 'ready', cached: String(cached) } },
+          h('b', { text: receipt.agrees ? 'Independent Z3 solver agrees' : 'Independent Z3 solver disagrees' }),
+          cached ? ' (cached). ' : receipt.ms > 0 ? ` (${receipt.ms} ms). ` : '. ', lk('Run again', crossCheck)),
+        h('p', { class: 'aside-note quiet', id: 'z3Sub' }, receipt.agrees ? 'Both solvers reached the same verdict on every guarantee below.'
+          : 'The two solvers reached different verdicts on the guarantees marked below.')]
         : h('p', { class: 'aside-note', id: 'z3State', data: { state: 'idle' } },
           'Cross-check every guarantee with an independent Z3 SMT check. ',
-          btn('Cross-check with Z3', () => runZ3Check('manual'), { class: 'btn', id: 'runZ3' }));
+          btn('Cross-check with Z3', crossCheck, { class: 'btn', id: 'runZ3' }));
   const bases = new Set<string>();
   const list = receipt ? h('ul', { class: 'facts', id: 'z3Receipts' }, receipt.invariants.map((inv) => {
       const upgraded = inv.jsStatus !== inv.reconciled;

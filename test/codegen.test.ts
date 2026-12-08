@@ -6,7 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PRESETS, fixedOverrides, getPreset } from '../shared/presets/index.ts';
-import { generateHandoff, toPython, toZ3, isNonlinear, sha256Hex, contractStatementLock, collectAuditWarnings, claudeCodePrompt } from '../shared/codegen.ts';
+import { generateHandoff, toPython, toZ3, isNonlinear, sha256Hex, contractStatementLock, collectAuditWarnings, claudeCodePrompt, stressTestOutcome } from '../shared/codegen.ts';
+import { formatValue } from '../shared/ir.ts';
 import { replay } from '../shared/solver.ts';
 import { verifyContractDigest } from '../scripts/mcp-server.ts';
 import { getStressCase } from '../evals/stress-cases.ts';
@@ -142,7 +143,7 @@ test('depth-only bounded model: partial violation is BROKEN with unproven altern
   const h = generateHandoff(depthBounded());
   assert.equal(h.hardened, false);
   const [spec, z3] = h.files.map((f) => f.content);
-  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\* 1 invariant\(s\) broken, 0 ambiguous, 1 bounded, 0 proven/);
+  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\* 2 open problems: 1 invariant can be broken, 1 invariant is not fully checked\. 0 of 2 invariants proven/);
   assert.match(spec, /#### BOUNDED: In range\n\n> the counter stays in range\n\nNot proven: no run of up to 5 steps violates/);
   assert.match(spec, /#### BROKEN: Small unless loose[\s\S]*?Violated in 1 of 2 explored readings; the alternate reading\(s\) were only checked up to 5 steps/);
   assert.doesNotMatch(spec, /No invariant currently depends on the answer/);
@@ -362,7 +363,7 @@ test('Fable repro: JS BFS, SPEC.md, Z3 (--explicit & --symbolic), and pytest agr
   assert.equal(h.result.counts.broken, 1);
   assert.equal(h.result.counts.bounded, 0);
   const spec = h.files[0].content;
-  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\* 1 invariant\(s\) broken, 0 ambiguous, 0 proven/);
+  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\* 1 open problem: 1 invariant can be broken\. 0 of 1 invariant proven/);
   assert.match(spec, /#### BROKEN: Never bad/);
   assert.match(spec, /Violated in 1 of 2 explored readings; the alternate reading\(s\) were only checked up to 5 steps \(bounded\/unproven\)/);
   assert.doesNotMatch(spec, /No invariant currently depends on the answer/);
@@ -1716,8 +1717,12 @@ test('an audit that only kept unresolvedCount (unresolved: []) still warns, bloc
   assert.match(spec, /left 2 translation findings unresolved/);
   assert.equal(verifyContractDigest(spec, present(h.files.find((f) => f.name === 'test_model.py')).content, h.contractDigest).valid, true);
   assert.equal(h.openProblems, 2);
-  assert.ok(h.prompt.startsWith('STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (2 open problems in SPEC.md §2). Resolve the spec bugs / open questions in SPEC.md first'), h.prompt);
-  assert.equal(h.prompt, claudeCodePrompt(false, 2));
+  // One tally everywhere: the prompt, SPEC.md's status line, and its Open problems intro state the same count and breakdown; the untested invariant is named beside it, never inside it.
+  assert.deepEqual(h.problems, { broken: 0, ambiguous: 0, unproven: 0, vacuous: 0, caveats: 2, total: 2, untested: p.invariants.length });
+  assert.ok(h.prompt.startsWith('STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (2 open problems in SPEC.md §2: 2 audit findings are unresolved). Resolve the spec bugs / open questions in SPEC.md first'), h.prompt);
+  assert.equal(h.prompt, claudeCodePrompt(false, h.problems));
+  assert.match(spec, /\*\*Status: NOT HARDENED\.\*\* 2 open problems: 2 audit findings are unresolved\. /);
+  assert.match(spec, /\*\*2 open problems: 2 audit findings are unresolved\.\*\* Each is detailed below[^\n]*Also listed for review, not counted as open problems: \d+ invariants? w(as|ere) not stress-tested/);
   assert.match(claudeCodePrompt(false, 1), /\(1 open problem in SPEC\.md §2\)/);
 
   // An inconclusive mutation check alone is a listed caveat, never a blocker; the hardened prompt is the plain implement prompt.
@@ -1741,4 +1746,31 @@ test('SPEC.md keeps the authored summary only while it still describes the check
   const p = getPreset('payments');
   const live = present(generateHandoff(p, fixedOverrides(p)).files.find((f) => f.name === 'SPEC.md')).content;
   assert.match(live, /parameter overrides: Webhook handler dedupes by event id = yes \(was no\)\. settled clarifications: Promo credit is clawed back first/);
+});
+
+test('SPEC.md tells a partly checked rule from one left out whole, and a stress test partitions the invariants exactly', () => {
+  const ir = fixture({
+    id: 'partial', title: 'Partial', depth: 6,
+    sourceClauses: [{ id: 'c1', text: 'A counter counts up to five, and an auditor reviews it yearly.' }, { id: 'c2', text: 'Staff are polite.' }],
+    unsupportedClauses: [{ clauseId: 'c1', text: 'an auditor reviews it yearly', reason: 'No clock.' }, { clauseId: 'c2', text: 'Staff are polite.', reason: 'Not a rule.' }],
+    vars: [{ name: 'n', type: 'int', init: 0, min: 0, max: 5, label: 'Count' }], params: [], assumptions: [],
+    actions: [{ id: 'inc', label: 'Increment', clauseId: 'c1', guardExpr: 'n < 5', effects: [{ var: 'n', expr: 'n + 1' }] }],
+    invariants: [{ id: 'cap', name: 'Capped', kind: 'state', english: 'the counter never passes five', clauseId: 'c1', expr: 'n <= 5' }, { id: 'base', name: 'Floor', kind: 'state', english: 'the counter is never negative', clauseId: 'c1', expr: 'n >= 0' }],
+  });
+  const spec = present(generateHandoff(ir).files.find((f) => f.name === 'SPEC.md')).content;
+  assert.match(spec, /yearly\. _\(partially checked — see Not formalized, section 3\)_/);
+  assert.match(spec, /Staff are polite\. _\(not formalized, see section 3\)_/);
+  assert.match(spec, /_\(this part only\)_ /);
+  assert.equal(spec.match(/_\(this part only\)_/g)?.length, 1);
+
+  // Every invariant lands in exactly one stress-test bucket, even when the stored lists overlap or omit one.
+  const out = stressTestOutcome(ir, { checked: 3, truncated: true, withTeeth: ['cap', 'base'], survivedMutations: [], inconclusive: ['base'], ms: 1 });
+  assert.deepEqual(out, { caught: ['cap'], survived: [], inconclusive: ['base'], notReached: [] });
+  assert.deepEqual(stressTestOutcome(ir, { checked: 1, truncated: true, withTeeth: ['cap'], survivedMutations: [], inconclusive: [], ms: 1 }).notReached, ['base']);
+
+  assert.equal(formatValue(1, 'samples'), '1 sample');
+  assert.equal(formatValue(5, 'samples'), '5 samples');
+  assert.equal(formatValue(1, 'days'), '1 day');
+  assert.equal(formatValue(1, 'ms'), '1 ms');
+  assert.equal(formatValue(1, 'business'), '1 business');
 });

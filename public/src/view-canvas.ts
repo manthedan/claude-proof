@@ -42,12 +42,19 @@ function readingChips() {
   const q = S.question, hinges = activeResult().invariants.find((v) => v.id === S.view.invId)?.hinges ?? [];
   const rank = (id: string) => (hinges.some((x) => x.id === id) ? 0 : 1);
   const open = openAssumptions().sort((a, b) => rank(a.id) - rank(b.id));
-  return !open.length ? null : h('div', { class: 'readings' }, open.map((a) => h('div', { class: ['reading', !rank(a.id) && 'hinge'], data: { assumption: a.id }, title: a.question },
-    h('span', { text: a.label }),
-    h('div', { class: 'miniseg', role: 'group', 'aria-label': `Reading of ${a.label}` },
-      ([['Yes', true], ['No', false]] as const).map(([lbl, val]) => btn(lbl, () => (q?.assumptionId === a.id && S.view.source === 'question' ? previewReading(val ? 'yes' : 'no') : setWorld(a.id, val)), {
-        class: S.view.world[a.id] === val ? 'on' : null, 'aria-pressed': String(S.view.world[a.id] === val), title: val ? a.yesLabel : a.noLabel,
-      }))))));
+  // Yes/No alone says nothing about a topic like "Late responses after the deadline": spell out the reading on show, and say it is a preview, not an answer.
+  return !open.length ? null : h('div', { class: 'readings', id: 'readings', role: 'group', 'aria-label': 'Open questions, each previewed under one reading' },
+    h('span', { class: 'readings-k', text: `${open.length > 1 ? 'Open questions' : 'Open question'}, previewing:` }),
+    open.map((a) => {
+      const shownAs = S.view.world[a.id] === true ? a.yesLabel : a.noLabel;
+      return h('div', { class: ['reading', !rank(a.id) && 'hinge'], data: { assumption: a.id }, title: a.question },
+        h('span', { class: 'reading-t', text: a.label }),
+        h('div', { class: 'miniseg', role: 'group', 'aria-label': `Reading of ${a.label}` },
+          ([['Yes', true], ['No', false]] as const).map(([lbl, val]) => btn(lbl, () => (q?.assumptionId === a.id && S.view.source === 'question' ? previewReading(val ? 'yes' : 'no') : setWorld(a.id, val)), {
+            class: S.view.world[a.id] === val ? 'on' : null, 'aria-pressed': String(S.view.world[a.id] === val), title: val ? a.yesLabel : a.noLabel,
+          }))),
+        h('span', { class: 'reading-g', title: shownAs, text: shownAs.replace(/[.\s]+$/, '') }));
+    }));
 }
 
 function witness(cur: Step, prev: State | null) {
@@ -100,9 +107,9 @@ function stageBanner(run: Run, step: number) {
     return line('ok', '', h('b', { text: pv ? 'the scenario cannot continue.' : 'In this reading the scenario cannot continue.' }),
       ` Step ${run.blockedAt} (“${act?.label ?? id}”) cannot happen: ${why[0].toLowerCase()}${why.slice(1)}.`);
   }
-  if (firstBad >= 0) return line('warn', '', h('b', { text: `${pv ? 'a' : 'A'} guarantee is violated at step ${firstBad}.` }), ' ', btn('Jump there', () => setStep(firstBad)));
-  if (S.view.source === 'question' || S.view.source === 'invariant') return line('ok', '', h('b', { text: pv ? 'no guarantee is violated.' : 'No guarantee is violated in this reading.' }), ' The same steps play out safely.');
-  return line('', '', h('b', { text: 'No guarantee is violated on this path.' }),
+  if (firstBad >= 0) return line('warn', '', h('b', { text: `${pv ? 'a' : 'A'} guarantee breaks at step ${firstBad}.` }), ' ', btn('Jump there', () => setStep(firstBad)));
+  if (S.view.source === 'question' || S.view.source === 'invariant') return line('ok', '', h('b', { text: pv ? 'no guarantee breaks.' : 'No guarantee breaks in this reading.' }), ' The same steps play out safely.');
+  return line('', '', h('b', { text: 'No guarantee breaks on this path.' }),
     run.steps.length > 1 ? '' : canvasMode() === 'all' ? ' Pick an action under Walk manually below, or click any state in the graph.' : ' Pick an action under Walk manually below to start a walk.');
 }
 

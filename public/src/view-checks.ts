@@ -30,13 +30,19 @@ function statusLine(v: InvariantVerdict) {
   const depth = activeResult().depth, n = v.counterexample ? v.counterexample.steps.length - 1 : 0;
   return status === 'disagreement' ? 'Independent Z3 check disagrees with the local verdict'
     : status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
-    : status === 'ambiguous' ? 'Depends on open question'
+    : status === 'ambiguous' ? 'Depends on an open question'
     : status === 'error' ? 'Could not be evaluated'
     : status === 'incomplete' ? (v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end')
     : status === 'bounded' ? (v.brokenIn ? `Broken in some readings; the rest checked ${plural(depth, 'step')} deep` : `Checked ${plural(depth, 'step')} deep`)
     : z3Inv ? `Holds across every reachable state (unbounded · Z3${z3Inv.inductiveK ? ` k=${z3Inv.inductiveK}` : ''})`
     : 'Holds across every reachable state';
 }
+
+let formulaOpen = false;
+/** The formal condition, one click away: the sentences above already say what it means. */
+const formula = (cls: string, lead: string, expr: string, id: string | null = null) => h('details', {
+  class: ['alts', cls], id, open: formulaOpen, ontoggle: (e) => { formulaOpen = e.currentTarget.open; },
+}, h('summary', null, 'Show formula'), h('p', null, `${lead} `, h('code', { text: readable(expr) })));
 
 function story(v: InvariantVerdict) {
   const run = S.run;
@@ -61,7 +67,8 @@ function story(v: InvariantVerdict) {
         })) : null,
         bad ? h('div', { class: 'viol', id: i === at ? 'violation' : null },
           facts.map((f) => h('p', { class: ['fact', f.off && 'off'] }, `${f.label}: `, h('b', { text: f.value }))),
-          h('p', { class: 'fact-say' }, v.kind === 'step' ? 'This step breaks' : 'This state breaks', ' ', h('code', { text: readable(v.expr) }))) : null);
+          facts.length ? null : h('p', { class: 'fact', text: v.kind === 'step' ? 'This step breaks the guarantee.' : 'This state breaks the guarantee.' }),
+          formula('fact-say', v.kind === 'step' ? 'This step breaks' : 'This state breaks', v.expr)) : null);
     })),
     run.blockedAt !== null ? h('p', { class: 'ev-note' }, `In this reading the scenario stops here: step ${run.blockedAt} cannot happen.`) : null,
     !run.violations.length && run.blockedAt === null && S.view.source === 'question' ? h('p', { class: 'ev-note' }, 'The same steps play out without breaking anything.') : null,
@@ -80,16 +87,20 @@ function sideOf(c: NonNullable<Repair['changes'][number]>, raw: string) {
   return h('code', { text: readable(raw) });
 }
 
+/** A fix that settles an open question changes no rule: it picks a reading, which only the policy's owner can confirm. */
+const picksReading = (f: Repair) => f.changes.some((c) => c?.path.startsWith('assumptions.'));
+
 function fixDiff(f: Repair, primary: boolean) {
-  const dead = (f.newDeadActions ?? []).map((id) => activeIR().actions.find((a) => a.id === id)?.label ?? id);
-  return h('div', { class: 'fix' },
+  const dead = (f.newDeadActions ?? []).map((id) => activeIR().actions.find((a) => a.id === id)?.label ?? id), reading = picksReading(f);
+  return h('div', { class: 'fix', data: { kind: reading ? 'reading' : 'repair' } },
+    reading ? h('p', { class: 'fix-kind', text: 'Test reading (confirm against real policy)' }) : null,
     f.changes.some(Boolean) ? null : h('p', { class: 'fix-t', text: f.english }),
     h('ul', { class: 'fix-c' }, f.changes.map((c) => c && h('li', null,
       h('span', { class: 'fix-e', text: c.english }),
       h('span', { class: 'fix-d' }, h('del', null, sideOf(c, c.from)), ' → ', h('ins', null, sideOf(c, c.to)))))),
     dead.length ? h('p', { class: 'ev-note' }, `Side effect: ${dead.map((d) => `“${d}”`).join(', ')} can no longer happen.`) : null,
     h('p', { class: 'fix-a' },
-      btn('Apply', () => applyFix(f), { class: 'btn', data: { fix: primary ? 'apply' : 'alt' } }),
+      btn(reading ? 'Test this reading' : 'Apply', () => applyFix(f), { class: 'btn', data: { fix: primary ? 'apply' : 'alt' } }),
       primary ? lk('Discard', discardFix, { data: { fix: 'discard' } }) : null));
 }
 
@@ -110,7 +121,8 @@ function fixArea(v: InvariantVerdict) {
   return h('div', { class: 'fixes', id: 'fixState', data: { state: 'ready', via: f.via ?? 'search' } },
     h('p', { class: 'fix-by quiet', id: 'fixBy' }, f.via === 'claude'
       ? 'Suggested by Claude, then checked: every guarantee holds with it.'
-      : 'Found by trying the values and the open questions: every guarantee holds with it.'),
+      : picksReading(f.fix) ? 'Found by trying the values and the open questions: every guarantee holds under this reading. It answers an open question rather than repairing a rule, so it is only right if the real policy says the same.'
+        : 'Found by trying the values and the open questions: every guarantee holds with it.'),
     fixDiff(f.fix, true),
     f.alternatives?.length ? h('details', { class: 'alts' }, h('summary', null, plural(f.alternatives.length, 'other fix', 'other fixes')), f.alternatives.map((a) => fixDiff(a, false))) : null,
     rejected.length ? h('details', { class: 'alts', id: 'fixRejected' }, h('summary', null, `${plural(rejected.length, 'suggestion')} not offered`),
@@ -147,9 +159,8 @@ export function renderEvidence() {
       }, { class: 'btn', id: 'useReading', data: { value: useVal } }),
       h('span', { class: 'quiet' }, ' Closing this leaves the question open.')) : null,
     story(v),
-    !onScreen(v) || !S.run?.violations.length ? h('p', { class: 'ev-formal' },
-      v.kind === 'state' ? 'Checked in every state: ' : v.kind === 'step' ? 'Checked on every step: ' : 'Checked wherever nothing more can happen: ',
-      h('code', { text: readable(v.expr) })) : null,
+    !onScreen(v) || !S.run?.violations.length
+      ? formula('ev-formal', v.kind === 'state' ? 'Checked in every state:' : v.kind === 'step' ? 'Checked on every step:' : 'Checked wherever nothing more can happen:', v.expr, 'evFormal') : null,
     fixArea(v),
     h('p', { class: 'ev-foot' },
       fixable && !S.fix ? lk('Propose a fix', searchFix, { class: 'lk strong', id: 'proposeFix' }) : null,

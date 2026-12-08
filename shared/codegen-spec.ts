@@ -1,7 +1,7 @@
 import type { IR, CheckedModel, Verdict, VerifyOptions, Provenance, Value } from './types.ts';
 import { checkVacuity, isProvenSound, narrate, twinBranch } from './solver.ts';
 import { contractStatementLock, mdLine, mdCell } from './codegen-expressions.ts';
-import { formatValue, renderClause, resolvedInits, isInitExpr } from './ir.ts';
+import { formatValue, renderClause, resolvedInits, isInitExpr, uncheckedParts } from './ir.ts';
 
 export type HandoffProvenance = Pick<Provenance, 'faithfulnessAudit' | 'roundTripCheck' | 'specTeeth'>;
 export interface BaseSnapshot {
@@ -83,20 +83,57 @@ function openingSummary(ir: IR, base: IR) {
   return bits.length ? [`_Live summary (the original overview described earlier values and is omitted):_ ${bits.join('. ')}.`, ''] : [mdLine(ir.summary), ''];
 }
 
-/** How many entries SPEC.md section 2 lists: unanswered questions, unproven invariants, model warnings, and audit caveats. */
-export function countOpenProblems({ ir, result, vacuity, provenance }: Pick<BaseSnapshot, 'ir' | 'result' | 'vacuity' | 'provenance'>, opts: HandoffOptions = {}) {
-  const warnings = vacuity.issues.filter((i) => i.severity !== 'info' && i.code !== 'range_clipped' && i.code !== 'eval_error');
-  const audit = new Set([...(opts.auditWarnings ?? []), ...collectAuditWarnings(provenance)].map(mdLine).filter(Boolean));
-  return ir.assumptions.filter((a) => a.defaultState === 'unknown').length + result.invariants.filter((v) => v.status !== 'proven').length + warnings.length + audit.size;
+/** How the mutation check came out for each current invariant. The four lists partition `ir.invariants`, so their sizes sum to its length. */
+export function stressTestOutcome(ir: Pick<IR, 'invariants'>, teeth: NonNullable<HandoffProvenance['specTeeth']>) {
+  const ids = ir.invariants.map((v) => v.id), pick = (list: string[] | undefined, seen: string[]) => ids.filter((id) => list?.includes(id) && !seen.includes(id));
+  const survived = pick(teeth.survivedMutations, []), inconclusive = pick(teeth.inconclusive, survived);
+  const caught = pick(teeth.withTeeth, [...survived, ...inconclusive]), listed = [...survived, ...inconclusive, ...caught];
+  return { caught, survived, inconclusive, notReached: ids.filter((id) => !listed.includes(id)) };
 }
 
+/**
+ * What blocks a hand-off, counted once. SPEC.md, the Claude Code prompt, and every screen that states a count read this one tally:
+ * unproven invariants by kind, proven invariants that hold only vacuously, and unresolved audit findings.
+ * `untested` (invariants the mutation check could not test or never reached) is reported beside the total and never blocks.
+ */
+export interface OpenProblems { broken: number; ambiguous: number; unproven: number; vacuous: number; caveats: number; total: number; untested: number }
+export function tallyOpenProblems(
+  ir: Pick<IR, 'invariants'>, result: CheckedModel, vacuity?: { issues: { code: string; target: string }[] } | null, provenance?: HandoffProvenance | null,
+): OpenProblems {
+  const c = result.counts, held = result.invariants.filter((v) => v.status === 'proven'), proven = held.map((v) => `invariant:${v.id}`), issues = vacuity?.issues ?? [];
+  const vacuous = issues.some((i) => i.code === 'dead_model') ? proven.length : new Set([
+    ...held.filter((v) => v.vacuous).map((v) => `invariant:${v.id}`), ...issues.filter((i) => BLOCKING_VACUITY.has(i.code) && proven.includes(i.target)).map((i) => i.target),
+  ]).size;
+  const audit = provenance?.faithfulnessAudit, teeth = provenance?.specTeeth, stress = teeth ? stressTestOutcome(ir, teeth) : null;
+  const caveats = (provenance?.roundTripCheck?.unresolved?.length ?? 0) + (audit ? unresolvedAuditCount(audit) : 0) + (teeth?.survivedMutations?.length ?? 0);
+  const broken = c.broken + c.error, unproven = c.incomplete + c.bounded;
+  return {
+    broken, ambiguous: c.ambiguous, unproven, vacuous, caveats, total: broken + c.ambiguous + unproven + vacuous + caveats,
+    untested: stress ? stress.inconclusive.length + stress.notReached.length : 0,
+  };
+}
+
+/** The tally in words. The noun is "invariant" in the exported files and "guarantee" on screen; the counts and their order are the same everywhere. */
+export function describeOpenProblems(p: OpenProblems, noun = 'invariant', where = '') {
+  const say = (k: number, one: string, many: string) => (k ? [`${k} ${noun}${k === 1 ? ` ${one}` : `s ${many}`}`] : []);
+  const parts = [
+    ...say(p.broken, 'can be broken', 'can be broken'), ...say(p.ambiguous, 'depends on an open question', 'depend on an open question'),
+    ...say(p.unproven, 'is not fully checked', 'are not fully checked'), ...say(p.vacuous, 'holds only because nothing tests it', 'hold only because nothing tests them'),
+    ...(p.caveats ? [`${p.caveats} audit ${p.caveats === 1 ? 'finding is' : 'findings are'} unresolved`] : []),
+  ], total = Math.max(1, p.total);
+  return `${total} open problem${total === 1 ? '' : 's'}${where}${parts.length ? `: ${parts.join(', ')}` : ''}`;
+}
+export const describeUntested = (p: OpenProblems, noun = 'invariant') =>
+  (p.untested ? `${p.untested} ${noun}${p.untested === 1 ? ' was' : 's were'} not stress-tested` : '');
+
 /** The prompt a user pastes into Claude Code. An unhardened spec leads with a stop: implementing it as-is would reproduce its known bugs. */
-export function claudeCodePrompt(hardened: boolean, openProblems = 0) {
+export function claudeCodePrompt(hardened: boolean, openProblems: number | OpenProblems = 0) {
   const tail = 'If a rule in SPEC.md is listed as not formalized, it is not covered by these checks; ask before assuming how it should behave.';
   if (!hardened) {
-    const n = Math.max(1, openProblems);
+    const n = Math.max(1, typeof openProblems === 'number' ? openProblems : openProblems.total);
+    const count = typeof openProblems === 'number' ? `${n} open problem${n === 1 ? '' : 's'} in SPEC.md §2` : describeOpenProblems(openProblems, 'invariant', ' in SPEC.md §2');
     return [
-      `STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (${n} open problem${n === 1 ? '' : 's'} in SPEC.md §2). `
+      `STOP — DO NOT IMPLEMENT AS-IS: this spec is NOT HARDENED (${count}). `
         + 'Resolve the spec bugs / open questions in SPEC.md first, regenerate the locked contract, and only then implement and run pytest test_model.py.',
       'SPEC.md §2 lists every open problem with its counterexample, unanswered question, or audit caveat. Do not pick an interpretation silently: ask the spec owner.',
       'test_model.py records the known violations instead of asserting them, so passing it today would reproduce the spec bugs, not fix them. Never edit test_model.py (it is 100% locked by # CONTRACT_SHA256).',
@@ -194,19 +231,22 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
   const hardened = isHardened(result, vacuity, provenance);
   const vacuityWarnings = vacuity.issues.filter((i) => i.severity !== 'info' && i.code !== 'range_clipped' && i.code !== 'eval_error');
   const blockingVacuity = vacuityWarnings.filter((i) => BLOCKING_VACUITY.has(i.code));
-  const auditWarnings = [...new Set([...(opts.auditWarnings ?? []), ...collectAuditWarnings(provenance)].map(mdLine).filter(Boolean))];
+  const tally = tallyOpenProblems(ir, result, vacuity, provenance), teeth = provenance?.specTeeth;
+  const unreached = teeth ? stressTestOutcome(ir, teeth).notReached : [];
+  const auditWarnings = [...new Set([
+    ...(opts.auditWarnings ?? []), ...collectAuditWarnings(provenance),
+    ...(unreached.length ? [`Mutation check did not reach ${unreached.map((id) => `invariant ${id}`).join(', ')}${teeth?.truncated ? ' before its budget ran out' : ''}, so nothing confirms that ${unreached.length === 1 ? 'it' : 'they'} can fail at all.`] : []),
+  ].map(mdLine).filter(Boolean))];
   const omittedSentences = (opts.omittedSentences ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0);
   const excludedCount = ir.unsupportedClauses.length + omittedSentences.length;
-  const unsupportedIds = new Set(ir.unsupportedClauses.map((u) => u.clauseId));
+  const leftOut = new Map(ir.sourceClauses.map((c) => [c.id, uncheckedParts(ir, c)]));
+  const clauseMark = (id: string) => (leftOut.get(id) === 'all' ? ' _(not formalized, see section 3)_' : leftOut.get(id)?.length ? ' _(partially checked — see Not formalized, section 3)_' : '');
   const resolved = ir.assumptions.filter((a) => a.defaultState === 'yes' || a.defaultState === 'no');
   const unresolved = ir.assumptions.filter((a) => a.defaultState === 'unknown');
   const lines: string[] = [`# ${mdLine(ir.title)} — specification`, '', ...openingSummary(ir, opts.baseline ?? baseSnap.base ?? ir)];
 
-  const countBits = [
-    `${result.counts.broken} invariant(s) broken`, result.counts.error ? `${result.counts.error} error` : null, `${result.counts.ambiguous} ambiguous`,
-    result.counts.incomplete ? `${result.counts.incomplete} incomplete` : null, result.counts.bounded ? `${result.counts.bounded} bounded` : null,
-    `${result.counts.proven} proven`, blockingVacuity.length ? `${blockingVacuity.length} vacuity issue(s)` : null,
-    hasBlockingAuditCaveats(provenance) ? `${auditWarnings.length || 1} unresolved audit caveat(s)` : null,
+  const notes = [
+    describeUntested(tally), vacuityWarnings.length > blockingVacuity.length ? `${vacuityWarnings.length - blockingVacuity.length} model warning${vacuityWarnings.length - blockingVacuity.length === 1 ? '' : 's'}` : '',
   ].filter(Boolean).join(', ');
 
   lines.push(
@@ -215,14 +255,15 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
         ? `**Status: HARDENED (modeled rules only — ${excludedCount} excluded ${excludedCount === 1 ? 'rule requires' : 'rules require'} separate verification).** `
           + `All ${result.invariants.length} modeled invariants hold over ${boundPhrase(result)}.`
         : `**Status: HARDENED.** All ${result.invariants.length} invariants hold over ${boundPhrase(result)}.`
-      : `**Status: NOT HARDENED.** ${countBits} over ${boundPhrase(result)}. Resolve the items under "Open problems" before implementing.`,
+      : `**Status: NOT HARDENED.** ${describeOpenProblems(tally)}. ${result.counts.proven} of ${result.invariants.length} invariant${result.invariants.length === 1 ? '' : 's'} proven over ${boundPhrase(result)}. `
+        + 'Resolve the items under "Open problems" before implementing.',
     `\nContract digest: \`${contractShort}\` (locks both \`SPEC.md\` and \`test_model.py\` — rules, resolved assumptions, variables, parameters, actions, invariants, and test harness).\n\n`
       + 'Checked by Claude Proof: the rules below were compiled to a transition system and model-checked by explicit-state breadth-first search. '
       + '`model_z3.py` re-checks the same model with Z3, `test_model.py` is the locked executable contract test suite, '
       + 'and `sut_adapter.py` is the editable adapter where you plug in your implementation.\n',
     '## 1. Rules', '',
     ...ir.sourceClauses.flatMap((c, i) => [
-      `${i + 1}. **[${mdLine(c.id)}]** ${mdLine(renderClause(ir, c.text))}${unsupportedIds.has(c.id) ? ' _(not formalized, see section 3)_' : ''}`,
+      `${i + 1}. **[${mdLine(c.id)}]** ${mdLine(renderClause(ir, c.text))}${clauseMark(c.id)}`,
       ...resolved.filter((x) => x.clauseId === c.id).map((a) => `   - **Clarification:** ${mdLine(a.defaultState === 'yes' ? a.yesLabel : a.noLabel)}`),
       ...unresolved.filter((x) => x.clauseId === c.id).map((a) => `   - **Open question:** ${mdLine(a.question)}`),
     ]),
@@ -238,6 +279,8 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
         + `${excludedCount === 1 ? 'was' : 'were'} not formalized and ${excludedCount === 1 ? 'requires' : 'require'} separate verification.`
       : 'None. Every invariant is proven and every assumption is resolved.');
   } else {
+    lines.push((hardened ? 'No open problem blocks this spec.' : `**${describeOpenProblems(tally)}.** Each is detailed below, with the unanswered question or counterexample behind it.`)
+      + (notes ? ` Also listed for review, not counted as open problems: ${notes}.` : hardened ? ' The entries below are non-blocking notes for review.' : ''), '');
     if (unresolved.length) {
       lines.push('### Unanswered questions', '', ...unresolved.flatMap((a) => {
         const hinged = result.invariants.filter((v) => v.hinges.some((h) => h.id === a.id));
@@ -286,7 +329,7 @@ export function renderSpecMarkdown(baseSnap: BaseSnapshot, opts: HandoffOptions,
     ? ['None. Every rule above is represented in the model.']
     : [
       'These rules are part of the spec but outside what the model checker verified. They are **not verified** and need review by other means.', '',
-      ...ir.unsupportedClauses.map((u) => `- **[${mdLine(u.clauseId)}]** ${mdLine(u.text)}\n  - Why: ${mdLine(u.reason)}`),
+      ...ir.unsupportedClauses.map((u) => `- **[${mdLine(u.clauseId)}]** ${leftOut.get(u.clauseId) === 'all' ? '' : '_(this part only)_ '}${mdLine(u.text)}\n  - Why: ${mdLine(u.reason)}`),
       ...omittedSentences.map((s) => `- **[omitted]** ${mdLine(s)}\n  - Why: Omitted from the formal clause list because the model reached the clause limit; not verified.`),
     ]));
 

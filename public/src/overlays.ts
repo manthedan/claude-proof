@@ -1,9 +1,10 @@
 // Handoff page and the Compare-with-plain-Claude overlay.
 import type { IR, Verdict } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, plural, toast, omittedFrom, joinList, envKey } from './dom.ts';
-import { generateHandoff, collectAuditWarnings, hasBlockingAuditCaveats } from '../shared/codegen.ts';
+import { requiredElement, h, btn, lk, fill, plural, toast, omittedFrom, envKey } from './dom.ts';
+import { generateHandoff, collectAuditWarnings } from '../shared/codegen.ts';
 import { clauseParts, renderClause, formatValue } from '../shared/ir.ts';
 import { verdictWord, VERDICT_CLASS, renderClauseSegments } from './words.ts';
+import { problemLines } from './problems.ts';
 import {
   activeIR, activeResult, S, configSig, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
   askPlain, selectGuarantee, hasZ3Disagreement, setPage, activeZ3,
@@ -133,15 +134,8 @@ function clauseItem(ir: IR | null, id: string, text: string) {
 
 function inAppWords(line: string) {
   if (/^\s*(?:>|\d+\.\s+\*\*\[)/.test(line)) return line;
-  const status = /^\*\*Status:/.test(line.trim());
-  return line.split(/(`[^`]*`)/).map((part, i) => {
-    if (i % 2) return part;
-    const t = part
-      .replace(/\b(\d+) invariant\(s\) broken\b/g, (_, n: string) => `${n} ${n === '1' ? 'guarantee' : 'guarantees'} violated`)
-      .replace(/\binvariant\(s\)/g, 'guarantee(s)')
-      .replace(/\b([Ii])nvariant(s?)\b/g, (_, c: string, pl) => `${c === 'I' ? 'G' : 'g'}uarantee${pl}`);
-    return status ? t.replace(/\bbroken\b/g, 'violated') : t;
-  }).join('');
+  return line.split(/(`[^`]*`)/).map((part, i) => (i % 2 ? part
+    : part.replace(/\binvariant\(s\)/g, 'guarantee(s)').replace(/\b([Ii])nvariant(s?)\b/g, (_, c: string, pl) => `${c === 'I' ? 'G' : 'g'}uarantee${pl}`))).join('');
 }
 
 function renderMarkdown(source: string, ir: IR | null = null, proseMode = false) {
@@ -220,22 +214,16 @@ const RUN_COMMAND = 'pip install z3-solver hypothesis pytest && python model_z3.
 const Z3_CONFLICT_PROMPT = 'STOP — DO NOT IMPLEMENT AS-IS: an independent Z3 check disagrees with the verdicts recorded in SPEC.md. '
   + 'Resolve the disagreement first, regenerate the locked contract, and only then implement and run pytest test_model.py.';
 const MCP_TAB = 'Run & MCP', MCP_ADD = 'claude mcp add claude-proof -- npm run mcp';
-const MCP_ADD_ABS = 'claude mcp add claude-proof -- node /path/to/claude-proof/scripts/mcp-server.ts';
+const MCP_PATH = '<path-to-claude-proof>', MCP_ADD_ABS = `claude mcp add claude-proof -- node ${MCP_PATH}/scripts/mcp-server.ts`;
 const MCP_JSON = JSON.stringify({ mcpServers: { 'claude-proof': { command: 'node', args: ['scripts/mcp-server.ts'] } } }, null, 2);
 const MCP_TOOLS = ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach'];
 
-export function remaining(counts?: Partial<Record<Verdict, number>>) {
-  const left = (['broken', 'error', 'ambiguous', 'incomplete', 'bounded'] as const)
-    .filter((k) => counts?.[k]).map((k) => [counts![k]!, k === 'error' ? 'failing' : verdictWord(k)] as const);
-  if (!left.length) return 'Not every guarantee is proven';
-  const total = left.reduce((n, [c]) => n + c, 0);
-  return `${joinList(left.map(([c, w]) => `${c} ${w}`))} ${left.at(-1)![0] === 1 ? 'guarantee' : 'guarantees'} ${total === 1 ? 'remains' : 'remain'}`;
-}
-
-export function nextStep(result: { counts?: Partial<Record<Verdict, number>>; depth?: number }) {
+export function nextStep(result: { counts?: Partial<Record<Verdict, number>>; depth?: number }, tally: { vacuous?: number; caveats?: number } = {}) {
   const c = result?.counts ?? {};
   if (c.broken || c.error || c.ambiguous) return 'Fix the spec before handing off.';
-  return c.bounded || c.incomplete ? `Checked to ${result.depth} steps only, not proven. Raise the depth or tighten the ranges before handing off.` : 'Check the spec before handing off.';
+  if (c.bounded || c.incomplete) return `Checked to ${result.depth} steps only, not proven. Raise the depth or tighten the ranges before handing off.`;
+  return tally.vacuous ? 'Change the values or the rules so every guarantee is actually exercised before handing off.'
+    : tally.caveats ? 'Review the audit findings before handing off.' : 'Check the spec before handing off.';
 }
 
 function handoff() {
@@ -253,7 +241,8 @@ function handoff() {
   const viewBtn = (mode: string, label: string) => btn(label, () => setHandoffView(mode), { class: ['seg-b', S.handoffView === mode && 'on'], 'aria-pressed': String(S.handoffView === mode), data: { view: mode } });
   const cmdBlock = (label: string, text: string, what: string) => h('div', { class: 'cmd' }, h('pre', { class: 'formal' }, h('code', { text })), lk(label, () => copy(text, what)));
   const z3Conflict = hasZ3Disagreement(), handoffReady = out.hardened && !z3Conflict, z3 = activeZ3();
-  const prompt = z3Conflict && out.hardened ? Z3_CONFLICT_PROMPT : out.prompt, caveats = hasBlockingAuditCaveats(S.provenance) ? auditWarnings.length : 0;
+  const prompt = z3Conflict && out.hardened ? Z3_CONFLICT_PROMPT : out.prompt, tally = out.problems, said = problemLines(tally);
+  const untested = said.untested ? h('p', { class: 'aside-note', id: 'handoffUntested' }, said.untested, ' ', lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null;
   const copyPrompt = () => lk('Copy prompt for Claude Code', () => copy(prompt, 'Prompt'), { id: 'copyPrompt', data: { hardened: String(handoffReady) } });
   const ks = (z3?.agrees ? z3.invariants : []).map((v) => v.inductiveK), k = ks.length && ks.every((x) => x !== null) ? Math.max(...ks.map(Number)) : null;
   const z3Note = z3?.agrees ? h('p', { class: 'z3-receipt', id: 'handoffZ3', title: 'An independent Z3 SMT check reached the same verdict on every guarantee for these values' },
@@ -264,17 +253,18 @@ function handoff() {
     handoffReady
       ? h('p', { class: 'lead', id: 'handoffReady' }, `All ${plural(r.counts.proven, 'guarantee')} hold for the current values.`,
         excluded ? ` ${plural(excluded, 'rule')} outside the check ${excluded === 1 ? 'is' : 'are'} listed in SPEC.md as unverified.` : '')
-      : h('div', { class: 'callout', id: 'handoffIssues', role: 'note' },
+      : h('div', { class: 'callout', id: 'handoffIssues', role: 'note', data: { open: String(out.hardened ? 0 : Math.max(1, tally.total)) } },
         z3Conflict ? h('p', null, h('b', null, 'Independent Z3 check disagrees with the local verdict. '), 'Inspect the Z3 receipts on the Audit page before handing off. ',
           lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null,
-        !out.hardened && (open.length || !caveats) ? h('p', null, h('b', null, `${remaining(r.counts)}. `), nextStep(r), ' The files record each open problem as known, so the tests pin it instead of hiding it.') : null,
-        caveats ? h('p', { id: 'handoffAudit' }, h('b', null, `${plural(caveats, 'translation audit caveat')} unresolved. `),
-          `SPEC.md lists ${caveats === 1 ? 'it' : 'them'} under Open problems, so the spec is not marked hardened. `, lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null,
+        !out.hardened ? h('p', { id: 'handoffOpen' }, h('b', null, `${said.open || '1 open problem.'} `), nextStep(r, tally), ' The files record each open problem as known, so the tests pin it instead of hiding it.') : null,
+        !out.hardened && tally.caveats ? h('p', { id: 'handoffAudit' }, `SPEC.md lists the unresolved audit ${tally.caveats === 1 ? 'finding' : 'findings'} under Open problems, so the spec is not marked hardened. `,
+          lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null,
         !out.hardened ? h('ul', null, open.slice(0, 6).map((v) => h('li', null, h('span', { class: `v-word ${VERDICT_CLASS[v.status.toUpperCase()] ?? ''}`, text: verdictWord(v.status) }), ` ${v.name}`))) : null,
         lk('Back to the spec', () => {
           closeOverlay();
           if (open[0]) selectGuarantee(open[0].id);
         })),
+    untested,
     z3Note,
     h('div', { class: 'filebar' },
       h('div', { class: 'tabs', id: 'fileTabs', role: 'tablist', 'aria-label': 'Files' }, out.files.map((f) => tab(f.name, !mcp && f.name === file.name)), tab(MCP_TAB, mcp)),
@@ -282,7 +272,10 @@ function handoff() {
         isProse ? h('span', { class: 'seg', role: 'group', 'aria-label': `How ${file.name} is shown` }, viewBtn('rendered', 'Rendered'), viewBtn('markdown', 'Markdown')) : null,
         lk('Copy', () => copy(file.content, file.name), { id: 'copyFile' }),
         lk('Download', () => download(file.name, file.content), { id: 'downloadFile' }),
-        lk(`Download all ${out.files.length}`, () => out.files.forEach((f, i) => setTimeout(() => download(f.name, f.content), i * 250)), { id: 'downloadAll' }),
+        lk(`Download all ${out.files.length}`, () => {
+          out.files.forEach((f, i) => setTimeout(() => download(f.name, f.content), i * 250));
+          toast(`Downloaded ${plural(out.files.length, 'file')}`);
+        }, { id: 'downloadAll' }),
         copyPrompt(),
       ])),
     mcp ? h('div', { class: 'setup', id: 'mcpSetup' },
@@ -291,7 +284,7 @@ function handoff() {
         h('code', { text: 'ReferenceModel' }), ' out of the box until you wire your real service in ', h('code', { text: 'sut_adapter.py' }), '.'),
       h('h2', null, 'Check from Claude Code'),
       h('p', null, 'Run this from the Claude Proof checkout (the folder that holds its ', h('code', { text: 'package.json' }), ') to register the tool server with Claude Code:'), cmdBlock('Copy command', MCP_ADD, 'Command'),
-      h('p', null, 'From any other repository, point at the checkout by its absolute path instead:'), cmdBlock('Copy command', MCP_ADD_ABS, 'Command'),
+      h('p', null, 'From any other repository, use this instead, replacing ', h('code', { text: MCP_PATH }), ' with the absolute path of your Claude Proof checkout:'), cmdBlock('Copy command', MCP_ADD_ABS, 'Command'),
       h('p', null, 'The Claude Proof checkout already carries the same server as ', h('code', { text: '.mcp.json' }), ', which Claude Code offers to enable when it starts in that folder:'), cmdBlock('Copy .mcp.json', MCP_JSON, '.mcp.json'),
       h('p', null, 'Claude Code then starts the server itself. It offers ', MCP_TOOLS.map((t, i) => [i ? ', ' : '', h('code', { text: t })]), '.'),
       h('h2', null, 'Prompt for Claude Code'), cmdBlock('Copy prompt', prompt, 'Prompt'))
@@ -328,7 +321,7 @@ function compare() {
             : v.status === 'incomplete' && !v.counterexample ? h('p', { class: 'quiet', text: 'The search was cut short, so this is not settled.' })
               : v.status === 'bounded' && !v.brokenIn ? h('p', { class: 'quiet', text: `Nothing breaks it within ${plural(r.depth, 'step')}. Deeper states were not tried.` })
                 : h('p', { class: 'quiet' },
-                  v.status === 'ambiguous' ? 'Depends on an unanswered question. ' : v.status === 'error' ? `Could not be evaluated (${v.error?.message ?? 'runtime error'}). ` : '',
+                  v.status === 'ambiguous' ? 'Depends on an open question. ' : v.status === 'error' ? `Could not be evaluated (${v.error?.message ?? 'runtime error'}). ` : '',
                   v.counterexample ? ['Shortest way to break it: ', v.counterexample.steps.slice(1).map((st) => label(st.actionId)).join(' → '), '.'] : '')))),
         activeIR().unsupportedClauses.length ? [h('h3', { text: 'Not judged' }), h('ul', { class: 'cmp-list' }, activeIR().unsupportedClauses.map((u) => h('li', null, h('p', { class: 'quiet', text: u.text }))))] : null)));
 }

@@ -1,4 +1,4 @@
-// Workspace sidebar: brand, + New check, every check with its live status dot, and the server status line.
+// Workspace sidebar: brand, + New check, every check with its live status dot, the dot legend, and the server status line.
 import { requiredElement, h, s, btn, fill, heldId, focusId } from './dom.ts';
 import { S, allSpecs, loadSpec, removeCustom, newCheck, closeDrawer, specStatus } from './state.ts';
 
@@ -26,6 +26,8 @@ function row(sp: ReturnType<typeof allSpecs>[number]) {
 }
 
 const GROUPS = [['real', 'Real-world'], ['example', 'Examples']] as const;
+/** One quiet key for the dots, in the same three words the pages use. */
+const LEGEND = [['bad', 'broken'], ['warn', 'question'], ['ok', 'holds']] as const;
 /** The bundled checks under one quiet label per group; a group with nothing in it is left out. */
 function bundledGroups(bundled: ReturnType<typeof allSpecs>) {
   return GROUPS.map(([group, label]) => {
@@ -50,6 +52,8 @@ export function renderSidebar() {
     h('nav', { class: 'side-list', id: 'sideList', 'aria-label': 'Checks' },
       mine.length ? h('ul', { class: 'side-group', id: 'sideMine' }, mine.map(row)) : null,
       h('div', { id: 'sideBundled' }, bundledGroups(bundled))),
+    h('p', { class: 'side-legend', id: 'sideLegend', 'aria-label': 'What the status dots mean' }, LEGEND.map(([tone, word]) =>
+      h('span', null, h('span', { class: 'dot-s', data: { tone }, 'aria-hidden': 'true' }), word))),
     h('p', { class: 'side-foot', id: 'sideStatus', data: { status: S.live.status }, text: serverLine() }));
   focusId(held);
 }

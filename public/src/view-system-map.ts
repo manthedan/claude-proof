@@ -1,6 +1,6 @@
 import {
   textW, fit, spaced, type Point, type Rect, type Steps, shown, shortLabel, F_PILL, F_HEAD, F_SUB,
-  F_TITLE, MX, PAD, clamp, EDGE_STOP, type Run, svgRoot, cubic, overlaps, squeeze, press, violFlag,
+  F_TITLE, F_VAL, MX, PAD, clamp, EDGE_STOP, type Run, svgRoot, cubic, overlaps, squeeze, press, violFlag,
   edgeMarker, actionMap, varMap, splitTwoLines, deltaSpans,
 } from './view-canvas-common.ts';
 import type { VarDef, DiagramDef } from '../shared/types.ts';
@@ -9,7 +9,7 @@ import { parse } from '../shared/expr.ts';
 import { blameStep } from './blame.ts';
 import { s, mapPush } from './dom.ts';
 
-const M_CW_MIN = 136, M_CW_MAX = 184, M_CW_WIDE = 212, M_CW_EASY = 152;
+const M_CW_MIN = 136, M_CW_MAX = 184, M_CW_WIDE = 244, M_CW_EASY = 152;
 const M_GAP_MIN = 72, M_GAP_TIGHT = 56, M_GAP_MAX = 160, M_PILL_WRAP = 112;
 const M_ROW_GAP = 76, M_ROW_GAP_MIN = 56, M_ROW_GAP_MAX = 86, M_TOP = 7, M_MIN_H = 212, M_LANE = 32;
 const M_ROWS_MAX = 4, M_PAIR = 13, M_LINE = 15, M_LABEL_H = 16, M_LABEL_LINE = 12, M_TITLE_LINE = 14, M_KEY_SHARE = 0.44;
@@ -51,9 +51,10 @@ const sansUnit = (was: string, now: string) => {
   const a = /^(.*\d)(\s+\D+)$/.exec(was), b = /^(.*\d)(\s+\D+)$/.exec(now);
   return a && b && a[2] === b[2] ? a[1] : was;
 };
+// A changed value is drawn bold, so it is measured bold: measured lighter, "awaiting → terminated" ran into its own key or the card edge.
 function beside(keyW: number, before: string, now: string, room: number, bare: boolean) {
-  const was = sansUnit(before, now), alone = bare && textW(now, F_TITLE) > (room - keyW) * 1.1, valueRoom = alone ? room : room - keyW;
-  const whole = textW(`${was} → ${now}`, F_TITLE) <= valueRoom * 1.1, close = !whole && textW(`${was}→${now}`, F_TITLE) + 6 <= valueRoom * 1.08;
+  const was = sansUnit(before, now), alone = bare && textW(now, F_VAL) > (room - keyW) * 1.1, valueRoom = alone ? room : room - keyW;
+  const whole = textW(`${was} → ${now}`, F_VAL) <= valueRoom * 1.1, close = !whole && textW(`${was}→${now}`, F_VAL) + 6 <= valueRoom * 1.08;
   return { was, alone, valueRoom, whole, close, fits: whole || close };
 }
 
@@ -111,19 +112,21 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
   const [gapMin, air] = [[M_GAP_MIN, 12], [64, 10]].find(([g, a]) => C * M_CW_MIN + (C - 1) * Math.max(g, widest + a) <= inner) ?? [M_GAP_TIGHT, 4];
   const across = (g: number) => Math.floor((inner - (C - 1) * Math.max(gapMin, widest + Math.max(g, air))) / C);
   const titleWish = Math.max(0, ...ents.map((e) => Math.min(M_CW_MAX, textW(e.label, F_HEAD) + PAD * 2 + 16)));
-  const wish = Math.max(titleWish, ...ents.flatMap((e) => {
-    const wide = entityKeys(e, M_CW_MAX - PAD * 2);
+  const wish = (keyRoom: number) => Math.max(titleWish, ...ents.flatMap((e) => {
+    const wide = entityKeys(e, keyRoom);
     return e.vars.flatMap((v, k) => {
       const keyW = textW(wide[k], F_SUB) + 8;
       return [
         Math.min(M_CW_MAX, Math.max(0, ...steps.map((st) => keyW + textW(shown(st.state[v.name], v.unit), F_TITLE) + PAD * 2))),
         ...steps.map((st, i) => (i && st.changed.includes(v.name)
-          ? keyW + textW(`${sansUnit(shown(steps[i - 1].state[v.name], v.unit), shown(st.state[v.name], v.unit))} → ${shown(st.state[v.name], v.unit)}`, F_TITLE) + PAD * 2 : 0)),
+          ? keyW + textW(`${sansUnit(shown(steps[i - 1].state[v.name], v.unit), shown(st.state[v.name], v.unit))} → ${shown(st.state[v.name], v.unit)}`, F_VAL) + PAD * 2 : 0)),
       ];
     });
   }));
   const easy = clamp(M_CW_MIN, M_CW_MAX, across(18) >= M_CW_EASY ? across(18) : Math.min(M_CW_EASY, across(8)));
-  const cw = Math.max(easy, Math.min(Math.ceil(wish), M_CW_WIDE, across(air)));
+  // Row keys lengthen with the card, so size it twice: once for the keys a default card shows, then for the keys this card will actually draw.
+  const sized = (keyRoom: number) => Math.max(easy, Math.min(Math.ceil(wish(keyRoom)), M_CW_WIDE, across(air)));
+  const cw = sized(sized(M_CW_MAX - PAD * 2) - PAD * 2);
   let gap = C > 1 ? clamp(Math.max(gapMin, widest + air), M_GAP_MAX, (inner - C * cw) / (C - 1)) : 0;
   const lane = (m: MapEdge) => 42 + m.lw;
   const loopsAt = (test: (cell: { row: number; col: number }) => boolean) => Math.max(0, ...edges.filter((m) => m.shape === 'loop' && test(cells[index.get(m.from)!])).map(lane));
@@ -336,12 +339,12 @@ export function drawMap(lay: ReturnType<typeof layoutMap>, run: Run, step: numbe
       const key = c.keys[k], keyW = textW(key, F_SUB) + 8, off = failing && offending.has(v.name);
       facts.push(`${v.label}: ${was ? `${was} → ${now}` : now}${off ? ' (violates)' : ''}`);
       if (c.tall[k]) {
-        const before = was ? within(was, room - keyW) : null, after = within(now, was ? room - textW('→ ', F_TITLE) : room);
+        const before = was ? within(was, room - keyW) : null, after = within(now, was ? room - textW('→ ', F_VAL) : room);
         return s('g', { class: ['ent-row', 'tall', chg && 'chg', off && 'off'] },
           chg ? s('rect', { class: 'ent-chg', x: x + 3, y: base - 11, width: cw - 6, height: M_LINE + M_PAIR, rx: 4 }) : null,
           s('text', { class: 'ent-k', x: x + PAD, y: base }, key),
           before ? s('text', { class: 'ent-v ent-w', x: x + cw - PAD, y: base, 'text-anchor': 'end', ...squeeze(before, F_TITLE, room - keyW) }, before) : null,
-          s('text', { class: ['ent-v', chg && 'chg'], x: x + cw - PAD, y: base + M_PAIR, 'text-anchor': 'end', ...squeeze(was ? `→ ${after}` : after, F_TITLE, room) },
+          s('text', { class: ['ent-v', chg && 'chg'], x: x + cw - PAD, y: base + M_PAIR, 'text-anchor': 'end', ...squeeze(was ? `→ ${after}` : after, chg ? F_VAL : F_TITLE, room) },
             was ? [s('tspan', { class: 'to' }, '→ '), s('tspan', null, after)] : after));
       }
       const bare = bareRow(steps, v, keyW, room);
@@ -351,7 +354,7 @@ export function drawMap(lay: ReturnType<typeof layoutMap>, run: Run, step: numbe
       return s('g', { class: ['ent-row', chg && 'chg', off && 'off'] },
         chg ? s('rect', { class: 'ent-chg', x: x + 3, y: base - 11, width: cw - 6, height: M_LINE, rx: 4 }) : null,
         alone ? null : s('text', { class: 'ent-k', x: x + PAD, y: base }, key),
-        s('text', { class: ['ent-v', chg && 'chg'], x: x + cw - PAD, y: base, 'text-anchor': 'end', ...squeeze(text, F_TITLE, span, close ? 6 : 0) },
+        s('text', { class: ['ent-v', chg && 'chg'], x: x + cw - PAD, y: base, 'text-anchor': 'end', ...squeeze(text, chg ? F_VAL : F_TITLE, span, close ? 6 : 0) },
           whole || close ? deltaSpans(from!, now, Boolean(close)) : text));
     });
     const say = `${ent.label}${ent.role ? `, ${ent.role}` : ''}`, note = bad ? 'Holds the value that violates a guarantee at this step' : on ? 'Involved in this step' : '';

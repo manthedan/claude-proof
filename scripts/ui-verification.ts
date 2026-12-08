@@ -499,6 +499,8 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       must(await ev<boolean>(`Boolean(__v.q('#copyFile') && __v.q('#downloadFile') && __v.q('#downloadAll'))`), 'Handoff missing Copy / Download');
       const callout = await ev(`({ issues: Boolean(__v.q('#handoffIssues')), solid: __v.q('#btnHandoff').classList.contains('solid'), label: __v.q('#btnHandoff').getAttribute('aria-label') })`);
       must(callout.issues !== callout.solid, `Handoff issues=${callout.issues}, solid button=${callout.solid}`);
+      const open = await ev(`({ callout: __v.q('#handoffIssues')?.dataset.open ?? '0', said: /^(\\d+) open problem/.exec(__v.q('#handoffOpen')?.textContent ?? '')?.[1] ?? '0', spec: /NOT HARDENED\\. (\\d+) open problem/.exec(__v.q('#viewer').textContent)?.[1] ?? '0' })`);
+      must(open.callout === open.said && open.said === open.spec && (open.spec !== '0') === callout.issues, `Open-problem counts disagree between the callout and SPEC.md: ${j(open)}`);
       const label = callout.solid ? 'Hand off' : 'Hand off (draft)';
       must(callout.label === label, `Expected handoff label ${j(label)}, saw ${j(callout.label)}`);
       await clickId('btnHandoff');

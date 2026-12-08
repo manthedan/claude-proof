@@ -1,5 +1,5 @@
 import type { CheckedModel, IR, Verdict, VerifyOptions } from './types.ts';
-import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance, countOpenProblems, claudeCodePrompt } from './codegen-spec.ts';
+import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance, tallyOpenProblems, claudeCodePrompt } from './codegen-spec.ts';
 import { applyConfig, resolvedInits } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
 import { contractStatementLock, extractSpecDigest, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, header, oneLine, pyStr, pyVal } from './codegen-expressions.ts';
@@ -11,7 +11,9 @@ export {
   toPython, toZ3, isNonlinear, sha256Hex, CONTRACT_SHA256_HEADER_PREFIX, extractSpecDigest,
   utf8ToBase64, base64ToUtf8, extractContractDigestHeader, contractStatementLock,
 } from './codegen-expressions.ts';
-export { type HandoffOptions, collectAuditWarnings, hasBlockingAuditCaveats, claudeCodePrompt } from './codegen-spec.ts';
+export {
+  type HandoffOptions, type OpenProblems, collectAuditWarnings, hasBlockingAuditCaveats, claudeCodePrompt, tallyOpenProblems, describeOpenProblems, describeUntested, stressTestOutcome,
+} from './codegen-spec.ts';
 
 function snapshot(sourceIr: IR, opts: HandoffOptions) {
   const ir = applyConfig(sourceIr, opts), vacuity = checkVacuity(ir, { maxStates: opts?.maxStates });
@@ -120,9 +122,10 @@ export const generateSutAdapter = (sourceIr: IR, opts: VerifyOptions = {}, snap:
 ].join('\n');
 
 export function generateHandoff(sourceIr: IR, opts: HandoffOptions = {}) {
-  const snap = snapshot(sourceIr, opts), hardened = isHardened(snap.result, snap.vacuity, snap.provenance), openProblems = countOpenProblems(snap, opts);
+  const snap = snapshot(sourceIr, opts), hardened = isHardened(snap.result, snap.vacuity, snap.provenance);
+  const problems = tallyOpenProblems(snap.ir, snap.result, snap.vacuity, snap.provenance);
   return {
-    hardened, openProblems, prompt: claudeCodePrompt(hardened, openProblems),
+    hardened, problems, openProblems: problems.total, prompt: claudeCodePrompt(hardened, problems),
     result: snap.result, contractDigest: snap.contractSha256, contractDigestShort: snap.contractShort,
     files: [
       { name: 'SPEC.md', language: 'markdown', content: generateSpecMarkdown(sourceIr, opts, snap) },

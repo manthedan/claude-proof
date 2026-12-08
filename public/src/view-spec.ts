@@ -1,9 +1,10 @@
 // Spec page document: live-value clauses, inline distinguishing question, guarantees, and unchecked rules.
 import type { IR, InvariantVerdict, ParamDef } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural, omittedFrom, uncheckedList } from './dom.ts';
-import { clauseParts, formatValue, typeEnv } from '../shared/ir.ts';
+import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural, omittedFrom, uncheckedList, joinList } from './dom.ts';
+import { formatValue, typeEnv, uncheckedParts } from '../shared/ir.ts';
 import { check } from '../shared/expr.ts';
 import { type polarity, renderClauseSegments, auditSummary, varIds, shown } from './words.ts';
+import { liveProblems, problemLines } from './problems.ts';
 import {
   activeIR, S, setParam, setAssumption, setPage, selectGuarantee, previewReading,
   addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec, effectiveInvStatus, z3ForInvariant, hasZ3Disagreement,
@@ -17,6 +18,12 @@ const narrow = () => window.matchMedia('(max-width: 900px)').matches;
 const jump = (sel: string) => requiredElement('doc').querySelector(sel)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 
 let scrub: { name: string; x0: number; v0: number; id: string; moved: boolean } | null = null, scrubSeq = 0;
+/** The value whose − / + popover stays put away after a drag or Escape, until it is clicked, keyed, or loses focus. */
+let hush: string | null = null;
+const unhush = (el: Element) => {
+  hush = null;
+  el.classList.remove('hush');
+};
 
 function startScrub(p: Extract<ParamDef, { type: 'int' }>, e: PointerEvent) {
   if (e.button !== 0 || (e.target instanceof Element && e.target.closest('button'))) return;
@@ -40,6 +47,7 @@ function startScrub(p: Extract<ParamDef, { type: 'int' }>, e: PointerEvent) {
     const done = scrub;
     scrub = null;
     if (done?.moved) {
+      hush = done.name;
       renderSpec();
       requiredElement('doc').querySelector<HTMLElement>(`[data-param="${CSS.escape(done.name)}"]`)?.focus({ preventScroll: true });
     }
@@ -59,16 +67,29 @@ function liveValue(p: ParamDef, phrase: ReturnType<typeof polarity> = null, omit
   const bump = (d: number) => stop(() => setParam(p.name, p.value + d * p.step));
   const keys: Record<string, number> = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 };
   return h('span', {
-    class: ['live num', scrub?.name === p.name && scrub.moved && 'drag'], tabindex: '0', role: 'spinbutton',
+    class: ['live num', scrub?.name === p.name && scrub.moved && 'drag', hush === p.name && 'hush'], tabindex: '0', role: 'spinbutton',
     data: { param: p.name }, 'aria-label': p.label, 'aria-valuenow': String(p.value), 'aria-valuemin': String(p.min),
     'aria-valuemax': String(p.max), 'aria-valuetext': formatValue(p.value, p.unit),
     title: `${p.label}: drag or click to adjust (${formatValue(p.min, p.unit)} to ${formatValue(p.max, p.unit)})`,
-    onpointerdown: (e) => startScrub(p, e),
+    onpointerdown: (e) => {
+      unhush(e.currentTarget);
+      startScrub(p, e);
+    },
+    onblur: (e) => { if (e.currentTarget.isConnected) unhush(e.currentTarget); },
+    onpointerleave: (e) => { if (document.activeElement !== e.currentTarget) unhush(e.currentTarget); },
     onkeydown: (e) => {
-      if (e.key === 'Escape') e.currentTarget.blur();
+      const el = e.currentTarget;
+      if (e.key === 'Escape') {
+        el.blur();
+        if (el.matches(':hover')) {
+          hush = p.name;
+          el.classList.add('hush');
+        }
+      }
       if (!keys[e.key] || e.metaKey || e.ctrlKey || e.altKey) return;
       e.preventDefault();
       e.stopPropagation();
+      hush = null;
       setParam(p.name, p.value + keys[e.key] * p.step);
     },
   },
@@ -216,7 +237,7 @@ function verdictLead(ir: IR) {
   const kinds: [string, (n: number) => string][] = [
     ['disagreement', (n) => `${n === 1 ? 'disagrees' : 'disagree'} with the independent Z3 check`],
     ['broken', () => 'can be broken'], ['error', () => 'could not be evaluated'],
-    ['ambiguous', (n) => `${n === 1 ? 'depends' : 'depend'} on an unanswered question`],
+    ['ambiguous', (n) => `${n === 1 ? 'depends' : 'depend'} on an open question`],
     ['incomplete', () => 'could not be checked to the end'],
     ['bounded', (n) => `${n === 1 ? 'is' : 'are'} checked only to ${plural(r.depth, 'step')}`],
   ];
@@ -233,30 +254,23 @@ function verdictLead(ir: IR) {
   if (hasZ3Disagreement() && !invs.some((v) => effectiveInvStatus(v) === 'disagreement')) {
     parts.push(btn('Independent Z3 check disagrees with the local verdict.', () => setPage('audit'), { class: 'lead-lk', data: { jump: 'disagreement' } }), ' ');
   }
-  if (!parts.length) parts.push(total ? `${total === 1 ? 'The one guarantee holds' : `All ${total} guarantees hold`}. ` : 'These rules state no guarantee yet. ');
+  const idle = r.actionStats.filter((a) => a.enabled === 0).length;
+  if (!parts.length) {
+    parts.push(total ? h('span', { id: 'allHold' }, total === 1 ? 'The one guarantee holds' : `All ${total} guarantees hold`,
+      idle ? h('span', { class: 'lead-q', id: 'idleActions', text: ` · ${plural(idle, 'action')} unreachable at these values` }) : null, '. ') : 'These rules state no guarantee yet. ');
+  }
   const outside = ir.unsupportedClauses.length + omittedFrom(S.compiled).length;
   if (outside) parts.push(btn(`${plural(outside, 'rule')} ${outside === 1 ? 'is' : 'are'} outside what was checked.`, () => jump('#notChecked'), { class: 'lead-lk', data: { jump: 'unchecked' } }));
   return h('p', { class: 'lead', id: 'verdict', 'aria-live': 'polite' }, parts);
 }
 
-export function auditConcerns() {
-  const p = S.provenance, audit = auditSummary(p?.faithfulnessAudit), rt = p?.roundTripCheck, teeth = p?.specTeeth;
-  return [
-    audit.unresolved ? `${plural(audit.unresolved, 'translation finding')} ${audit.unresolved === 1 ? 'is' : 'are'} unresolved` : audit.warning ? 'the translation review did not finish' : null,
-    rt?.unresolved?.length ? `${rt.unresolved.length} round-trip ${rt.unresolved.length === 1 ? 'discrepancy is' : 'discrepancies are'} unresolved` : rt?.error ? 'the round-trip check did not finish' : null,
-    teeth?.survivedMutations?.length ? `${plural(teeth.survivedMutations.length, 'guarantee')} did not react when a rule was deliberately broken` : null,
-    teeth?.inconclusive?.length ? `${plural(teeth.inconclusive.length, 'guarantee')} could not be stress-tested` : null,
-  ].filter((x): x is string => Boolean(x));
-}
-
-const loose = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-/** The parts of a sentence left out of the check, or 'all' when nothing in the checked model comes from it. */
-function uncheckedParts(ir: IR, c: IR['sourceClauses'][number]) {
-  const outs = ir.unsupportedClauses.filter((u) => u.clauseId === c.id);
-  if (!outs.length) return [];
-  const whole = new RegExp(`^${clauseParts(ir, c.text).map((part) => (part.t === 'text' ? loose(part.v) : '.*')).join('\\s*')}$`);
-  const used = [ir.actions, ir.invariants, ir.assumptions, ir.params].some((list) => list.some((x) => x.clauseId === c.id));
-  return !used || outs.some((u) => whole.test(loose(u.text))) ? 'all' : outs;
+/** What the lead does not already say: the shared open-problem count when the audit or a vacuous proof adds to it, and what was never stress-tested. */
+function openProblemsNote() {
+  const tally = liveProblems(), p = S.provenance, audit = auditSummary(p?.faithfulnessAudit);
+  const lines = tally ? problemLines(tally) : { open: '', untested: '' };
+  const unfinished = [!audit.unresolved && audit.warning ? 'The translation review did not finish.' : '', p?.roundTripCheck?.error ? 'The round-trip check did not finish.' : ''];
+  const text = [tally && (tally.caveats || tally.vacuous) ? lines.open : '', lines.untested, ...unfinished].filter(Boolean).join(' ');
+  return text ? h('p', { class: 'aside-note', id: 'auditNote', data: { open: String(tally?.total ?? 0) } }, `${text} `, lk('See Audit', () => setPage('audit'))) : null;
 }
 
 let assumptionsOpen = false, shownSpec: string | null = null, shownCite: string | null = null;
@@ -284,12 +298,17 @@ export function renderSpec() {
   const inSentence = new Set([...sentenceOf.values()].flatMap((c) => [...clauseText(ir, c.text).placed]));
   const orphanParams = ir.params.filter((p) => !rules.some((c) => c.id === p.clauseId) && !inSentence.has(p.name));
   const orphanNotes = S.notes.filter((n) => !rules.some((c) => c.id === n.clauseId));
-  const concerns = auditConcerns(), omitted = omittedFrom(S.compiled);
+  const omitted = omittedFrom(S.compiled), idle = r?.ok ? r.actionStats.filter((a) => a.enabled === 0).map((a) => `“${ir.actions.find((x) => x.id === a.id)?.label ?? a.id}”`) : [];
   const checkNotes = !r?.ok ? [] : [
     ...r.warnings.map((w) => w.message),
-    ...r.actionStats.filter((a) => a.enabled === 0).map((a) => `“${ir.actions.find((x) => x.id === a.id)?.label ?? a.id}” can never happen with these values, so no verdict exercises it.`),
+    ...(idle.length ? [`${joinList(idle)} can never happen with these values, so no verdict exercises ${idle.length === 1 ? 'it' : 'them'}.`] : []),
     ...(r.statesExplored <= r.branches.length ? ['Nothing can happen from the start, so every guarantee holds only because the system never moves.'] : []),
   ];
+  const edits = S.undo.length ? h('span', { class: 'edits', id: 'edits' }, `${plural(S.undo.length, 'edit')} · `,
+    lk('Undo', undo, { id: 'undoEdit', title: `Undo: ${S.undo.at(-1)!.label}` }), ' · ', lk('Reset', resetSpec, { id: 'resetEdits' })) : null;
+  // Whatever changes above a value being adjusted, that value stays where the pointer is.
+  const anchor = scrub?.name ?? heldParam, anchorTop = () => (anchor ? doc.querySelector(`[data-param="${CSS.escape(anchor)}"]`)?.getBoundingClientRect().top : undefined);
+  const topBefore = anchorTop();
   const shownAssumptions = new Set(S.notes.map((n) => n.assumptionId));
   const restAssumptions = ir.assumptions.filter((a) => a.id !== q?.assumptionId && !shownAssumptions.has(a.id));
   const states: [string, 'yes' | 'unknown' | 'no'][] = [['Yes', 'yes'], ['Unset', 'unknown'], ['No', 'no']];
@@ -297,13 +316,12 @@ export function renderSpec() {
   fill(doc,
     h('h1', { text: ir.title }), verdictLead(ir),
     !r?.ok ? h('ul', { class: 'problems' }, (r?.errors ?? []).slice(0, 8).map((e) => h('li', { text: `${e.path ? `${e.path}: ` : ''}${e.message}` }))) : null,
-    concerns.length ? h('p', { class: 'aside-note', id: 'auditNote' }, `In the record of how these rules were translated, ${concerns.join(', and ')}. `, lk('See Audit', () => setPage('audit'))) : null,
+    r?.ok ? openProblemsNote() : null,
     S.origin === 'custom' && !S.storage.ok ? h('p', { class: 'aside-note', role: 'note', text: S.storage.message ?? 'This spec is kept in this tab only.' }) : null,
     checkNotes.map((text) => h('p', { class: 'aside-note', text })),
-    S.undo.length ? h('p', { class: 'aside-note', id: 'edits' }, `${plural(S.undo.length, 'edit')} since this spec was loaded. `,
-      lk('Undo', undo, { id: 'undoEdit', title: `Undo: ${S.undo.at(-1)!.label}` }), ' · ', lk('Reset', resetSpec, { id: 'resetEdits' })) : null,
+    rules.length ? null : edits && h('p', { class: 'aside-note' }, edits),
     rules.length ? h('section', { 'aria-labelledby': 'h-rules' },
-      h('h2', { id: 'h-rules' }, 'How it works', lk('Edit rules', editRules, { class: 'lk h-act', id: 'editRules' })),
+      h('div', { class: 'h-row' }, h('h2', { id: 'h-rules' }, 'How it works', lk('Edit rules', editRules, { class: 'lk h-act', id: 'editRules' })), edits),
       ir.params.some((p) => p.type === 'int') ? h('p', { class: 'live-hint', id: 'liveHint' }, 'Values in ', h('span', { class: 'live-eg', text: 'blue' }), ' are live. ',
         h('span', { class: 'wide-only' }, 'Drag or click one to adjust.'), h('span', { class: 'narrow-only' }, 'Tap − or + to adjust.')) : null,
       h('ol', { class: 'clauses' }, rules.map((c) => {
@@ -354,6 +372,8 @@ export function renderSpec() {
     ir.unsupportedClauses.length || omitted.length ? h('section', { id: 'notChecked', 'aria-labelledby': 'h-unchecked' },
       h('h2', { id: 'h-unchecked', text: 'Not checked' }), uncheckedList(ir, omitted)) : null,
   );
+  const topAfter = anchorTop();
+  if (topBefore !== undefined && topAfter !== undefined && Math.abs(topAfter - topBefore) >= 1) window.scrollBy(0, topAfter - topBefore);
   if (heldParam) doc.querySelector<HTMLElement>(`[data-param="${CSS.escape(heldParam)}"]`)?.focus({ preventScroll: true });
   else focusId(held);
   if (S.adding && !doc.contains(document.activeElement)) {
