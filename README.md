@@ -1,12 +1,14 @@
 # Claude Proof
 
-Spell-check for rules. Write a specification in plain English — or point Claude at a stateful protocol in your codebase — and Claude Proof compiles it to a bounded transition system, exhaustively model-checks it, surfaces the shortest sequence of events that breaks a guarantee, asks the single sharp question that settles an ambiguity, cross-checks with **Z3**, and exports a locked contract (`SPEC.md`, `model_z3.py`, `test_model.py`, `sut_adapter.py`) for **Claude Code** to implement against.
+Spell-check for rules. Write a specification in plain English — or point Claude at a stateful protocol in your codebase — and Claude Proof compiles it to a bounded transition system, exhaustively model-checks it, surfaces the shortest sequence of events that breaks a guarantee, asks the single sharp question that settles an ambiguity, cross-checks with **Z3**, and exports a locked contract (`SPEC.md`, `model_z3.py`, plus Python (`test_model.py`, `sut_adapter.py`) or zero-dependency TypeScript (`test_model.test.ts`, `sut_adapter.ts`)) for **Claude Code** to implement against.
 
 ```
 plain English / code ──Claude──▶ transition-system IR ──gate──▶ BFS + Z3 ──▶ verdicts & shortest traces
    (via /mcp or API)                 ▲            │                                 │
                                      └── repair ──┘                                 ▼
-                                                SPEC.md · model_z3.py · test_model.py · sut_adapter.py
+                                                SPEC.md · model_z3.py
+                                                Python: test_model.py · sut_adapter.py
+                                                Zero-dependency TypeScript: test_model.test.ts · sut_adapter.ts
 ```
 
 ---
@@ -31,10 +33,22 @@ Connect **[https://claude-proof.onrender.com/mcp](https://claude-proof.onrender.
 
 Because your own Claude session acts as the formalizer while the hosted server handles deterministic gating, faithfulness probing, BFS + Z3 verification, and renders the interactive workbench inline via MCP Apps (`ui://claude-proof/workbench`), **zero server-side Anthropic API key is needed**:
 
+From the Claude Code CLI (add `-s user` for all repos):
+
+```bash
+claude mcp add --transport http claude-proof https://claude-proof.onrender.com/mcp
+```
+
+To register directly as a Claude.ai / Claude Desktop Interactive Connector from the CLI:
+
+```bash
+claude mcp add --web claude-proof https://claude-proof.onrender.com/mcp
+```
+
 1. In **Claude.ai** or **Claude Desktop**, open **Settings → Connectors → Add custom connector**.
 2. Enter `https://claude-proof.onrender.com/mcp` with **No sign-in** and save.
 3. Ask Claude to check any stateful policy, RFC, or file in your repo — for example:
-   > *"Use Claude Proof (call `get_ir_guide` first) to model the core state machine in `<file or spec>`, check it with `gate_spec` and `run_faithfulness_probes`, verify the key safety and liveness properties with `verify_ir` (`useZ3: true`), and open the result with `open_workbench`."*
+   > *"Use Claude Proof (call `get_ir_guide` first) to model the core state machine in `<file or spec>`, check it with `gate_spec` and `run_faithfulness_probes`, verify the key safety and liveness properties with `verify_ir` (`useZ3: true`, `compact: true` for scenarios), verify findings against the implementation using tests from `generate_handoff` (`typescript` or `python`), and open the result with `open_workbench`."*
 4. Click **`Expand ↗`** inside the embedded widget for the full side-by-side workbench.
 
 *(If the server's tool catalog is updated after you connect, click **Refresh tools list** on the connector in Settings.)*
@@ -68,18 +82,18 @@ Claude Proof exposes the same 11-tool JSON-RPC 2.0 MCP server over both **Stream
 | `get_ir_guide` | Read the complete IR authoring guide (syntax, simultaneous effects, `params` vs. `assumptions`, limits) |
 | `gate_spec` | Run structural, coverage, parameter-faithfulness, unused-param, and vacuity gates; returns a reusable session `specId` |
 | `run_faithfulness_probes` | Probe guard sensitivity, atomic folds, and invariant mutation resistance |
-| `verify_ir` | Model-check an IR (or `specId`), compare up to 12 labeled `scenarios`, and set `useZ3: true` for Z3 `k`-induction reconciliation |
+| `verify_ir` | Model-check an IR (or `specId`), compare up to 12 labeled `scenarios` (`compact: true` for diff-only, deduplicated traces), and set `useZ3: true` for Z3 `k`-induction reconciliation |
 | `must_reach` | Check existential reachability of a boolean predicate via `!(expr)` safety duality |
 | `diff_specs` | Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking |
 | `propose_fix` | Deterministically search for the smallest verified rule edit that proves all invariants |
 | `open_workbench` | Render a check interactively in the embedded MCP App workbench |
-| `generate_handoff` | Export `SPEC.md`, `model_z3.py`, full-file-locked `test_model.py`, `sut_adapter.py`, and SHA-256 `contractDigest` |
-| `verify_contract_digest` | Cross-check `SPEC.md` and `test_model.py` against `# CONTRACT_SHA256` and an externally pinned `expectedDigest` |
+| `generate_handoff` | Export `SPEC.md`, `model_z3.py`, a locked test and editable adapter for Python (`test_model.py` / `sut_adapter.py`) or zero-dependency Node 24 TypeScript (`test_model.test.ts` / `sut_adapter.ts`) using `language: "python" \| "typescript"`, and SHA-256 `contractDigest` |
+| `verify_contract_digest` | Cross-check `SPEC.md` and the locked Python (`test_model.py`) or Node 24 TypeScript (`test_model.test.ts`) test against `CONTRACT_SHA256` and an externally pinned `expectedDigest` |
 | `formalize_spec` | Compile English via the server's API key (when configured), or check caller-authored IR locally |
 
 **Recommended agent workflow:** call `get_ir_guide` once → pass the IR to `gate_spec` → reuse the returned opaque `specId` across `run_faithfulness_probes`, `verify_ir` (with `useZ3: true` and counterfactual `scenarios`), `must_reach`, `open_workbench`, and `generate_handoff`.
 
-For local **Claude Code** over stdio, root `.mcp.json` wires it automatically:
+For local **Claude Code** over stdio, root `.mcp.json` wires it automatically, and `.claude/skills/proof/SKILL.md` provides the `/proof` Claude Code skill:
 
 ```json
 {
@@ -181,7 +195,7 @@ Everything deterministic — the bundled specs, browser BFS, local Z3 cross-chec
 
 ```bash
 npm run check         # runs all 6 stages offline with 0 skips
-npm test              # 411 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
+npm test              # 415 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
 npm run eval:local    # 28-case deterministic eval (add -- --strict for zero skips)
 npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 ```
@@ -189,11 +203,11 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 | Stage | Current offline result |
 |---|---|
 | `npm run typecheck` | `tsc --noEmit` — passes |
-| `npm run lint` | `0` violations across `96` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
+| `npm run lint` | `0` violations across `97` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
 | `npm run build` | Compiles browser ES modules + self-contained `public/dist/mcp-app.html` |
-| `npm test` | `411/411` passed, `0` skips |
+| `npm test` | `415/415` passed, `0` skips |
 | `npm run eval:local -- --strict` | `146/146` Z3 + Hypothesis checks passed, `0` skips |
-| `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `385` invariant checks across 40 seeded actions, `0` violations |
+| `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `387` invariant checks across 40 seeded actions, `0` violations |
 
 ### Environment variables
 
@@ -227,7 +241,7 @@ npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
 
 - **Bounded finite-state IR:** Designed for discrete-step business rules, protocols, and state machines with bounded integers, booleans, and enums (`<= 16` vars, `<= 24` actions, depth `<= 40`, `80,000` states/world) so BFS finishes in milliseconds and produces shortest counterexamples. Continuous time, probabilities, cryptography, and open-textured human judgment are explicitly abstained rather than silently approximated.
 - **Honest horizon & range discipline:** Whenever state caps, depth limits, >6 open assumptions, or integer `[min, max]` bounds clip exploration, the engine refuses to claim `proven` and downgrades to `bounded` or `incomplete`. In pure symbolic BMC mode (when `k`-induction does not close), Z3 checks up to the BFS-explored horizon rather than independently proving graph diameter; independent unbounded closure comes from `k`-induction.
-- **Scaling path:** Models already export to symbolic Z3 (`model_z3.py`) with bounded BMC and sound unbounded `k`-induction (`k = 1..3`), composable IR transforms (`mustReach`, `diffIR`), and full-bundle contract locks. Multi-language (TypeScript/Go) counterexample replay wired to `file:line` anchors, documented-vs.-inferred invariant provenance, explicit finitization-bound tracking, and unbounded relational/quantified backends (`Quint`/`TLA+`/`Lean`) sit at the Prototype → v1 boundary.
+- **Scaling path:** Models already export to symbolic Z3 (`model_z3.py`) with bounded BMC and sound unbounded `k`-induction (`k = 1..3`), composable IR transforms (`mustReach`, `diffIR`), and full-bundle contract locks. TypeScript handoff export uses `node:test`. Go/Rust handoffs, `file:line` drift detection, documented-vs.-inferred invariant intent provenance, explicit finitization-bound tracking, and unbounded relational/quantified backends (`Quint`/`TLA+`/`Lean`) sit at the Prototype → v1 boundary.
 
 ## Layout
 
@@ -239,7 +253,8 @@ public/     index.html  favicon.svg  styles.css  src/{app,state,storage,machines
 data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fda-ibrance, aws-iam, epa-water-retest, payments, iam, benefits, …)
 evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts  results.md  implement-results.md  real-world-results.md  bendep-results.md
 scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-operations.ts  mcp-sessions.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
-test/       node --test suites (411 tests across expr, ir, solver, algebra, gate, codegen, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute)
+.claude/skills/proof/SKILL.md  /proof Claude Code skill
+test/       node --test suites (415 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
 ```
 
 ---
