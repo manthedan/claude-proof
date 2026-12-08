@@ -1,10 +1,7 @@
 import { str, requiredObject, arrayOf } from '../../shared/schema.ts';
 import type { IR, CheckedModel } from '../../shared/types.ts';
 import type { Candidate } from './formalize.ts';
-// Prompts for the four Claude-backed endpoints. Each endpoint is a single
-// turn: one system prompt, one user message, no conversation state.
-
-import { LIMITS, formatValue, sanitizeUnit, renderClause, isInitExpr, evalVarInit } from '../../shared/ir.ts';
+import { LIMITS, formatValue, sanitizeUnit, renderClause, isInitExpr, resolvedInits } from '../../shared/ir.ts';
 import { FUNCTIONS } from '../../shared/expr.ts';
 
 const DSL = `Expression language (the only language allowed in guardExpr, effect expr and invariant expr):
@@ -18,7 +15,6 @@ const DSL = `Expression language (the only language allowed in guardExpr, effect
 - nothing else: no assignment, no property access, no arrays, no other functions, no comments
 - there is no implication operator: write "A implies B" as  !A || B`;
 
-/** A complete worked example. It is validated by the test suite. */
 export const FORMALIZE_EXAMPLE = {
   spec: `A gift card starts with a balance of $50.
 A purchase of $20 can be made whenever the balance covers it.
@@ -26,10 +22,8 @@ A refund puts $20 back on the card.
 The balance must never exceed $50.
 Cards expire after 12 months without activity.`,
   ir: {
-    title: 'Gift card balance',
-    domain: 'payments',
-    summary: 'Purchases draw down a gift card and refunds top it back up.',
-    depth: 8,
+    title: 'Gift card balance', domain: 'payments',
+    summary: 'Purchases draw down a gift card and refunds top it back up.', depth: 8,
     sourceClauses: [
       { id: 'c1', text: 'A gift card starts with a balance of $50.' },
       { id: 'c2', text: 'A purchase of {price} can be made whenever the balance covers it.' },
@@ -49,25 +43,21 @@ Cards expire after 12 months without activity.`,
       { name: 'price', label: 'Purchase amount', type: 'int', value: '20', min: 5, max: 50, step: 5, unit: '$', clauseId: 'c2' },
       { name: 'cap', label: 'Maximum balance', type: 'int', value: '50', min: 20, max: 100, step: 10, unit: '$', clauseId: 'c4' },
     ],
-    assumptions: [
-      {
-        id: 'refund_needs_purchase', clauseId: 'c3', label: 'Refunds need a matching purchase',
-        question: 'Can a refund only be issued for a purchase that has not already been refunded?',
-        yesLabel: 'A refund is only possible for a purchase that has not been refunded yet.',
-        noLabel: 'A refund can be issued at any time, with or without a matching purchase.',
-        lean: true,
-      },
-    ],
+    assumptions: [{
+      id: 'refund_needs_purchase', clauseId: 'c3', label: 'Refunds need a matching purchase',
+      question: 'Can a refund only be issued for a purchase that has not already been refunded?',
+      yesLabel: 'A refund is only possible for a purchase that has not been refunded yet.',
+      noLabel: 'A refund can be issued at any time, with or without a matching purchase.',
+      lean: true,
+    }],
     actions: [
       {
-        id: 'purchase', label: 'Customer makes a purchase', clauseId: 'c2',
-        guardExpr: 'balance >= price && purchases < 3',
+        id: 'purchase', label: 'Customer makes a purchase', clauseId: 'c2', guardExpr: 'balance >= price && purchases < 3',
         effects: [{ var: 'balance', expr: 'balance - price' }, { var: 'purchases', expr: 'purchases + 1' }],
         description: 'Spends the purchase amount. The model stops after three purchases to stay finite.',
       },
       {
-        id: 'refund', label: 'Merchant issues a refund', clauseId: 'c3',
-        guardExpr: 'refunds < 3 && (refund_needs_purchase ? refunds < purchases : true)',
+        id: 'refund', label: 'Merchant issues a refund', clauseId: 'c3', guardExpr: 'refunds < 3 && (refund_needs_purchase ? refunds < purchases : true)',
         effects: [{ var: 'balance', expr: 'balance + price' }, { var: 'refunds', expr: 'refunds + 1' }],
         description: 'Puts the purchase amount back on the card.',
       },
@@ -134,17 +124,10 @@ ${JSON.stringify(FORMALIZE_EXAMPLE.ir)}
 
 In that example the model checker reports the cap invariant as ambiguous: it holds if refunds need a matching purchase, and breaks after a single refund if they do not. That is the kind of finding the author needs. If the spec had already stated that refunds require an unrefunded purchase, no assumption would be needed (assumptions: []) and the model checker would prove the invariant outright.`;
 
-export function formalizeUser(spec: string) {
-  return `<spec>\n${spec}\n</spec>\n\nFormalise this spec.`;
-}
+export const formalizeUser = (spec: string) => `<spec>\n${spec}\n</spec>\n\nFormalise this spec.`;
 
-export function repairUser(spec: string, previousWire: unknown, diagnosticsText: string) {
-  return `<spec>\n${spec}\n</spec>\n\n<previous_attempt>\n${JSON.stringify(previousWire)}\n</previous_attempt>\n\n<problems>\n${diagnosticsText}\n</problems>\n\nThe previous attempt was checked by the deterministic validator and the model checker, which reported the problems above. Return a corrected, complete formalisation of the spec. Fix every listed problem and keep everything that was not criticised. Do not fix a problem by deleting the rule it concerns, and do not weaken an invariant to make it pass.`;
-}
-
-// ---------------------------------------------------------------------------
-// Post-gate system diagram layout
-// ---------------------------------------------------------------------------
+export const repairUser = (spec: string, previousWire: unknown, diagnosticsText: string) =>
+  `<spec>\n${spec}\n</spec>\n\n<previous_attempt>\n${JSON.stringify(previousWire)}\n</previous_attempt>\n\n<problems>\n${diagnosticsText}\n</problems>\n\nThe previous attempt was checked by the deterministic validator and the model checker, which reported the problems above. Return a corrected, complete formalisation of the spec. Fix every listed problem and keep everything that was not criticised. Do not fix a problem by deleting the rule it concerns, and do not weaken an invariant to make it pass.`;
 
 export const DIAGRAM_SYSTEM = `You produce a compact system diagram for a verified transition-system model.
 
@@ -155,31 +138,13 @@ Use only declared variable names and action ids verbatim.`;
 export function diagramUser(ir: IR) {
   const vars = ir.vars.map((v) => `- ${v.name}: ${v.label || v.name}`).join('\n') || '(none)';
   const actions = ir.actions.map((a) => `- ${a.id}: ${a.label}${a.description ? ` — ${a.description}` : ''}`).join('\n') || '(none)';
-  return [
-    `Title: ${ir.title}`,
-    ir.summary ? `Summary: ${ir.summary}` : '',
-    `Variables:\n${vars}`,
-    `Actions:\n${actions}`,
-    'Return 2-5 entities and an edge for every action id.',
-  ].filter(Boolean).join('\n\n');
+  return [`Title: ${ir.title}`, ir.summary ? `Summary: ${ir.summary}` : '', `Variables:\n${vars}`, `Actions:\n${actions}`, 'Return 2-5 entities and an edge for every action id.'].filter(Boolean).join('\n\n');
 }
-
-// ---------------------------------------------------------------------------
-// Counterfactual guard-faithfulness audit
-// ---------------------------------------------------------------------------
 
 export const GUARD_FAITHFULNESS_SCHEMA = requiredObject({
   judgements: arrayOf(requiredObject({
-    candidate_id: str,
-    verdict: { type: 'string', enum: ['explicitly_mandated', 'physically_absurd', 'unstated_open'] },
-    supporting_quote: str,
-    assumption_id: str,
-    clause_id: str,
-    label: str,
-    question: str,
-    yes_label: str,
-    no_label: str,
-    explanation: str,
+    candidate_id: str, verdict: { type: 'string', enum: ['explicitly_mandated', 'physically_absurd', 'unstated_open'] },
+    supporting_quote: str, assumption_id: str, clause_id: str, label: str, question: str, yes_label: str, no_label: str, explanation: str,
   })),
 });
 
@@ -205,51 +170,18 @@ Return one judgement per candidate_id, using each candidate_id unchanged.`;
 
 export function guardFaithfulnessUser(spec: string, ir: IR, candidates: Candidate[]) {
   const clauses = ir.sourceClauses.map((c) => `- ${c.id}: ${renderClause(ir, c.text)}`).join('\n');
-  const vars = ir.vars.map((v) => {
-    const type = v.type === 'int' ? `int ${v.min}..${v.max}` : v.type === 'bool' ? 'bool' : `enum(${v.values.join('|')})`;
-    return `- ${v.name} (${type}, init=${v.init}): ${v.label || v.name}`;
-  }).join('\n');
-  const existing = [
-    ...ir.vars.map((v) => v.name),
-    ...ir.params.map((p) => p.name),
-    ...ir.assumptions.map((a) => a.id),
-  ].join(', ');
+  const vars = ir.vars.map((v) => `- ${v.name} (${v.type === 'int' ? `int ${v.min}..${v.max}` : v.type === 'bool' ? 'bool' : `enum(${v.values.join('|')})`}, init=${v.init}): ${v.label || v.name}`).join('\n');
+  const existing = [...ir.vars.map((v) => v.name), ...ir.params.map((p) => p.name), ...ir.assumptions.map((a) => a.id)].join(', ');
   const items = candidates.map((c) => {
     const invs = c.flippedInvariants.map((f) => `${f.id} ("${f.name}"${f.clauseId ? `, ${f.clauseId}` : ''}) via [${f.witnessTrace.join(' -> ')}]`).join('; ');
+    const head = [`candidate_id: ${c.candidateId}`, `  action: ${c.actionId} ("${c.actionLabel}"${c.actionClauseId ? `, ${c.actionClauseId}` : ''})`, `  full_guard: ${c.guardExpr}`];
     if (c.kind === 'atomic_fold') {
-      return [
-        `candidate_id: ${c.candidateId}`,
-        '  kind: atomic_fold',
-        `  action: ${c.actionId} ("${c.actionLabel}"${c.actionClauseId ? `, ${c.actionClauseId}` : ''})`,
-        `  full_guard: ${c.guardExpr}`,
-        `  phase1_vars: ${c.phase1Vars?.length ? c.phase1Vars.join(', ') : '(trigger condition met)'}`,
-        `  phase2_vars: ${c.phase2Vars?.join(', ') || '(effects)'}`,
-        `  intervening_actions: ${c.interveningActions.join(', ')}`,
-        `  effect_of_splitting: splitting into pending + commit lets [${c.interveningActions.join(', ')}] happen in between and breaks proven invariant(s): ${invs}`,
-      ].join('\n');
+      return [head[0], '  kind: atomic_fold', head[1], head[2], `  phase1_vars: ${c.phase1Vars?.length ? c.phase1Vars.join(', ') : '(trigger condition met)'}`, `  phase2_vars: ${c.phase2Vars?.join(', ') || '(effects)'}`, `  intervening_actions: ${c.interveningActions.join(', ')}`, `  effect_of_splitting: splitting into pending + commit lets [${c.interveningActions.join(', ')}] happen in between and breaks proven invariant(s): ${invs}`].join('\n');
     }
-    return [
-      `candidate_id: ${c.candidateId}`,
-      `  kind: guard_drop${c.multiSite ? ' (multi-site across: ' + c.actionIds.join(', ') + ')' : ''}`,
-      `  action: ${c.actionId} ("${c.actionLabel}"${c.actionClauseId ? `, ${c.actionClauseId}` : ''})`,
-      `  full_guard: ${c.guardExpr}`,
-      `  dropped_conjunct: ${c.droppedConjunct}`,
-      `  effect_of_dropping: breaks proven invariant(s): ${invs}`,
-    ].join('\n');
+    return [head[0], `  kind: guard_drop${c.multiSite ? ` (multi-site across: ${c.actionIds.join(', ')})` : ''}`, head[1], head[2], `  dropped_conjunct: ${c.droppedConjunct}`, `  effect_of_dropping: breaks proven invariant(s): ${invs}`].join('\n');
   }).join('\n\n');
-  return [
-    `<spec>\n${spec}\n</spec>`,
-    `<clauses>\n${clauses}\n</clauses>`,
-    `<variables>\n${vars}\n</variables>`,
-    `<existing_names>${existing}</existing_names>`,
-    `<sensitive_items>\n${items}\n</sensitive_items>`,
-    'For each candidate_id, judge whether it is "explicitly_mandated" (with a verbatim supporting_quote from <spec>), "physically_absurd", or "unstated_open".',
-  ].join('\n\n');
+  return [`<spec>\n${spec}\n</spec>`, `<clauses>\n${clauses}\n</clauses>`, `<variables>\n${vars}\n</variables>`, `<existing_names>${existing}</existing_names>`, `<sensitive_items>\n${items}\n</sensitive_items>`, 'For each candidate_id, judge whether it is "explicitly_mandated" (with a verbatim supporting_quote from <spec>), "physically_absurd", or "unstated_open".'].join('\n\n');
 }
-
-// ---------------------------------------------------------------------------
-// Back-translation (fresh context: sees the formulas, never the source text)
-// ---------------------------------------------------------------------------
 
 export const BACKTRANSLATE_SCHEMA = requiredObject({ items: arrayOf(requiredObject({ ref: str, english: str })) });
 
@@ -265,23 +197,15 @@ You are given the variables, constants and yes/no assumptions of a small state m
 
 ${DSL}`;
 
-function resolvedInitOf(ir: IR, v: IR['vars'][number]) {
-  if (!isInitExpr(v)) return v.init;
-  const pVals: Record<string, number | boolean> = Object.create(null);
-  for (const p of ir.params) pVals[p.name] = p.value;
-  const ev = evalVarInit(v, pVals);
-  return ev.ok ? ev.value : v.init;
-}
-
 function describeVars(ir: IR) {
-  return ir.vars.map((v) => {
+  const inits = resolvedInits(ir);
+  return ir.vars.map((v, i) => {
     const type = v.type === 'int' ? `whole number ${v.min}..${v.max}` : v.type === 'bool' ? 'true/false' : `one of ${v.values.map((x) => `'${x}'`).join(', ')}`;
-    const init = isInitExpr(v) ? `${v.init} (= ${resolvedInitOf(ir, v)})` : typeof v.init === 'string' ? `'${v.init}'` : v.init;
+    const init = isInitExpr(v) ? `${v.init} (= ${inits[i]})` : typeof v.init === 'string' ? `'${v.init}'` : v.init;
     return `- ${v.name}: ${type}, starts at ${init}`;
   }).join('\n');
 }
 
-/** Formal content only: no clause text, no English labels written by the formaliser. */
 export function backtranslateUser(ir: IR) {
   const params = ir.params.map((p) => `- ${p.name} = ${formatValue(p.value, sanitizeUnit(p.unit))}`).join('\n') || '(none)';
   const assumptions = ir.assumptions.map((a) => `- ${a.id}: ${a.defaultState === 'unknown' ? 'not decided (could be true or false)' : a.defaultState === 'yes' ? 'true' : 'false'}`).join('\n') || '(none)';
@@ -292,10 +216,7 @@ export function backtranslateUser(ir: IR) {
 
 export const ROUNDTRIP_DIFF_SCHEMA = requiredObject({
   discrepancies: arrayOf(requiredObject({
-    ref: str,
-    kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant', 'invented_rule'] },
-    detail: str,
-    clause_id: str,
+    ref: str, kind: { type: 'string', enum: ['wrong_rule', 'missing_condition', 'hardcoded_ambiguity', 'wrong_invariant', 'invented_rule'] }, detail: str, clause_id: str,
   })),
 });
 
@@ -314,21 +235,11 @@ Do NOT flag stylistic paraphrasing, wording differences, harmless variable or ac
 
 Return {"discrepancies": []} when the back-translation is semantically faithful. Otherwise cite each item's ref (e.g. "action:x" or "invariant:y") and matching clause_id (or "" if none).`;
 
-export function roundTripDiffUser(
-  spec: string,
-  backtranslation: { ref: string; english: string }[],
-  unsupportedClauses: { clauseId: string; text: string; reason: string }[] = [],
-) {
+export function roundTripDiffUser(spec: string, backtranslation: { ref: string; english: string }[], unsupportedClauses: { clauseId: string; text: string; reason: string }[] = []) {
   const rendered = backtranslation.map((item) => `- [${item.ref}] ${item.english}`).join('\n');
-  const unsupported = unsupportedClauses.length
-    ? unsupportedClauses.map((u) => `- [${u.clauseId || 'unsupported'}] ${u.text}${u.reason ? ` — ${u.reason}` : ''}`).join('\n')
-    : '(none)';
+  const unsupported = unsupportedClauses.length ? unsupportedClauses.map((u) => `- [${u.clauseId || 'unsupported'}] ${u.text}${u.reason ? ` — ${u.reason}` : ''}`).join('\n') : '(none)';
   return `<spec>\n${spec}\n</spec>\n\n<unsupported_clauses>\n${unsupported}\n</unsupported_clauses>\n\n<backtranslation>\n${rendered}\n</backtranslation>\n\nReport only concrete semantic discrepancies between <spec> and <backtranslation>. Do not flag clauses already listed in <unsupported_clauses>.`;
 }
-
-// ---------------------------------------------------------------------------
-// Plain-Claude baseline
-// ---------------------------------------------------------------------------
 
 export const NAIVE_REVIEW_SYSTEM = `You are a Staff engineer reviewing a specification before the team implements it.
 
@@ -338,11 +249,7 @@ Be direct and specific. Under 250 words. Plain text, no headings. Do not rewrite
 
 export const NAIVE_VERDICT_SCHEMA = requiredObject({
   requirements: arrayOf(requiredObject({
-    id: str,
-    verdict: { type: 'string', enum: ['holds', 'violated', 'depends'] },
-    events: arrayOf(str),
-    depends_on: str,
-    explanation: str,
+    id: str, verdict: { type: 'string', enum: ['holds', 'violated', 'depends'] }, events: arrayOf(str), depends_on: str, explanation: str,
   })),
   unverifiable_rules: arrayOf(str),
 });
@@ -366,95 +273,57 @@ In "unverifiable_rules" quote verbatim the exact sentence(s) from the specificat
 
 Return one entry per requirement, with the requirement's id unchanged.`;
 
-/** The spec as plain English: what a reviewer would be handed. No formulas.
- *  Separates mechanism rules from pure requirement/guarantee clauses so a
- *  reviewer never mistakes a property being verified for an already-implemented guard. */
 export function specAsEnglish(ir: IR, { withEvents = false } = {}) {
-  const lines = [`${ir.title}`, '', 'Rules:'];
+  const lines = [ir.title, '', 'Rules:'];
   const clauseIds = new Set(ir.sourceClauses.map((c) => c.id));
-  const mechanismClauses = new Set<string>();
-  for (const g of [ir.vars, ir.params, ir.actions, ir.assumptions]) {
-    for (const item of g ?? []) if (item.clauseId) mechanismClauses.add(item.clauseId);
-  }
-  const invariantClauses = new Set((ir.invariants ?? []).map((v) => v.clauseId).filter(Boolean));
-  const unsupportedSet = new Set((ir.unsupportedClauses ?? []).map((u) => u.clauseId).filter(Boolean));
-  const isPureRequirementClause = (cid: string) => invariantClauses.has(cid) && !mechanismClauses.has(cid) && !unsupportedSet.has(cid);
+  const mechanism = new Set<string>();
+  for (const g of [ir.vars, ir.params, ir.actions, ir.assumptions]) for (const item of g ?? []) if (item.clauseId) mechanism.add(item.clauseId);
+  const invClauses = new Set((ir.invariants ?? []).map((v) => v.clauseId).filter(Boolean));
+  const unsupSet = new Set((ir.unsupportedClauses ?? []).map((u) => u.clauseId).filter(Boolean));
+  const isPureReq = (cid: string) => invClauses.has(cid) && !mechanism.has(cid) && !unsupSet.has(cid);
 
   for (const c of ir.sourceClauses) {
-    if (isPureRequirementClause(c.id)) continue;
+    if (isPureReq(c.id)) continue;
     lines.push(`${c.id}. ${renderClause(ir, c.text)}`);
     for (const a of ir.assumptions) {
       if (a.clauseId === c.id && a.defaultState !== 'unknown') lines.push(`    Clarification: ${a.defaultState === 'yes' ? a.yesLabel : a.noLabel}`);
     }
   }
-  const orphanResolved = ir.assumptions.filter((a) => a.defaultState !== 'unknown' && (!clauseIds.has(a.clauseId) || isPureRequirementClause(a.clauseId)));
-  if (orphanResolved.length) {
-    lines.push('', 'Further clarifications:');
-    for (const a of orphanResolved) lines.push(`- ${a.defaultState === 'yes' ? a.yesLabel : a.noLabel}`);
+  const orphan = ir.assumptions.filter((a) => a.defaultState !== 'unknown' && (!clauseIds.has(a.clauseId) || isPureReq(a.clauseId)));
+  if (orphan.length) {
+    lines.push('', 'Further clarifications:', ...orphan.map((a) => `- ${a.defaultState === 'yes' ? a.yesLabel : a.noLabel}`));
   }
-  if (Number.isInteger(ir.depth)) {
-    lines.push('', `Scope: consider sequences of up to ${ir.depth} events starting from the initial state.`);
-  }
+  if (Number.isInteger(ir.depth)) lines.push('', `Scope: consider sequences of up to ${ir.depth} events starting from the initial state.`);
   lines.push('', 'Requirements:', '(Properties to verify — do not assume these are already enforced by unlisted guards.)');
   for (const v of ir.invariants) {
     const clause = v.clauseId ? ir.sourceClauses.find((c) => c.id === v.clauseId) : null;
-    const extra = clause && isPureRequirementClause(clause.id) ? ` [${clause.id}: ${renderClause(ir, clause.text)}]` : '';
-    lines.push(`${v.id}: ${v.english}${extra}`);
+    lines.push(`${v.id}: ${v.english}${clause && isPureReq(clause.id) ? ` [${clause.id}: ${renderClause(ir, clause.text)}]` : ''}`);
   }
   if (withEvents) {
-    if (ir.vars?.length) {
-      lines.push('', 'Initial state:');
-      for (const v of ir.vars) lines.push(`- ${v.label || v.name}: ${formatValue(resolvedInitOf(ir, v), v.unit)}`);
-    }
-    lines.push('', 'Events that can happen (id: meaning):');
-    for (const a of ir.actions) lines.push(`${a.id}: ${a.label}${a.description ? `. ${a.description}` : ''}`);
+    const inits = resolvedInits(ir);
+    if (ir.vars?.length) lines.push('', 'Initial state:', ...ir.vars.map((v, i) => `- ${v.label || v.name}: ${formatValue(inits[i], v.unit)}`));
+    lines.push('', 'Events that can happen (id: meaning):', ...ir.actions.map((a) => `${a.id}: ${a.label}${a.description ? `. ${a.description}` : ''}`));
   }
   return lines.join('\n');
 }
 
 export type FairRequirement = string | { id: string; text?: string };
 
-/**
- * Apples-to-apples Plain Claude verdict prompt for live eval: hands Plain Claude
- * the exact same raw English prose (`spec`) that Claude Proof receives, plus ONLY
- * the requirement IDs (optionally paired with their verbatim clause text already
- * present in `spec`) and bare event IDs needed for structured JSON scoring
- * (no Initial state variable dump, no oracle Scope depth hint, no action descriptions).
- */
 export function fairVerdictPrompt(spec: string, requirements: FairRequirement[], eventIds: string[]) {
-  const reqLines = requirements.map((r) => {
-    if (typeof r === 'string') return `- ${r}`;
-    const text = r.text?.trim();
-    return text ? `- ${r.id}: ${text}` : `- ${r.id}`;
-  });
+  const reqLines = requirements.map((r) => (typeof r === 'string' ? `- ${r}` : r.text?.trim() ? `- ${r.id}: ${r.text.trim()}` : `- ${r.id}`));
   return [
-    spec.trim(),
-    '',
-    'Requirement IDs to evaluate (return one entry per ID):',
-    ...reqLines,
-    '',
-    'Event IDs for counterexample sequences (use only these IDs in "events"):',
-    ...eventIds.map((id) => `- ${id}`),
-    '',
+    spec.trim(), '', 'Requirement IDs to evaluate (return one entry per ID):', ...reqLines, '',
+    'Event IDs for counterexample sequences (use only these IDs in "events"):', ...eventIds.map((id) => `- ${id}`), '',
     'For "unverifiable_rules", quote any out-of-scope rule sentence verbatim from the specification above (leave [] if every rule can be checked).',
   ].join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// Repair proposals
-// ---------------------------------------------------------------------------
-
 export const PROPOSE_FIX_SCHEMA = requiredObject({
   proposals: arrayOf(requiredObject({
-    label: str,
-    english: str,
+    label: str, english: str,
     edits: arrayOf(requiredObject({
       kind: { type: 'string', enum: ['guard', 'effect', 'param', 'assumption'] },
-      target: str,
-      var: str,
-      expr: str,
-      value: str,
-      english: str,
+      target: str, var: str, expr: str, value: str, english: str,
     })),
   })),
 });
@@ -479,14 +348,15 @@ Rules for a good repair:
 ${DSL}`;
 
 export function proposeFixUser(ir: IR, result: Pick<CheckedModel, 'invariants'>) {
-  const lines = [specAsEnglish(ir), '', 'Formal model', '', 'Variables:', describeVars(ir), '', 'Parameters:'];
-  for (const p of ir.params) lines.push(`- ${p.name} = ${p.value}${p.type === 'int' ? ` (allowed ${p.min}..${p.max})` : ''}: ${p.label}`);
-  lines.push('', 'Assumptions:');
-  for (const a of ir.assumptions) lines.push(`- ${a.id} = ${a.defaultState}: ${a.question}`);
-  lines.push('', 'Actions:');
+  const lines = [
+    specAsEnglish(ir), '', 'Formal model', '', 'Variables:', describeVars(ir), '', 'Parameters:',
+    ...ir.params.map((p) => `- ${p.name} = ${p.value}${p.type === 'int' ? ` (allowed ${p.min}..${p.max})` : ''}: ${p.label}`),
+    '', 'Assumptions:',
+    ...ir.assumptions.map((a) => `- ${a.id} = ${a.defaultState}: ${a.question}`),
+    '', 'Actions:',
+  ];
   for (const a of ir.actions) {
-    lines.push(`- ${a.id} (${a.label})`, `    guard: ${a.guardExpr}`);
-    for (const e of a.effects) lines.push(`    effect: ${e.var} := ${e.expr}`);
+    lines.push(`- ${a.id} (${a.label})`, `    guard: ${a.guardExpr}`, ...a.effects.map((e) => `    effect: ${e.var} := ${e.expr}`));
   }
   lines.push('', 'Invariants and verdicts:');
   for (const v of result.invariants) {

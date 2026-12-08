@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// Claude Proof — local server.
-//
-//   npm start            http://127.0.0.1:3000
-//   PORT=8080 HOST=0.0.0.0 npm start
-//
-// Serves the compiled front end and shared engine modules from dist/, along
-// with the same /api/* handlers that are deployed
-// as serverless functions. The Anthropic key is read from the environment here
-// and never leaves the server.
-
 import http from 'node:http';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-
 import specs from '../api/specs.ts';
 import status from '../api/status.ts';
 import formalize from '../api/formalize.ts';
@@ -25,94 +14,70 @@ import { demoCookieHeader, sendJson } from './lib/http.ts';
 import { isLive, modelName } from './lib/claude.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PUBLIC_DIR = path.join(ROOT, 'dist');
-const SHARED_DIR = path.join(PUBLIC_DIR, 'shared');
-
+const PUBLIC_DIR = path.join(ROOT, 'dist'), SHARED_DIR = path.join(PUBLIC_DIR, 'shared');
 const API: Record<string, typeof specs> = {
-  '/api/specs': specs,
-  '/api/status': status,
-  '/api/formalize': formalize,
-  '/api/backtranslate': backtranslate,
-  '/api/naive-check': naiveCheck,
-  '/api/propose-fix': proposeFix,
+  '/api/specs': specs, '/api/status': status, '/api/formalize': formalize,
+  '/api/backtranslate': backtranslate, '/api/naive-check': naiveCheck, '/api/propose-fix': proposeFix,
 };
-
 const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8',
 };
-
 export const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  'x-content-type-options': 'nosniff',
-  'referrer-policy': 'no-referrer',
-  'cross-origin-opener-policy': 'same-origin',
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-opener-policy': 'same-origin',
+};
+const sendText = (res: http.ServerResponse, code: number, text: string, extra: Record<string, string> = {}) => {
+  res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS, ...extra });
+  res.end(text);
 };
 
-/** Map a URL path onto a file inside one of the two served roots, or null. */
 export function resolveStatic(urlPath: string, { publicDir = PUBLIC_DIR, sharedDir = SHARED_DIR } = {}) {
-  let decoded;
-  try { decoded = decodeURIComponent(urlPath); } catch { return null; }
-  if (decoded.includes('\0')) return null;
-  let base = publicDir;
-  let rel = decoded;
-  if (decoded === '/shared' || decoded.startsWith('/shared/')) {
-    base = sharedDir;
-    rel = decoded.slice('/shared'.length);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPath);
+  } catch {
+    return null;
   }
+  if (decoded.includes('\0')) return null;
+  const isShared = decoded === '/shared' || decoded.startsWith('/shared/');
+  const base = isShared ? sharedDir : publicDir;
+  let rel = isShared ? decoded.slice('/shared'.length) : decoded;
   if (rel === '' || rel.endsWith('/')) rel += 'index.html';
   const file = path.resolve(base, `.${path.posix.normalize(`/${rel}`)}`);
-  if (file !== base && !file.startsWith(base + path.sep)) return null;
-  // No dotfiles inside the served root, and only known file types.
   const relFromBase = path.relative(base, file);
-  if (!relFromBase || relFromBase.startsWith('..') || relFromBase.split(path.sep).some((part) => part.startsWith('.'))) return null;
-  if (!MIME[path.extname(file)]) return null;
-  return file;
+  if ((file !== base && !file.startsWith(base + path.sep)) || !relFromBase || relFromBase.startsWith('..') || relFromBase.split(path.sep).some((p) => p.startsWith('.'))) return null;
+  return MIME[path.extname(file)] ? file : null;
 }
 
 async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, urlPath: string) {
-  const file = resolveStatic(urlPath);
-  const notFound = () => {
-    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
-    res.end('Not found');
-  };
-  if (!file) return notFound();
-  let info;
-  try { info = await stat(file); } catch { return notFound(); }
-  if (!info.isFile()) return notFound();
+  const file = resolveStatic(urlPath), info = file ? await stat(file).catch(() => null) : null;
+  if (!file || !info?.isFile()) return sendText(res, 404, 'Not found');
   const demoCookie = req.method === 'GET' ? demoCookieHeader(req) : null;
   res.writeHead(200, {
-    'content-type': MIME[path.extname(file)],
-    'content-length': info.size,
-    'cache-control': 'no-cache',
-    ...(demoCookie ? { 'set-cookie': demoCookie } : {}),
-    ...SECURITY_HEADERS,
+    'content-type': MIME[path.extname(file)], 'content-length': info.size, 'cache-control': 'no-cache',
+    ...(demoCookie ? { 'set-cookie': demoCookie } : {}), ...SECURITY_HEADERS,
   });
-  if (req.method === 'HEAD') { res.end(); return undefined; }
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   createReadStream(file).on('error', () => res.destroy()).pipe(res);
-  return undefined;
 }
 
 export function createServer() {
   return http.createServer((req, res) => {
-    let url;
+    let url: URL;
     try {
       url = new URL(req.url ?? '/', 'http://localhost');
     } catch {
-      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
-      res.end('Bad request');
-      return;
+      return sendText(res, 400, 'Bad request');
     }
     if (url.pathname.startsWith('/api/')) {
       const handler = API[url.pathname.replace(/\/+$/, '')];
-      if (!handler) { sendJson(res, 404, { error: 'not_found', message: `No such endpoint: ${url.pathname}` }); return; }
+      if (!handler) return sendJson(res, 404, { error: 'not_found', message: `No such endpoint: ${url.pathname}` });
       Promise.resolve(handler(req, res)).catch((err) => {
         console.error('[claude-proof] api handler error:', err);
         if (!res.headersSent) sendJson(res, 500, { error: 'internal_error', message: 'Unexpected server error.' });
@@ -120,24 +85,22 @@ export function createServer() {
       });
       return;
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
-      res.end('Method not allowed');
-      return;
-    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'Method not allowed', { allow: 'GET, HEAD' });
     serveStatic(req, res, url.pathname).catch((err) => {
       console.error('[claude-proof] static error:', err);
-      if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
-      res.end('Server error');
+      if (!res.headersSent) sendText(res, 500, 'Server error');
+      else res.end();
     });
   });
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isMain) {
-  try { process.loadEnvFile?.(path.join(ROOT, '.env')); } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; }
-  const port = Number.parseInt(process.env.PORT ?? '', 10) || 3000;
-  const host = process.env.HOST || '127.0.0.1';
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  try {
+    process.loadEnvFile?.(path.join(ROOT, '.env'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  const port = Number.parseInt(process.env.PORT ?? '', 10) || 3000, host = process.env.HOST || '127.0.0.1';
   const server = createServer();
   server.on('error', (err) => {
     console.error('code' in err && err.code === 'EADDRINUSE' ? `Port ${port} is already in use. Set PORT to another value.` : err);
@@ -149,5 +112,5 @@ if (isMain) {
       ? `Live Claude features: ON (model ${modelName()})`
       : 'Live Claude features: OFF (ANTHROPIC_API_KEY is not set). Presets, model checking and code generation work without it.');
   });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => process.exit(0)));
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
 }

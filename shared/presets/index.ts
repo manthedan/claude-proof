@@ -1,7 +1,4 @@
 import type { IR, VerifyOptions } from '../types.ts';
-// All built-in presets, written purely in the shared IR. Nothing here is
-// special-cased anywhere else: the solver, canvas and code generator treat a
-// preset exactly like a spec compiled live from plain English.
 import { normalizeIR } from '../ir.ts';
 import payments from './payments.ts';
 import iam from './iam.ts';
@@ -24,11 +21,9 @@ export function getPreset(id: string): IR | null {
   return p ? JSON.parse(JSON.stringify(p)) : null;
 }
 
-/** The first suggested fix of a preset as solver overrides: its "fixed twin". */
 export function fixedOverrides(preset: IR) {
-  const fix = preset.suggestedFixes?.[0];
   const out: Required<Pick<VerifyOptions, 'params' | 'assumptions'>> = { params: {}, assumptions: {} };
-  for (const e of fix?.edits ?? []) {
+  for (const e of preset.suggestedFixes?.[0]?.edits ?? []) {
     if (e.kind === 'param') out.params[e.name] = e.value;
     if (e.kind === 'assumption') out.assumptions[e.id] = e.value;
   }

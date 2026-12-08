@@ -1,52 +1,310 @@
 export { CANVAS_MODES, isBackStale, isCompareStale } from './machines.ts';
 import {
-  activeIR, snapshot, S, changed, dispatchFix, stopPlaying, notifySpecMutated, recompute, emit,
-  fetchBack, dispatchCanvas, rerun, dispatchPage, refocus, prefillComposer, dispatchOverlay, syncFocus,
-} from './workspace-state.ts';
-import type { Reading } from '../shared/types.ts';
-import { LIMITS, renderClause } from '../shared/ir.ts';
-import { effectiveCanvasMode } from './machines.ts';
-export {
-  S, activeIR, activeResult, subscribe, emit, formalSig, configSig, backSig, specText, openAssumptions,
-  allSpecs, loadSpec, resetSpec, undo, uniqueId, removeCustom, addInvariant, stopPlaying, searchFix,
-  askClaudeFix, applyFix, refreshStatus, toggleBack, fetchBack, askPlain, setComposerMode,
-  setComposerText, setComposerJson, prefillComposer, applyComposerUpload, cancelFormalize, formalize,
-  loadIRJson, mergeCatalog, init,
-} from './workspace-state.ts';
+  canvasMachine, overlayMachine, pageMachine, composerMachine, serverStatusMachine, fixMachine,
+  backtranslateMachine, compareMachine, normalizeServerStatus, effectiveCanvasMode,
+} from './machines.ts';
+import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, Diagnostic } from '../shared/types.ts';
+import { PRESETS } from '../shared/presets/index.ts';
+import { findDistinguishingQuestion, replay, verify, proposeFix, applyEdits, describeEdit, isProvenSound } from '../shared/solver.ts';
+import { LIMITS, renderClause, cloneIR, normalizeIR, validateIR, formatValue } from '../shared/ir.ts';
+import { post, getStatus, getSpecs } from './api.ts';
+import { runGate, uncoveredSentences } from '../shared/gate.ts';
 
-// --- editing the configuration -----------------------------------------------------
+const STORE_KEY = 'claude-proof.custom.v1';
+const SESSION_ONLY = 'This browser could not save your specs (storage is full or blocked). They stay open in this tab only and will be gone after a reload.';
+
+let canvasState = canvasMachine.initial(), overlayState = overlayMachine.initial(), pageState = pageMachine.initial();
+let searchTimer: ReturnType<typeof setTimeout> | null = null, playTimer: ReturnType<typeof setInterval> | null = null;
+
+interface RevisionNote { kind: 'amended' | 'clarified'; clauseId: string; text: string; param?: string; assumptionId?: string; from?: string; to?: string; formal?: boolean }
+type Snapshot = { label: string; mergeKey: string | null; ir: IR; notes: RevisionNote[] };
+type Receipt = { assumptionId: string; label: string; clauseId: string; value: Reading; via: string; text: string; before: CheckedModel['counts']; after: CheckedModel['counts']; ms: number; states: number };
+type Compilation = { via?: string; model?: string; passes?: number; ms?: number; acceptedPass?: number; omitted?: string[]; abstained?: string[]; diagnostics?: Diagnostic[]; repairLog?: NonNullable<ReturnType<typeof composerMachine.initial>['log']> };
+type WorkspaceRecord = { id: string; title: string; domain?: string; ir: IR; provenance?: Provenance | null; sourceText?: string; meta?: Compilation | null };
+type Repair = NonNullable<ReturnType<typeof fixMachine.initial>['fix']>;
+
+export const S = {
+  live: serverStatusMachine.initial(),
+  catalog: PRESETS.map((ir): WorkspaceRecord => ({ id: ir.id, title: ir.title, domain: ir.domain, ir, provenance: { kind: 'reference_fixture' } })),
+  custom: [] as WorkspaceRecord[], specsWritable: false,
+  storage: { ok: true, message: null as string | null, skipped: 0 },
+  specId: null as string | null, origin: 'preset', provenance: null as Provenance | null,
+  base: null as IR | null, ir: null as IR | null, compiled: null as Compilation | null,
+  result: null as CheckResult | null, question: null as ReturnType<typeof findDistinguishingQuestion>,
+  notes: [] as RevisionNote[], receipt: null as Receipt | null, undo: [] as Snapshot[],
+  sel: null as string | null, focus: null as string | null,
+  view: { source: canvasState.source, invId: canvasState.invId, path: canvasState.path, world: canvasState.world, step: canvasState.step },
+  run: null as ReturnType<typeof replay> | null, mode: canvasState.mode, playing: canvasState.playing, dockTab: canvasState.dockTab,
+  fix: null as ReturnType<typeof fixMachine.initial> | null,
+  back: backtranslateMachine.initial(), compare: compareMachine.initial(), composer: composerMachine.initial(),
+  overlay: null as string | null, handoffTab: overlayState.handoffTab, handoffView: overlayState.handoffView,
+  page: pageState.page, menu: pageState.menu, sheet: pageState.sheet, adding: pageState.adding,
+};
+
+const requireState = <T>(v: T | null | undefined, msg: string): T => {
+  if (!v) throw new Error(msg);
+  return v;
+};
+export const activeIR = () => requireState(S.ir, 'No specification is loaded.');
+export const activeResult = () => requireState(S.result?.ok ? S.result : null, 'No checked model is loaded.');
+
+const listeners = new Set<(scope: string) => void>();
+export const subscribe = (fn: (scope: string) => void) => listeners.add(fn);
+export const emit = (scope = 'all') => listeners.forEach((fn) => fn(scope));
+const emitIf = (changed: boolean, scope = 'all') => { if (changed) emit(scope); };
+
+export const formalSig = (ir: IR) => JSON.stringify([ir.actions.map((a) => [a.id, a.guardExpr, a.effects]), ir.invariants.map((v) => [v.id, v.expr])]);
+export const configSig = (ir: IR) => JSON.stringify([ir.params.map((p) => p.value), ir.assumptions.map((a) => a.defaultState), ir.depth, formalSig(ir)]);
+export const backSig = (ir: IR = activeIR(), specId = S.specId) => `${specId ?? ''}|${configSig(ir)}`;
+export const specText = (ir: IR) => ir.sourceClauses.map((c) => renderClause(ir, c.text)).join('\n');
+export const openAssumptions = () => activeIR().assumptions.filter((a) => a.defaultState === 'unknown');
+export const allSpecs = () => [
+  ...S.catalog.map((p) => ({ id: p.id, title: p.title, domain: p.domain, tagline: p.ir.tagline, origin: p.id.startsWith('custom_') ? 'saved' : 'preset' })),
+  ...S.custom.map((c) => ({ id: c.id, title: c.title, tagline: 'Your spec', group: 'custom', origin: 'custom' })),
+];
+
+function reqSlot(extra?: () => void) {
+  let id = 0, ctrl: AbortController | null = null;
+  return {
+    get id() { return id; },
+    set id(v: number) { id = v; },
+    attach(c: AbortController) { ctrl = c; },
+    release(c: AbortController) { if (ctrl === c) ctrl = null; },
+    abort() {
+      id++;
+      extra?.();
+      ctrl?.abort();
+      ctrl = null;
+    },
+    async post(url: string, body: unknown, scope = 'all') {
+      const c = (ctrl = new AbortController());
+      emit(scope);
+      const res = await post(url, body, { signal: c.signal });
+      if (ctrl === c) ctrl = null;
+      return { res, controller: c };
+    },
+  };
+}
+
+const backSlot = reqSlot(), plainSlot = reqSlot(), formalizeSlot = reqSlot();
+const fixSlot = reqSlot(() => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = null;
+});
+const stopPlayTimer = () => {
+  if (playTimer) clearInterval(playTimer);
+  playTimer = null;
+};
+const startPlayTimer = () => {
+  stopPlayTimer();
+  playTimer = setInterval(() => {
+    if (!S.run) {
+      dCanvas({ type: 'PLAY_STOP' });
+      return emit('canvas');
+    }
+    emitIf(dCanvas({ type: 'PLAY_TICK', maxStep: S.run.steps.length - 1 }).changed, 'canvas');
+  }, 950);
+};
+
+function runEffects(effects: { type: string }[], { deferFetchBack = false } = {}) {
+  let pendingFetchBack = false;
+  const fx: Record<string, () => void> = {
+    abortFix: () => fixSlot.abort(), abortBack: () => backSlot.abort(), abortPlain: () => plainSlot.abort(),
+    abortFormalize: () => formalizeSlot.abort(), stopPlayTimer, startPlayTimer,
+    fetchBack: () => { if (deferFetchBack) pendingFetchBack = true; else void fetchBack(); },
+    cancelFormalizeIfBusy: () => { if (S.composer.busy) dComposer({ type: 'CANCEL_FORMALIZE' }); },
+    clearComposerError: () => { dComposer({ type: 'CLEAR_ERROR' }); },
+  };
+  for (const { type } of effects) fx[type]?.();
+  return { pendingFetchBack };
+}
+
+const dispatcher = <St, Ev>(
+  machine: { step(state: St, event: Ev): { state: St; effects: { type: string }[]; changed: boolean } },
+  get: () => St, set: (next: St) => void,
+) => (event: Ev, opts?: { deferFetchBack?: boolean }) => {
+  const out = machine.step(get(), event);
+  set(out.state);
+  return { ...out, ...runEffects(out.effects, opts) };
+};
+
+const syncCanvas = () => {
+  const { source, invId, path, world, step, mode, playing, dockTab } = canvasState;
+  Object.assign(S, { view: { source, invId, path, world, step }, mode, playing, dockTab });
+};
+const dCanvas = dispatcher(canvasMachine, () => canvasState, (st) => {
+  canvasState = st;
+  syncCanvas();
+});
+const dFix = dispatcher(fixMachine, () => S.fix ?? fixMachine.initial(), (st) => { S.fix = st.status === 'idle' ? null : st; });
+const dBack = dispatcher(backtranslateMachine, () => S.back, (st) => { S.back = st; });
+const dCompare = dispatcher(compareMachine, () => S.compare, (st) => { S.compare = st; });
+const dComposer = dispatcher(composerMachine, () => S.composer, (st) => { S.composer = st; });
+const dOverlay = dispatcher(overlayMachine, () => overlayState, (st) => {
+  overlayState = st;
+  Object.assign(S, { overlay: st.kind === 'closed' ? null : st.kind, handoffTab: st.handoffTab, handoffView: st.handoffView });
+});
+const dPage = dispatcher(pageMachine, () => pageState, (st) => {
+  pageState = st;
+  Object.assign(S, { page: st.page, menu: st.menu, sheet: st.sheet, adding: st.adding });
+});
+
+const defaultWorld = () =>
+  Object.fromEntries(activeIR().assumptions.map((a) => [a.id, a.defaultState === 'yes' ? true : a.defaultState === 'no' ? false : a.lean !== false]));
+const refocus = () => dCanvas({
+  type: 'RECOMPUTE', result: S.result, question: S.question,
+  defaultWorld: S.result?.ok ? defaultWorld() : {}, openAssumptionIds: S.result?.ok ? openAssumptions().map((a) => a.id) : [],
+});
+const rerun = () => {
+  S.run = S.result?.ok ? replay(activeIR(), {}, S.view.world, S.view.path) : null;
+  if (S.run) dCanvas({ type: 'SYNC_RUN', run: S.run });
+};
+function syncFocus() {
+  const invs = S.result?.ok ? S.result.invariants : [];
+  const cur = invs.find((v) => v.id === S.focus) ?? invs.find((v) => v.status === 'broken') ?? invs.find((v) => v.status === 'ambiguous')
+    ?? invs.find((v) => v.status !== 'proven') ?? invs[0] ?? null;
+  S.focus = cur?.id ?? null;
+  if (cur?.counterexample && canvasState.source !== 'walk' && canvasState.invId !== cur.id) dCanvas({ type: 'FOCUS_INVARIANT', inv: cur });
+}
+function recompute() {
+  S.result = verify(S.ir);
+  S.question = S.result.ok ? findDistinguishingQuestion(activeIR(), {}, S.result) : null;
+  refocus();
+  syncFocus();
+  rerun();
+}
+function snapshot(label: string, mergeKey: string | null = null) {
+  if (mergeKey && S.undo.at(-1)?.mergeKey === mergeKey) return;
+  S.undo.push({ label, mergeKey, ir: cloneIR(activeIR()), notes: S.notes.map((n) => ({ ...n })) });
+  if (S.undo.length > 60) S.undo.shift();
+}
+function commitWithBack(pendingFetchBack: boolean, afterRecompute?: () => void) {
+  recompute();
+  afterRecompute?.();
+  emit();
+  if (pendingFetchBack) fetchBack();
+}
+function finishMutation({ invalidateFix = true, afterRecompute }: { invalidateFix?: boolean; afterRecompute?: () => void } = {}) {
+  if (invalidateFix) dFix({ type: 'INVALIDATE' });
+  S.receipt = null;
+  stopPlaying();
+  const sig = backSig(activeIR());
+  dCompare({ type: 'SPEC_CHANGED', currentSig: sig });
+  commitWithBack(dBack({ type: 'SPEC_CHANGED', currentSig: sig, live: Boolean(S.live.live) }, { deferFetchBack: true }).pendingFetchBack, afterRecompute);
+}
+
+export function loadSpec(id: string | null) {
+  const preset = S.catalog.find((p) => p.id === id), custom = S.custom.find((c) => c.id === id), source = preset?.ir ?? custom?.ir;
+  S.provenance = preset?.provenance ?? custom?.provenance ?? null;
+  if (!source) return;
+  dFix({ type: 'INVALIDATE' });
+  dCompare({ type: 'LOAD_SPEC' });
+  const { pendingFetchBack } = dBack({ type: 'LOAD_SPEC', live: Boolean(S.live.live) }, { deferFetchBack: true });
+  Object.assign(S, {
+    specId: id, origin: preset ? 'preset' : 'custom', compiled: preset?.meta ?? custom?.meta ?? null,
+    base: cloneIR(source), ir: cloneIR(source), notes: [], undo: [], receipt: null, sel: null, focus: null,
+  });
+  dPage({ type: 'LOAD_SPEC' });
+  dCanvas({ type: 'LOAD_SPEC', hasDiagram: Boolean(activeIR().diagram) });
+  commitWithBack(pendingFetchBack);
+}
+export const resetSpec = () => loadSpec(S.specId);
+export function undo() {
+  const snap = S.undo.pop();
+  if (!snap) return;
+  S.ir = snap.ir;
+  S.notes = snap.notes;
+  finishMutation();
+}
+
+function persistCustom() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(S.custom));
+    if (!S.storage.ok) {
+      S.storage = { ...S.storage, ok: true, message: null };
+      emit('notice');
+    }
+    return true;
+  } catch {
+    S.storage = { ...S.storage, ok: false, message: SESSION_ONLY };
+    emit('notice');
+    return false;
+  }
+}
+
+const tryValidIR = (entry: unknown, normalize = false): IR | null => {
+  try {
+    if (!entry || typeof entry !== 'object') return null;
+    const raw = (entry as { ir?: unknown }).ir;
+    const ir = normalize ? normalizeIR(raw) : raw;
+    return validateIR(ir).ok ? (ir as IR) : null;
+  } catch { return null; }
+};
+
+function restoreCustom() {
+  let raw: unknown;
+  try { raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null'); } catch { return; }
+  if (!Array.isArray(raw)) return;
+  let skipped = 0;
+  for (const item of raw) {
+    const ir = tryValidIR(item, true);
+    if (!ir) {
+      skipped++;
+      continue;
+    }
+    const meta = item.meta && typeof item.meta === 'object' ? item.meta : null;
+    const provenance = item.provenance && typeof item.provenance === 'object' ? item.provenance
+      : meta?.via === 'claude' ? { kind: 'live_generated' as const, model: meta.model, prompt: item.sourceText, passes: meta.passes } : null;
+    if (!S.catalog.some((p) => p.id === ir.id) && !S.custom.some((c) => c.id === ir.id)) {
+      S.custom.push({ id: ir.id, title: ir.title, ir, sourceText: String(item.sourceText ?? ''), meta, provenance });
+    }
+  }
+  if (skipped) {
+    S.storage = { ...S.storage, skipped, message: `${skipped} saved ${skipped === 1 ? 'spec' : 'specs'} in this browser could not be read and ${skipped === 1 ? 'was' : 'were'} skipped.` };
+    emit('notice');
+  }
+}
+
+export function uniqueId(baseId: string, taken: Set<string>, maxLen = 48) {
+  const base = String(baseId || 'custom_spec').slice(0, maxLen);
+  let id = base;
+  for (let n = 2; taken.has(id); n++) id = `${base.slice(0, Math.max(1, maxLen - `_${n}`.length))}_${n}`;
+  return id;
+}
+const assignWorkspaceId = (ir: { id: string }) =>
+  (ir.id = uniqueId(ir.id || 'custom_spec', new Set([...S.catalog, ...S.custom].map((r) => r.id)), 48));
+
+export function removeCustom(id: string) {
+  S.custom = S.custom.filter((c) => c.id !== id);
+  persistCustom();
+  if (S.specId === id) loadSpec(S.catalog[0].id);
+  else emit();
+}
+
 export function setParam(name: string, value: number | boolean, { merge = null }: { merge?: string | null } = {}) {
   const p = activeIR().params.find((x) => x.name === name);
-  if (!p || p.value === value) return;
-  if (p.type === 'int' && (typeof value !== 'number' || !Number.isInteger(value) || value < p.min || value > p.max)) return;
+  if (!p || p.value === value || (p.type === 'int' && (typeof value !== 'number' || !Number.isInteger(value) || value < p.min || value > p.max))) return;
   snapshot(`change ${p.label}`, merge);
   p.value = value;
   S.notes = S.notes.filter((n) => n.param !== name);
-  changed();
+  finishMutation();
 }
 
 export function setAssumption(id: string, value: Reading, via = 'card') {
   const a = activeIR().assumptions.find((x) => x.id === id);
-  if (!a || a.defaultState === value) return;
-  if (!S.result?.ok) return;
-  const before = { ...S.result.counts };
+  if (!a || a.defaultState === value || !S.result?.ok) return;
+  const before = { ...S.result.counts }, text = value === 'yes' ? a.yesLabel : a.noLabel;
   snapshot(`answer “${a.label}”`);
   a.defaultState = value;
   S.notes = S.notes.filter((n) => n.assumptionId !== id);
-  if (value !== 'unknown') {
-    S.notes.push({ kind: 'clarified', clauseId: a.clauseId, assumptionId: id, text: value === 'yes' ? a.yesLabel : a.noLabel });
-  }
-  dispatchFix({ type: 'INVALIDATE' });
-  stopPlaying();
-  const shouldRefetchBack = notifySpecMutated();
-  recompute();
-  S.receipt = value === 'unknown' ? null : {
-    assumptionId: id, label: a.label, clauseId: a.clauseId, value, via,
-    text: value === 'yes' ? a.yesLabel : a.noLabel,
-    before, after: { ...S.result.counts }, ms: S.result.ms, states: S.result.statesExplored,
-  };
-  emit();
-  if (shouldRefetchBack) fetchBack();
+  if (value !== 'unknown') S.notes.push({ kind: 'clarified', clauseId: a.clauseId, assumptionId: id, text });
+  finishMutation({
+    afterRecompute: () => {
+      if (value !== 'unknown' && S.result?.ok) {
+        S.receipt = { assumptionId: id, label: a.label, clauseId: a.clauseId, value, via, text, before, after: { ...S.result.counts }, ms: S.result.ms, states: S.result.statesExplored };
+      }
+    },
+  });
 }
 
 export function setDepth(depth: number) {
@@ -54,202 +312,336 @@ export function setDepth(depth: number) {
   if (d === activeIR().depth) return;
   snapshot('change search depth');
   activeIR().depth = d;
-  changed();
+  finishMutation();
+}
+
+export function addInvariant({ name, kind, expr }: Pick<InvariantDef, 'name' | 'kind' | 'expr'>) {
+  const base = (name || 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'custom';
+  const id = uniqueId(`custom_${base}`, new Set(activeIR().invariants.map((v) => v.id)), 48), candidate = cloneIR(activeIR());
+  candidate.invariants.push({ id, name: name || 'Custom guarantee', kind, english: name || 'Custom guarantee', clauseId: '', expr, custom: true });
+  const check = validateIR(candidate);
+  if (!check.ok) return { ok: false as const, errors: check.errors.map((e) => e.message) };
+  snapshot('add a guarantee');
+  S.ir = candidate;
+  canvasState = { ...canvasState, source: 'invariant', invId: id };
+  S.focus = id;
+  syncCanvas();
+  finishMutation();
+  return { ok: true as const, id };
 }
 
 export function removeInvariant(id: string) {
   if (!activeIR().invariants.some((v) => v.id === id && v.custom)) return;
   snapshot('remove a guarantee');
   activeIR().invariants = activeIR().invariants.filter((v) => v.id !== id);
-  changed();
+  finishMutation();
 }
 
-// --- canvas ---------------------------------------------------------------------
-/** Show one guarantee in the evidence column, with its own counterexample as the trace on screen. */
+const decorateFix = (fix: Repair, source: string) => ({
+  ...fix, source: fix.source ?? source,
+  english: fix.english || fix.changes.map((c) => c?.english).join(' '),
+  label: fix.label || (fix.edits.length === 1 ? 'One-edit repair' : `${fix.edits.length}-edit repair`),
+});
+
+export function searchFix() {
+  const reqId = fixSlot.id + 1, sig = backSig(activeIR());
+  if (!dFix({ type: 'START_SEARCH', reqId, sig, alreadyProven: isProvenSound(S.result) }).changed) return;
+  fixSlot.id = reqId;
+  emit();
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    if (reqId !== fixSlot.id || backSig(activeIR()) !== sig) return;
+    const out = proposeFix(activeIR(), {}, { maxMs: 5000 }), currentSig = backSig(activeIR());
+    emitIf(dFix(out.found
+      ? { type: 'RESOLVE_FOUND', reqId, currentSig, fix: decorateFix(out.fix, 'search'), alternatives: out.alternatives.map((f) => decorateFix(f, 'search')), tried: out.tried, ms: out.ms, rejected: [] }
+      : { type: 'RESOLVE_NONE', reqId, currentSig, reason: out.reason, tried: out.tried, ms: out.ms, rejected: [] }).changed);
+  }, 40);
+}
+
+export async function askClaudeFix() {
+  const reqId = fixSlot.id + 1, sig = backSig(activeIR());
+  if (!dFix({ type: 'START_CLAUDE', reqId, sig, alreadyProven: isProvenSound(S.result) }).changed) return;
+  fixSlot.id = reqId;
+  const { res } = await fixSlot.post('/api/propose-fix', { ir: S.ir });
+  if (res.aborted) return;
+  const currentSig = backSig(activeIR());
+  if (!res.ok) return emitIf(dFix({ type: 'FAIL', reqId, currentSig, message: res.message }).changed);
+  const d = res.data;
+  const verified = [d.fix, ...(d.alternatives ?? [])].filter(Boolean).filter((f) => {
+    try { return isProvenSound(verify(applyEdits(activeIR(), f.edits))); } catch { return false; }
+  });
+  emitIf(dFix(verified.length
+    ? { type: 'RESOLVE_FOUND', reqId, currentSig, fix: decorateFix(verified[0], 'claude'), alternatives: verified.slice(1).map((f) => decorateFix(f, 'claude')), proposals: d.proposals, rejected: d.rejected ?? [], model: d.model, ms: d.ms }
+    : { type: 'RESOLVE_NONE', reqId, currentSig, reason: d.reason, proposals: d.proposals ?? 0, rejected: d.rejected ?? [], model: d.model, ms: d.ms }).changed);
+}
+
+export function applyFix(fix: Repair) {
+  if (!S.result?.ok) return;
+  const before = { ...S.result.counts };
+  snapshot(`apply fix “${fix.label}”`);
+  for (const e of fix.edits) {
+    const c = describeEdit(activeIR(), e);
+    if (!c) continue;
+    if (e.kind === 'assumption') {
+      S.notes = S.notes.filter((n) => n.assumptionId !== e.id);
+      S.notes.push({ kind: 'clarified', clauseId: c.clauseId, assumptionId: e.id, text: c.english.replace(/^Clarify:\s*/, '') });
+    } else if (e.kind === 'param') {
+      const p = activeIR().params.find((x) => x.name === e.name);
+      if (!p) continue;
+      S.notes = S.notes.filter((n) => n.param !== e.name);
+      S.notes.push({ kind: 'amended', clauseId: c.clauseId, param: e.name, text: p.label, from: formatValue(p.value, p.unit), to: formatValue(e.value, p.unit) });
+    } else S.notes.push({ kind: 'amended', clauseId: c.clauseId, text: c.english, from: c.from, to: c.to, formal: true });
+  }
+  S.ir = applyEdits(activeIR(), fix.edits);
+  dCanvas({ type: 'BACK_TO_TRACE' });
+  finishMutation({
+    invalidateFix: false,
+    afterRecompute: () => { if (S.result?.ok) dFix({ type: 'APPLY', fix, before, after: { ...S.result.counts }, verdict: S.result.verdict }); },
+  });
+}
+export const discardFix = () => emitIf(dFix({ type: 'INVALIDATE' }).changed);
+
+export async function refreshStatus(demoToken: string | null = null) {
+  const st = await getStatus(demoToken);
+  S.live = serverStatusMachine.transition(normalizeServerStatus(S.live), {
+    type: 'RECEIVED', reachable: Boolean(st.reachable), live: Boolean(st.live), model: st.model ?? null, limits: st.limits ?? null,
+  });
+  const { pendingFetchBack } = dBack({ type: 'LIVE_CHANGED', live: S.live.live, currentSig: S.ir ? backSig(activeIR()) : null }, { deferFetchBack: true });
+  emit();
+  if (pendingFetchBack) fetchBack();
+}
+
+export function toggleBack() {
+  const { pendingFetchBack } = dBack({ type: 'TOGGLE', currentSig: backSig(activeIR()), live: Boolean(S.live.live) }, { deferFetchBack: true });
+  emit();
+  if (pendingFetchBack) fetchBack();
+}
+
+export async function fetchBack() {
+  backSlot.abort();
+  const reqId = backSlot.id, sig = backSig(activeIR());
+  dBack({ type: 'FETCH_START', reqId, sig, live: Boolean(S.live.live) });
+  if (!S.live.live) return emit();
+  const { res } = await backSlot.post('/api/backtranslate', { ir: S.ir });
+  if (res.aborted) return;
+  const currentSig = backSig(activeIR());
+  emitIf(dBack(res.ok
+    ? { type: 'FETCH_SUCCESS', reqId, sig, currentSig, items: res.data.items, missing: res.data.missing ?? [], model: res.data.model }
+    : { type: 'FETCH_ERROR', reqId, sig, currentSig, error: res.message }).changed);
+}
+
+export async function askPlain() {
+  const reqId = plainSlot.id + 1, sig = backSig(activeIR());
+  dCompare({ type: 'ASK_START', reqId, sig });
+  plainSlot.id = reqId;
+  const { res } = await plainSlot.post('/api/naive-check', { ir: S.ir, mode: 'review' }, 'overlay');
+  if (res.aborted) return;
+  const currentSig = backSig(activeIR());
+  emitIf(dCompare(res.ok
+    ? { type: 'ASK_SUCCESS', reqId, sig, currentSig, text: res.data.text, prompt: res.data.prompt, meta: { model: res.data.model, ms: res.data.ms, usage: res.data.usage, truncated: res.data.truncated } }
+    : { type: 'ASK_ERROR', reqId, sig, currentSig, error: res.message }).changed, 'overlay');
+}
+
+export const setComposerMode = (mode: string) => emitIf(dComposer({ type: 'SET_MODE', mode }).changed, 'overlay');
+export const setComposerText = (text: string, { emitChange = false } = {}) => emitIf(dComposer({ type: 'SET_TEXT', text }).changed && emitChange, 'overlay');
+export const setComposerJson = (json: string, { emitChange = false } = {}) => emitIf(dComposer({ type: 'SET_JSON', json }).changed && emitChange, 'overlay');
+export const prefillComposer = (patch: { mode?: string; text?: string; json?: string }) => emitIf(dComposer({ type: 'PREFILL', ...patch }).changed, 'overlay');
+export const cancelFormalize = () => emitIf(dComposer({ type: 'CANCEL_FORMALIZE' }).changed, 'overlay');
+export function applyComposerUpload({ text = null, error = null }: { text?: string | null; error?: string | null }) {
+  dComposer(error ? { type: 'UPLOAD_ERROR', error } : { type: 'UPLOAD_OK', text: text ?? '' });
+  emit('overlay');
+}
+
+export async function formalize(text: string) {
+  const spec = text.trim(), reqId = formalizeSlot.id + 1;
+  dComposer({ type: 'START_FORMALIZE', reqId, startedAt: Date.now() });
+  formalizeSlot.id = reqId;
+  const { res, controller } = await formalizeSlot.post('/api/formalize', { spec }, 'overlay');
+  if (reqId !== formalizeSlot.id) return;
+  if (res.ok && res.data?.ok) {
+    const d = res.data, ir = normalizeIR(d.ir), gate = runGate(ir, { sourceText: spec });
+    if (!gate.ok) {
+      dComposer({ type: 'FAIL_FORMALIZE', reqId, error: 'The server returned a model that does not pass the local gate. Nothing was loaded.', diagnostics: gate.diagnostics, log: null });
+      return emit('overlay');
+    }
+    const provenance: Provenance = {
+      kind: 'live_generated', prompt: spec, model: d.model, generatedAt: new Date().toISOString(), passes: d.passes, usage: d.usage,
+      faithfulnessAudit: d.faithfulnessProbe, ...(d.roundTripCheck ? { roundTripCheck: d.roundTripCheck } : {}), specTeeth: d.specTeeth,
+    };
+    const id = assignWorkspaceId(ir), record = { id, title: ir.title, domain: ir.domain, provenance, ir: ir as IR };
+    const meta = { model: d.model, passes: d.passes, acceptedPass: d.acceptedPass, repairLog: d.repairLog, abstained: d.abstained, omitted: uncoveredSentences(ir, spec), ms: d.ms, diagnostics: d.diagnostics, via: 'claude' };
+    let onServer = false;
+    if (S.specsWritable) {
+      dComposer({ type: 'ENTER_SAVING', reqId });
+      formalizeSlot.attach(controller);
+      const saved = await post('/api/specs', record, { signal: controller.signal });
+      onServer = saved.ok && saved.data?.persisted === 'disk';
+      if (reqId !== formalizeSlot.id) {
+        if (onServer) S.catalog.push({ ...record, meta });
+        return emit();
+      }
+      formalizeSlot.release(controller);
+    }
+    if (onServer) S.catalog.push({ ...record, meta });
+    else {
+      S.custom.push({ ...record, meta, sourceText: spec });
+      persistCustom();
+    }
+    dComposer({ type: 'COMPLETE_FORMALIZE', reqId });
+    dOverlay({ type: 'CLOSE' });
+    return loadSpec(id);
+  }
+  dComposer({ type: 'FAIL_FORMALIZE', reqId, error: res.aborted ? null : res.message, diagnostics: res.data?.diagnostics ?? null, log: res.data?.repairLog ?? null });
+  emit('overlay');
+}
+
+export function loadIRJson(text: string) {
+  if (S.composer.busy) return;
+  const fail = (error: string, diagnostics: Diagnostic[] | null = null) => {
+    dComposer({ type: 'LOAD_JSON_ERROR', error, diagnostics });
+    emit('overlay');
+  };
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { return fail(`Not valid JSON: ${e instanceof Error ? e.message : String(e)}`); }
+  const ir = normalizeIR(raw), gate = runGate(ir);
+  if (!gate.ok) return fail('This model does not pass the deterministic gate. Nothing was loaded.', gate.diagnostics);
+  if (!ir.id.startsWith('custom_')) ir.id = `custom_${ir.id}`.slice(0, 48);
+  const id = assignWorkspaceId(ir);
+  S.custom.push({ id, title: ir.title, ir: ir as IR, sourceText: specText(ir as IR), meta: { via: 'json', diagnostics: gate.diagnostics } });
+  persistCustom();
+  dComposer({ type: 'LOAD_JSON_OK' });
+  dOverlay({ type: 'CLOSE' });
+  loadSpec(id);
+}
+
+const syncLastStep = () => { if (S.run) dCanvas({ type: 'SET_STEP', step: S.run.steps.length - 1, maxStep: S.run.steps.length - 1 }); };
+const rerunCanvas = (ev: Parameters<typeof dCanvas>[0], jumpEnd = false) => {
+  dCanvas(ev);
+  rerun();
+  if (jumpEnd) syncLastStep();
+  emit('canvas');
+};
+
+export function stopPlaying() {
+  dCanvas({ type: 'PLAY_STOP' });
+  stopPlayTimer();
+}
+export const canvasMode = () => effectiveCanvasMode(S.mode, Boolean(S.ir?.diagram));
+export const stepBy = (d: number) => setStep(S.view.step + d);
+export const restartWalk = () => jumpTo([]);
+export const setStep = (i: number) => { if (S.run) emitIf(dCanvas({ type: 'SET_STEP', step: i, maxStep: S.run.steps.length - 1 }).changed, 'canvas'); };
+export const walk = (actionId: string) => rerunCanvas({ type: 'WALK', actionId });
+export const jumpTo = (path: string[]) => rerunCanvas({ type: 'JUMP_TO', path });
+export const setWorld = (id: string, value: boolean) => rerunCanvas({ type: 'SET_WORLD', id, value }, true);
+export const setMode = (mode: string) => emitIf(dCanvas({ type: 'SET_MODE', mode, hasDiagram: Boolean(S.ir?.diagram) }).changed, 'canvas');
+export function setDockTab(tab: string) {
+  const { changed } = dCanvas({ type: 'SET_DOCK_TAB', tab });
+  emitIf(changed, 'dock');
+  return changed;
+}
 export function selectGuarantee(id: string, { sheet = false } = {}) {
   const inv = S.result?.invariants.find((v) => v.id === id);
   if (!inv) return;
   S.focus = id;
   S.sel = null;
-  if (sheet) dispatchPage({ type: 'OPEN_SHEET' });
+  if (sheet) dPage({ type: 'OPEN_SHEET' });
   if (inv.counterexample) {
-    dispatchCanvas({ type: 'FOCUS_INVARIANT', inv });
+    dCanvas({ type: 'FOCUS_INVARIANT', inv });
     rerun();
   }
   emit('canvas');
 }
-
-/** Preview one reading of the open question: the evidence column plays it without locking anything. */
 export function previewReading(reading: string, { sheet = false } = {}) {
   const q = S.question;
   if (!q) return;
   const refocused = S.focus !== q.invariantId;
   S.focus = q.invariantId;
-  const opened = sheet && dispatchPage({ type: 'OPEN_SHEET' }).changed;
-  const { changed: moved } = dispatchCanvas({ type: 'SHOW_QUESTION_TRACE', question: q, reading });
+  const opened = sheet && dPage({ type: 'OPEN_SHEET' }).changed;
+  const { changed: moved } = dCanvas({ type: 'SHOW_QUESTION_TRACE', question: q, reading });
   if (moved) {
     rerun();
-    if (S.run) dispatchCanvas({ type: 'SET_STEP', step: S.run.steps.length - 1, maxStep: S.run.steps.length - 1 });
+    syncLastStep();
   }
-  if (moved || refocused || opened) emit('canvas');
+  emitIf(moved || refocused || opened, 'canvas');
 }
-
-export function setStep(i: number) {
-  if (!S.run) return;
-  const { changed: moved } = dispatchCanvas({ type: 'SET_STEP', step: i, maxStep: S.run.steps.length - 1 });
-  if (moved) emit('canvas');
-}
-export const stepBy = (d: number) => setStep(S.view.step + d);
-
 export function togglePlay() {
   if (S.playing) {
-    dispatchCanvas({ type: 'PLAY_STOP' });
-    emit('canvas');
-    return;
+    dCanvas({ type: 'PLAY_STOP' });
+    return emit('canvas');
   }
-  if (!S.run || S.run.steps.length < 2) return;
-  const { changed: started } = dispatchCanvas({ type: 'PLAY_START', maxStep: S.run.steps.length - 1 });
-  if (started) emit('canvas');
+  if (S.run && S.run.steps.length >= 2) emitIf(dCanvas({ type: 'PLAY_START', maxStep: S.run.steps.length - 1 }).changed, 'canvas');
 }
-
-/** Take an action from the step currently shown, discarding any later steps. */
-export function walk(actionId: string) {
-  dispatchCanvas({ type: 'WALK', actionId });
-  rerun();
-  emit('canvas');
-}
-
-export function jumpTo(path: string[]) {
-  dispatchCanvas({ type: 'JUMP_TO', path });
-  rerun();
-  emit('canvas');
-}
-
-export function restartWalk() { jumpTo([]); }
-
-/** The canvas mode on screen: a spec without a diagram has no system map to draw, so it falls back to the trace. */
-export const canvasMode = () => effectiveCanvasMode(S.mode, Boolean(S.ir?.diagram));
-
-/** Switch between the system map, the trace on its own and the whole explored graph. */
-export function setMode(mode: string) {
-  const { changed: moved } = dispatchCanvas({ type: 'SET_MODE', mode, hasDiagram: Boolean(S.ir?.diagram) });
-  if (moved) emit('canvas');
-}
-
-/** Switch between State diff and Walk manually in the dock under the scrubber. */
-export function setDockTab(tab: string) {
-  const { changed: moved } = dispatchCanvas({ type: 'SET_DOCK_TAB', tab });
-  if (moved) emit('dock');
-  return moved;
-}
-
-/** Open the whole explored graph on one step of the trace: that is where its branches are drawn. */
 export function showBranches(step: number) {
   if (!S.run) return;
-  dispatchCanvas({ type: 'SHOW_BRANCHES', step, maxStep: S.run.steps.length - 1 });
+  dCanvas({ type: 'SHOW_BRANCHES', step, maxStep: S.run.steps.length - 1 });
   emit('canvas');
 }
-
 export function backToTrace() {
-  dispatchCanvas({ type: 'BACK_TO_TRACE' });
+  dCanvas({ type: 'BACK_TO_TRACE' });
   refocus();
   rerun();
   emit('canvas');
 }
-
-export function setWorld(id: string, value: boolean) {
-  dispatchCanvas({ type: 'SET_WORLD', id, value });
+function restoreSelectedTrace() {
+  if (S.view.source !== 'walk' || !S.result?.ok) return;
+  dCanvas({ type: 'BACK_TO_TRACE' });
+  refocus();
+  syncFocus();
   rerun();
-  if (S.run) {
-    dispatchCanvas({ type: 'SET_STEP', step: S.run.steps.length - 1, maxStep: S.run.steps.length - 1 });
-  }
-  emit('canvas');
 }
-
-/**
- * Rewrite the rules: the New spec sheet opens holding the current sentences. Nothing about the
- * spec on screen changes until a new one has been drafted and checked; cancelling leaves it as it is.
- */
 export function editRules() {
   const ir = activeIR();
-  const text = ir.sourceClauses.map(clause => renderClause(ir, clause.text).trim()).filter(Boolean).join('\n');
-  prefillComposer({ mode: 'english', text });
+  prefillComposer({ mode: 'english', text: ir.sourceClauses.map((c) => renderClause(ir, c.text).trim()).filter(Boolean).join('\n') });
   openOverlay('composer');
 }
-
-function restoreSelectedTrace() {
-  if (S.view.source === 'walk' && S.result?.ok) {
-    dispatchCanvas({ type: 'BACK_TO_TRACE' });
-    refocus();
-    syncFocus();
-    rerun();
-  }
-}
-
-/** Go to the sentence a rule came from: the Spec page, with that clause marked for the document to show. */
 export function jumpToClause(clauseId: string) {
   S.sel = clauseId;
-  dispatchOverlay({ type: 'CLOSE' });
-  dispatchPage({ type: 'GO', page: 'spec' });
+  dOverlay({ type: 'CLOSE' });
+  dPage({ type: 'GO', page: 'spec' });
   restoreSelectedTrace();
   emit();
 }
-
-// --- pages, menus, sheet -------------------------------------------------------------
-
-/** Go to a subpage. Leaving the Diagram mid-walk puts the selected guarantee's own trace back on screen. */
 export function setPage(page: string) {
-  const { changed: closedOverlay } = dispatchOverlay({ type: 'CLOSE' });
-  const { changed: moved } = dispatchPage({ type: 'GO', page });
-  if (!moved && !closedOverlay) return;
+  const closedOverlay = dOverlay({ type: 'CLOSE' }).changed;
+  if (!dPage({ type: 'GO', page }).changed && !closedOverlay) return;
   if (S.page === 'spec') restoreSelectedTrace();
   emit();
 }
-
-export function toggleMenu(menu: string) {
-  if (dispatchPage({ type: 'TOGGLE_MENU', menu }).changed) emit('top');
-}
-
-export function closeMenu() {
-  if (dispatchPage({ type: 'CLOSE_MENU' }).changed) emit('top');
-}
-
-export function closeSheet() {
-  if (dispatchPage({ type: 'CLOSE_SHEET' }).changed) emit('sheet');
-}
-
-/** Open or close the form for a guarantee of the reader's own, at the end of the Guarantees. */
+export const toggleMenu = (menu: string) => emitIf(dPage({ type: 'TOGGLE_MENU', menu }).changed, 'top');
+export const closeMenu = () => emitIf(dPage({ type: 'CLOSE_MENU' }).changed, 'top');
+export const closeSheet = () => emitIf(dPage({ type: 'CLOSE_SHEET' }).changed, 'sheet');
 export function setAdding(open: boolean) {
-  dispatchOverlay({ type: 'CLOSE' });
-  dispatchPage({ type: 'GO', page: 'spec' });
-  dispatchPage({ type: 'SET_ADDING', open });
+  dOverlay({ type: 'CLOSE' });
+  dPage({ type: 'GO', page: 'spec' });
+  dPage({ type: 'SET_ADDING', open });
   emit();
 }
-
-/** Drop a proposed fix without applying it. */
-export function discardFix() {
-  if (dispatchFix({ type: 'INVALIDATE' }).changed) emit();
-}
-
-// --- overlays ----------------------------------------------------------------------
 export function openOverlay(name: string) {
-  dispatchPage({ type: 'CLOSE_MENU' });
-  dispatchPage({ type: 'CLOSE_SHEET' });
-  const { changed: opened } = dispatchOverlay({ type: 'OPEN', name });
-  if (opened || S.overlay === name) emit('overlay');
+  dPage({ type: 'CLOSE_MENU' });
+  dPage({ type: 'CLOSE_SHEET' });
+  emitIf(dOverlay({ type: 'OPEN', name }).changed || S.overlay === name, 'overlay');
+}
+export const closeOverlay = () => emitIf(dOverlay({ type: 'CLOSE' }).changed, 'overlay');
+export const setHandoffTab = (tab: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_TAB', tab }).changed, 'overlay');
+export const setHandoffView = (view: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_VIEW', view }).changed, 'overlay');
+
+export function mergeCatalog(builtIn: WorkspaceRecord[], records: unknown) {
+  const byId = new Map(builtIn.map((r) => [r.id, r])), order: string[] = [];
+  for (const r of Array.isArray(records) ? records : []) {
+    try {
+      if (!r || typeof r.id !== 'string' || !tryValidIR(r)) continue;
+      if (!order.includes(r.id)) order.push(r.id);
+      byId.set(r.id, r);
+    } catch { continue; }
+  }
+  return [...order, ...builtIn.map((r) => r.id).filter((id) => !order.includes(id))].map((id) => byId.get(id)!);
 }
 
-export function closeOverlay() {
-  const { changed: closed } = dispatchOverlay({ type: 'CLOSE' });
-  if (closed) emit('overlay');
-}
-
-export function setHandoffTab(tab: string) {
-  const { changed: updated } = dispatchOverlay({ type: 'SET_HANDOFF_TAB', tab });
-  if (updated) emit('overlay');
-}
-
-export function setHandoffView(view: string) {
-  const { changed: updated } = dispatchOverlay({ type: 'SET_HANDOFF_VIEW', view });
-  if (updated) emit('overlay');
+export async function init(demoToken: string | null = null) {
+  const { specs, writable } = await getSpecs();
+  S.specsWritable = writable === true;
+  S.catalog = mergeCatalog(S.catalog, specs);
+  restoreCustom();
+  loadSpec(S.catalog[0].id);
+  refreshStatus(demoToken);
 }

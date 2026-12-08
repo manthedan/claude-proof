@@ -1,80 +1,56 @@
-import type { InvariantVerdict, VarDef, Value } from '../shared/types.ts';
-// The evidence column of the Spec page: the one selected guarantee, what was found about it, and
-// (where it can fail) the shortest way there as a numbered story to step through.
-import { requiredElement, h, fill, $, plural } from './dom.ts';
-import { narrate } from '../shared/solver.ts';
-import { LIMITS, formatValue } from '../shared/ir.ts';
+// Evidence column of the Spec page: selected guarantee status, trace story, and proposed repairs.
+import type { InvariantVerdict } from '../shared/types.ts';
+import { requiredElement, h, btn, lk, fill, $, heldId, focusId, plural } from './dom.ts';
+import { isProvenSound, narrate } from '../shared/solver.ts';
+import { LIMITS } from '../shared/ir.ts';
 import {
-  activeIR, activeResult, S, setStep, stepBy, togglePlay, setDepth, setPage, closeSheet, searchFix, askClaudeFix, applyFix, discardFix, undo, setAssumption,
+  activeIR, activeResult, S, setStep, stepBy, togglePlay, setDepth, setPage, closeSheet,
+  searchFix, askClaudeFix, applyFix, discardFix, undo, setAssumption,
 } from './state.ts';
-import { readable } from './words.ts';
+import { readable, spaced, shown } from './words.ts';
 import { blame } from './blame.ts';
 
-const words = (text: string) => String(text).replace(/_+/g, ' ').trim();
-const shown = (value: Value, unit?: string) => words(formatValue(value, unit));
+const onScreen = (v: InvariantVerdict) => Boolean(S.run && S.view.source !== 'walk' && S.view.invId === v.id);
 
-/** The values a failing state fails through, in the spec's own names; `off` marks the forbidden one. */
 function failingFacts(v: InvariantVerdict, steps: NonNullable<typeof S.run>['steps'], world: Record<string, boolean>) {
-  const last = steps[steps.length - 1];
+  const last = steps.at(-1);
   if (!last) return [];
-  const prev = steps.length > 1 ? steps[steps.length - 2].state : null;
-  const { through, offending } = blame(v, last, prev, world);
-  const changed = last.changed ?? [];
+  const prev = steps.length > 1 ? steps.at(-2)!.state : null, { through, offending } = blame(v, last, prev, world);
   const read = activeIR().vars.filter((x) => through.has(x.name));
-  const pool = read.length ? read : activeIR().vars.filter((x) => changed.includes(x.name));
-  const ordered = [...pool.filter((x) => offending.has(x.name)), ...pool.filter((x) => !offending.has(x.name))];
-  return ordered.slice(0, 3).map((x: VarDef) => ({
-    label: x.label ?? words(x.name),
+  const pool = read.length ? read : activeIR().vars.filter((x) => (last.changed ?? []).includes(x.name));
+  return [...pool.filter((x) => offending.has(x.name)), ...pool.filter((x) => !offending.has(x.name))].slice(0, 3).map((x) => ({
+    label: x.label ?? spaced(x.name),
     value: v.kind === 'step' && prev && prev[x.name] !== last.state[x.name] ? `${shown(prev[x.name], x.unit)} → ${shown(last.state[x.name], x.unit)}` : shown(last.state[x.name], x.unit),
     off: offending.has(x.name),
   }));
 }
 
-/** Whether the trace on screen belongs to this guarantee (its counterexample, or a reading being previewed). */
-const onScreen = (v: InvariantVerdict) => Boolean(S.run && S.view.source !== 'walk' && S.view.invId === v.id);
-
 function statusLine(v: InvariantVerdict) {
-  const r = activeResult();
-  const n = v.counterexample ? v.counterexample.steps.length - 1 : 0;
-  if (v.status === 'broken') return n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start';
-  if (v.status === 'ambiguous') return 'Depends on open question';
-  if (v.status === 'error') return 'Could not be evaluated';
-  if (v.status === 'incomplete') return v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end';
-  if (v.status === 'bounded') return v.brokenIn ? `Broken in some readings; the rest checked ${plural(r.depth, 'step')} deep` : `Checked ${plural(r.depth, 'step')} deep`;
-  return 'Holds across every reachable state';
-}
-
-/** Which reading the trace on screen is played under, when the guarantee turns on an open question. */
-function readingLine(v: InvariantVerdict) {
-  const open = activeIR().assumptions.filter((a) => a.defaultState === 'unknown' && v.hinges.some((x) => x.id === a.id));
-  if (!open.length || !onScreen(v)) return null;
-  return h('p', { class: 'ev-reading', id: 'evReading' }, open.map((a, i) => {
-    const yes = S.view.world[a.id] === true;
-    return [i ? ' ' : '', h('b', null, `If “${yes ? a.yesLabel : a.noLabel}”`)];
-  }), S.view.source === 'question' ? ' — previewing, nothing is settled yet.' : null);
+  const depth = activeResult().depth, n = v.counterexample ? v.counterexample.steps.length - 1 : 0;
+  return v.status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
+    : v.status === 'ambiguous' ? 'Depends on open question'
+    : v.status === 'error' ? 'Could not be evaluated'
+    : v.status === 'incomplete' ? (v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end')
+    : v.status === 'bounded' ? (v.brokenIn ? `Broken in some readings; the rest checked ${plural(depth, 'step')} deep` : `Checked ${plural(depth, 'step')} deep`)
+    : 'Holds across every reachable state';
 }
 
 function story(v: InvariantVerdict) {
   const run = S.run;
   if (!run || !onScreen(v)) return null;
-  const at = Math.min(S.view.step, run.steps.length - 1);
-  const told = narrate(activeIR(), run.steps);
-  const byName = new Map(activeIR().vars.map((x) => [x.name, x]));
-  const last = run.steps.length - 1;
+  const at = Math.min(S.view.step, run.steps.length - 1), last = run.steps.length - 1;
+  const told = narrate(activeIR(), run.steps), byName = new Map(activeIR().vars.map((x) => [x.name, x]));
   return [
     h('div', { class: 'transport', role: 'group', 'aria-label': 'Step through' },
-      h('button', { class: 'tr', id: 'evPrev', type: 'button', 'aria-label': 'Previous step', title: 'Previous step (←)', disabled: at === 0, onclick: () => stepBy(-1) }, '←'),
-      h('button', { class: 'tr play', id: 'evPlay', type: 'button', disabled: last === 0, onclick: togglePlay }, S.playing ? 'Pause' : 'Play'),
-      h('button', { class: 'tr', id: 'evNext', type: 'button', 'aria-label': 'Next step', title: 'Next step (→)', disabled: at === last, onclick: () => stepBy(1) }, '→'),
+      btn('←', () => stepBy(-1), { class: 'tr', id: 'evPrev', 'aria-label': 'Previous step', title: 'Previous step (←)', disabled: at === 0 }),
+      btn(S.playing ? 'Pause' : 'Play', togglePlay, { class: 'tr play', id: 'evPlay', disabled: last === 0 }),
+      btn('→', () => stepBy(1), { class: 'tr', id: 'evNext', 'aria-label': 'Next step', title: 'Next step (→)', disabled: at === last }),
       h('span', { class: 'tr-n', 'aria-live': 'polite', text: `Step ${at} of ${last}` })),
     h('ol', { class: 'story', id: 'story' }, run.steps.map((st, i) => {
-      const bad = st.violated.includes(v.id);
-      const prev = i > 0 ? run.steps[i - 1].state : null;
+      const bad = st.violated.includes(v.id), prev = i > 0 ? run.steps[i - 1].state : null;
       const facts = bad ? failingFacts(v, run.steps.slice(0, i + 1), S.view.world) : [];
       return h('li', { class: ['st', i === at && 'now', i > at && 'ahead', bad && 'bad'], data: { step: String(i) } },
-        h('button', { class: 'st-b', type: 'button', 'aria-current': i === at ? 'step' : null, onclick: () => setStep(i) },
-          h('span', { class: 'st-n', text: String(i) }),
-          h('span', { class: 'st-t', text: told[i].title })),
+        btn([h('span', { class: 'st-n', text: String(i) }), h('span', { class: 'st-t', text: told[i].title })], () => setStep(i), { class: 'st-b', 'aria-current': i === at ? 'step' : null }),
         i === at && told[i].detail && i > 0 ? h('p', { class: 'st-d', text: told[i].detail }) : null,
         prev && st.changed.length ? h('ul', { class: 'st-c' }, st.changed.map((name) => {
           const x = byName.get(name);
@@ -89,18 +65,14 @@ function story(v: InvariantVerdict) {
   ];
 }
 
-// --- fixes ------------------------------------------------------------------------------
-
 type Repair = NonNullable<NonNullable<typeof S.fix>['fix']>;
 
-/** One side of a change in the reader's words: "unset", "enabled", "$100"; a rewritten rule stays an expression. */
 function sideOf(c: NonNullable<Repair['changes'][number]>, raw: string) {
   const [kind, name] = c.path.split('.');
   if (kind === 'assumptions') return raw === 'unknown' ? 'unset' : raw;
   if (kind === 'params') {
     const p = activeIR().params.find((x) => x.name === name);
-    if (p?.type === 'bool') return raw === 'true' ? 'enabled' : 'disabled';
-    if (p) return shown(Number(raw), p.unit);
+    if (p) return p.type === 'bool' ? (raw === 'true' ? 'enabled' : 'disabled') : shown(Number(raw), p.unit);
   }
   return h('code', { text: readable(raw) });
 }
@@ -114,30 +86,21 @@ function fixDiff(f: Repair, primary: boolean) {
       h('span', { class: 'fix-d' }, h('del', null, sideOf(c, c.from)), ' → ', h('ins', null, sideOf(c, c.to)))))),
     dead.length ? h('p', { class: 'ev-note' }, `Side effect: ${dead.map((d) => `“${d}”`).join(', ')} can no longer happen.`) : null,
     h('p', { class: 'fix-a' },
-      h('button', { class: 'btn', type: 'button', data: { fix: primary ? 'apply' : 'alt' }, onclick: () => applyFix(f) }, 'Apply'),
-      primary ? h('button', { class: 'lk', type: 'button', data: { fix: 'discard' }, onclick: discardFix }, 'Discard') : null));
+      btn('Apply', () => applyFix(f), { class: 'btn', data: { fix: primary ? 'apply' : 'alt' } }),
+      primary ? lk('Discard', discardFix, { data: { fix: 'discard' } }) : null));
 }
 
 function fixArea(v: InvariantVerdict) {
-  const r = activeResult();
-  const f = S.fix;
-  const settled = r.verdict === 'proven' && r.complete && !r.hasEvalErrors;
-  const live = Boolean(S.live.live);
-  const askClaude = (label: string) => (live
-    ? h('button', { class: 'lk', type: 'button', onclick: askClaudeFix }, label)
-    : h('span', { class: 'quiet' }, 'Suggestions that rewrite a rule are unavailable in this mode.'));
-  if (f?.status === 'applied') {
-    return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'applied' } }, 'Fix applied and checked again. ', h('button', { class: 'lk', type: 'button', onclick: undo }, 'Undo'));
-  }
-  if (settled || v.status === 'proven') return null;
-  if (!f) return null;
+  const f = S.fix, askClaude = (label: string) => (S.live.live ? lk(label, askClaudeFix) : h('span', { class: 'quiet' }, 'Suggestions that rewrite a rule are unavailable in this mode.'));
+  if (f?.status === 'applied') return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'applied' } }, 'Fix applied and checked again. ', lk('Undo', undo));
+  if (isProvenSound(activeResult()) || v.status === 'proven' || !f) return null;
   if (f.status === 'searching' || f.status === 'asking') return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'searching' } }, 'Looking for the smallest change that makes every guarantee hold…');
-  if (f.status === 'error') return h('p', { class: 'ev-note bad', id: 'fixState', data: { state: 'error' } }, f.message, ' ', h('button', { class: 'lk', type: 'button', onclick: searchFix }, 'Try again'));
+  if (f.status === 'error') return h('p', { class: 'ev-note bad', id: 'fixState', data: { state: 'error' } }, f.message, ' ', lk('Try again', searchFix));
   if (f.status === 'none') {
-    return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'none' } }, f.via === 'search'
-      ? 'No change to the values or the open questions makes every guarantee hold. A rule itself has to change. '
-      : 'None of the suggested rule changes made every guarantee hold, so none is offered. ',
-    f.via === 'search' ? askClaude('Suggest a rule change') : h('button', { class: 'lk', type: 'button', onclick: searchFix }, 'Search the values instead'));
+    return h('p', { class: 'ev-note', id: 'fixState', data: { state: 'none' } },
+      f.via === 'search' ? 'No change to the values or the open questions makes every guarantee hold. A rule itself has to change. '
+        : 'None of the suggested rule changes made every guarantee hold, so none is offered. ',
+      f.via === 'search' ? askClaude('Suggest a rule change') : lk('Search the values instead', searchFix));
   }
   if (!f.fix) return null;
   const rejected = f.rejected ?? [];
@@ -146,65 +109,53 @@ function fixArea(v: InvariantVerdict) {
       ? 'Suggested by Claude, then checked: every guarantee holds with it.'
       : 'Found by trying the values and the open questions: every guarantee holds with it.'),
     fixDiff(f.fix, true),
-    f.alternatives?.length ? h('details', { class: 'alts' },
-      h('summary', null, plural(f.alternatives.length, 'other fix', 'other fixes')),
-      f.alternatives.map((a) => fixDiff(a, false))) : null,
-    rejected.length ? h('details', { class: 'alts', id: 'fixRejected' },
-      h('summary', null, `${plural(rejected.length, 'suggestion')} not offered`),
+    f.alternatives?.length ? h('details', { class: 'alts' }, h('summary', null, plural(f.alternatives.length, 'other fix', 'other fixes')), f.alternatives.map((a) => fixDiff(a, false))) : null,
+    rejected.length ? h('details', { class: 'alts', id: 'fixRejected' }, h('summary', null, `${plural(rejected.length, 'suggestion')} not offered`),
       h('ul', { class: 'facts' }, rejected.map((x) => h('li', null, h('p', { text: x.label }), h('p', { class: 'quiet', text: x.reason }))))) : null,
     f.via === 'claude' ? null : h('p', { class: 'fix-more', id: 'fixMore' }, askClaude('Suggest a rule change')));
 }
 
-function footer(v: InvariantVerdict) {
-  const r = activeResult();
-  const fixable = v.status !== 'proven' && !(r.verdict === 'proven' && r.complete && !r.hasEvalErrors);
-  const depth = activeIR().depth;
-  return h('p', { class: 'ev-foot' },
-    fixable && !S.fix ? h('button', { class: 'lk strong', id: 'proposeFix', type: 'button', onclick: searchFix }, 'Propose a fix') : null,
-    v.status === 'bounded' ? h('span', { class: 'deeper' },
-      h('button', { class: 'lk strong', id: 'checkDeeper', type: 'button', disabled: depth >= LIMITS.depthMax, onclick: () => setDepth(depth + 1) }, 'Check deeper'),
-      h('span', { class: 'quiet', text: ` now ${plural(depth, 'step')}` })) : null,
-    h('button', { class: 'lk', id: 'toDiagram', type: 'button', onclick: () => setPage('diagram') }, 'Diagram →'));
-}
-
 let fixSeen: string | null = null;
 
-/** In the evidence sheet of a narrow screen, a previewed reading is settled only by saying so. */
-function useReading(v: InvariantVerdict) {
-  const q = S.question;
-  if (!q || !S.sheet || S.view.source !== 'question' || q.invariantId !== v.id) return null;
-  const value = S.view.world[q.assumptionId] === true ? 'yes' : 'no';
-  return h('p', { class: 'ev-use' },
-    h('button', { class: 'btn', id: 'useReading', type: 'button', data: { value }, onclick: () => { closeSheet(); setAssumption(q.assumptionId, value, 'question'); } }, 'Use this reading'),
-    h('span', { class: 'quiet' }, ' Closing this leaves the question open.'));
-}
-
 export function renderEvidence() {
-  const el = requiredElement('evidence');
-  const back = requiredElement('sheetBack');
+  const el = requiredElement('evidence'), back = requiredElement('sheetBack');
   el.classList.toggle('open', S.sheet);
   back.hidden = !S.sheet;
   back.onclick = closeSheet;
   const v = S.result?.ok ? S.result.invariants.find((x) => x.id === S.focus) : null;
-  if (!v) { fill(el); return; }
-  const held = el.contains(document.activeElement) ? document.activeElement?.id : null;
-  const heldStep = el.contains(document.activeElement) ? document.activeElement?.closest('[data-step]')?.getAttribute('data-step') : null;
+  if (!v) return void fill(el);
+  const held = heldId(el), heldStep = el.contains(document.activeElement) ? document.activeElement?.closest('[data-step]')?.getAttribute('data-step') : null;
   const tone = v.status === 'broken' || v.status === 'error' ? 'bad' : v.status === 'ambiguous' || v.status === 'incomplete' ? 'warn' : '';
+  const open = onScreen(v) ? activeIR().assumptions.filter((a) => a.defaultState === 'unknown' && v.hinges.some((x) => x.id === a.id)) : [];
+  const q = S.question, useVal = q && S.sheet && S.view.source === 'question' && q.invariantId === v.id ? (S.view.world[q.assumptionId] === true ? 'yes' : 'no') : null;
+  const depth = activeIR().depth, fixable = v.status !== 'proven' && !isProvenSound(activeResult());
   fill(el,
-    h('button', { class: 'sheet-x', id: 'sheetClose', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×'),
+    btn('×', closeSheet, { class: 'sheet-x', id: 'sheetClose', 'aria-label': 'Close' }),
     h('h2', { id: 'evTitle', text: v.english || v.name }),
     h('p', { class: ['ev-status', tone], id: 'evStatus', data: { status: v.status }, text: statusLine(v) }),
     v.status === 'error' && v.error ? h('p', { class: 'ev-note', text: v.error.message }) : null,
-    readingLine(v),
-    useReading(v),
+    open.length ? h('p', { class: 'ev-reading', id: 'evReading' }, open.map((a, i) => [i ? ' ' : '', h('b', null, `If “${S.view.world[a.id] === true ? a.yesLabel : a.noLabel}”`)]),
+      S.view.source === 'question' ? ' — previewing, nothing is settled yet.' : null) : null,
+    useVal && q ? h('p', { class: 'ev-use' },
+      btn('Use this reading', () => {
+        closeSheet();
+        setAssumption(q.assumptionId, useVal, 'question');
+      }, { class: 'btn', id: 'useReading', data: { value: useVal } }),
+      h('span', { class: 'quiet' }, ' Closing this leaves the question open.')) : null,
     story(v),
-    !onScreen(v) || !S.run?.violations.length ? h('p', { class: 'ev-formal' }, v.kind === 'state' ? 'Checked in every state: ' : v.kind === 'step' ? 'Checked on every step: ' : 'Checked wherever nothing more can happen: ', h('code', { text: readable(v.expr) })) : null,
+    !onScreen(v) || !S.run?.violations.length ? h('p', { class: 'ev-formal' },
+      v.kind === 'state' ? 'Checked in every state: ' : v.kind === 'step' ? 'Checked on every step: ' : 'Checked wherever nothing more can happen: ',
+      h('code', { text: readable(v.expr) })) : null,
     fixArea(v),
-    footer(v));
-  // A fix that has just arrived is brought into view, so Apply is never below the fold of a long trace.
+    h('p', { class: 'ev-foot' },
+      fixable && !S.fix ? lk('Propose a fix', searchFix, { class: 'lk strong', id: 'proposeFix' }) : null,
+      v.status === 'bounded' ? h('span', { class: 'deeper' },
+        lk('Check deeper', () => setDepth(depth + 1), { class: 'lk strong', id: 'checkDeeper', disabled: depth >= LIMITS.depthMax }),
+        h('span', { class: 'quiet', text: ` now ${plural(depth, 'step')}` })) : null,
+      lk('Diagram →', () => setPage('diagram'), { id: 'toDiagram' })));
   const fixNow = S.fix && ['found', 'none', 'error'].includes(S.fix.status) ? `${S.fix.status}:${S.fix.reqId ?? ''}` : null;
   if (fixNow && fixNow !== fixSeen) $('fixState')?.scrollIntoView({ block: 'nearest' });
   fixSeen = fixNow;
   if (heldStep !== null && heldStep !== undefined) el.querySelector<HTMLElement>(`[data-step="${CSS.escape(heldStep)}"] .st-b`)?.focus({ preventScroll: true });
-  else if (held) $(held)?.focus({ preventScroll: true });
+  else focusId(held);
 }
