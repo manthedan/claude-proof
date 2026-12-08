@@ -125,6 +125,20 @@ export const INVARIANT_CHECK_EXPR = `(() => {
         need(!cut.length, cut.length ? \`\${cut.length} truncated SVG node label(s), e.g. "\${cut[0].textContent}"\` : '');
       }
       if (svg.classList.contains('map')) {
+        if (window.innerWidth >= 1440) {
+          const pills = qa('g.pill', svg).map((p) => ({
+            text: (q('text', p)?.textContent ?? '').trim(),
+            r: (q('rect', p) ?? p).getBoundingClientRect(),
+          })).filter((p) => p.r.width > 0 && p.r.height > 0);
+          for (let i = 0; i < pills.length; i++) {
+            for (let j = i + 1; j < pills.length; j++) {
+              const a = pills[i].r, b = pills[j].r;
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) {
+                issues.push('overlapping System map pills: "' + pills[i].text + '" and "' + pills[j].text + '"');
+              }
+            }
+          }
+        }
         for (const row of qa('g.ent .ent-row', svg)) {
           const entW = q('text.ent-w', row), wasSpan = q('tspan.was', row), toSpan = q('tspan.to', row);
           const raw = qa('text.ent-v', row).map((t) => t.textContent ?? '').join(' ').trim();

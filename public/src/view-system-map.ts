@@ -147,7 +147,14 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
   const headOf = (e: typeof ents[number], i: number) => (titles[i].length > 1 ? M_TITLE_LINE : 0) + (e.role ? 37 : 25);
   const height = (e: typeof ents[number], i: number, extra = tall[i].filter(Boolean).length) =>
     (e.vars.length ? headOf(e, i) + 7 + e.vars.length * M_LINE + extra * M_PAIR : headOf(e, i) + (e.role ? 3 : 5));
-  const rowsOf = (extra?: number) => Array.from({ length: R }, (_, r) => Math.max(...ents.map((e, i) => (cells[i].row === r ? height(e, i, extra) : 0))));
+  const loopStack = (i: number) => {
+    const n = edges.filter((m) => m.shape === 'loop' && m.from === ents[i].id && (m.side === 'left' || m.side === 'right')).length;
+    return n > 1 ? n * (M_LABEL_H + 5) - 5 : 0;
+  };
+  const hLaneStack = (r: number) => Math.max(0, ...[...lanes.values()]
+    .filter((l) => l.length > 2 && l[0].shape === 'h' && cells[index.get(l[0].from)!].row === r)
+    .map((l) => l.reduce((acc, e) => acc + e.lh + 5, -5)));
+  const rowsOf = (extra?: number) => Array.from({ length: R }, (_, r) => Math.max(hLaneStack(r), ...ents.map((e, i) => (cells[i].row === r ? Math.max(height(e, i, extra), loopStack(i)) : 0))));
   const rowH = rowsOf(), sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
   const rowAir = R > 1 ? Math.max(M_ROW_GAP_MIN, M_ROW_GAP - (sum(rowH) - sum(rowsOf(0))) / (R - 1)) : M_ROW_GAP;
   const top = M_TOP + (laneTop ? M_LANE : 0), bottom = M_TOP + (laneBottom ? M_LANE : 0);
@@ -216,7 +223,15 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
     if (m.shape === 'h') {
       const gx = (Math.min(a.x, cardOf(m.to).x) + cw + Math.max(a.x, cardOf(m.to).x)) / 2;
       const clear = (Math.abs(cardOf(m.to).x - a.x) - cw - m.lw) / 2 < 14 ? off + 2 : off;
-      spots = [...(lower ? [[gx, mid.y + clear], [gx, mid.y - clear]] : [[gx, mid.y - clear], [gx, mid.y + clear]]), [gx, mid.y]];
+      const laneEdges = lanes.get(`${[m.from, m.to].sort().join('|')}|h`) ?? [m];
+      if (laneEdges.length > 2) {
+        const totalH = laneEdges.reduce((acc, e) => acc + e.lh + 5, -5);
+        let yCursor = a.cy - totalH / 2;
+        const ys = laneEdges.map((e) => { const cy = yCursor + e.lh / 2; yCursor += e.lh + 5; return cy; });
+        spots = [[gx, ys[m.k]], ...ys.filter((_, j) => j !== m.k).map((y) => [gx, y]), [gx, mid.y - clear], [gx, mid.y + clear]];
+      } else {
+        spots = [...(lower ? [[gx, mid.y + clear], [gx, mid.y - clear]] : [[gx, mid.y - clear], [gx, mid.y + clear]]), [gx, mid.y]];
+      }
     } else if (m.shape === 'v') {
       const right = [mid.x + 7 + m.lw / 2, mid.y], left = [mid.x - 7 - m.lw / 2, mid.y];
       const slide = Math.min(14, Math.abs(m.geo!.at(1).y - m.geo!.at(0).y) / 2 - M_LABEL_H / 2 - 8);
@@ -224,14 +239,25 @@ export function layoutMap(diagram: DiagramDef, avail = 800, steps: Steps = []) {
       const along = slide >= 6 ? [-slide, slide].flatMap((dy) => sides.map(([x, y]) => [x, y + dy])) : [];
       spots = m.n === 1 && slide >= 10 ? [[mid.x, mid.y], ...sides, ...along] : [...sides, ...along, [mid.x, mid.y]];
     } else if (m.shape === 'loop' && (m.side === 'right' || m.side === 'left')) {
-      const sign = m.side === 'right' ? 1 : -1;
-      spots = [[mid.x + sign * (6 + m.lw / 2), mid.y], [mid.x + sign * (m.lw / 2 - 8), a.cy - a.h / 2 - 2], [mid.x + sign * (m.lw / 2 - 8), a.cy + a.h / 2 + 2], [mid.x, mid.y]];
+      const sign = m.side === 'right' ? 1 : -1, stepY = M_LABEL_H + 5, colX = mid.x + sign * (6 + m.lw / 2);
+      const stack = Array.from({ length: m.n }, (_, j) => [colX, a.cy + (j - (m.n - 1) / 2) * stepY]);
+      spots = m.n > 1
+        ? [stack[m.k], ...stack.filter((_, j) => j !== m.k), [mid.x + sign * (m.lw / 2 - 8), a.cy - a.h / 2 - 2], [mid.x + sign * (m.lw / 2 - 8), a.cy + a.h / 2 + 2]]
+        : [[colX, mid.y], [mid.x + sign * (m.lw / 2 - 8), a.cy - a.h / 2 - 2], [mid.x + sign * (m.lw / 2 - 8), a.cy + a.h / 2 + 2], [mid.x, mid.y]];
     } else if (m.shape === 'loop') {
-      const sign = m.side === 'top' ? -1 : 1;
-      spots = [[mid.x + 22 + m.lw / 2, mid.y - sign * 6], [mid.x - 22 - m.lw / 2, mid.y - sign * 6], [mid.x, mid.y]];
+      const sign = m.side === 'top' ? -1 : 1, stepY = M_LABEL_H + 5;
+      spots = [[mid.x + 22 + m.lw / 2, mid.y - sign * (6 + m.k * stepY)], [mid.x - 22 - m.lw / 2, mid.y - sign * (6 + m.k * stepY)], [mid.x, mid.y + sign * m.k * stepY]];
     } else if (m.shape === 'bow') {
       spots = [[mid.x + (mid.x > a.cx ? 1 : -1) * (6 + m.lw / 2), mid.y], [mid.x, mid.y]];
-    } else spots = [0.5, 0.38, 0.62, 0.28, 0.72].map((t) => [m.geo!.at(t).x, m.geo!.at(t).y]);
+    } else {
+      const stepY = M_LABEL_H + 5, dy = lower ? stepY / 2 : -stepY / 2;
+      spots = [0.5, 0.36, 0.64, 0.24, 0.76].flatMap((t) => {
+        const p = m.geo!.at(t);
+        return m.n > 1
+          ? [[p.x, p.y + dy], [p.x, p.y - dy], [p.x, p.y - stepY * 1.5], [p.x, p.y + stepY * 1.5], [p.x, p.y]]
+          : [[p.x, p.y], [p.x, p.y - off], [p.x, p.y + off]];
+      });
+    }
     m.spots = spots.map(([x, y]) => boxAt(m, x, y));
     [m.box] = m.spots;
   }
