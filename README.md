@@ -143,6 +143,7 @@ On the committed 28-case live run (`evals/results.md`, `claude-opus-5-5`, apples
 - **Gate compilation, abstention, and repair:** `28/28 (100%)` first-try gate compilation for Claude Proof (`118` formalization calls across 28 specs including round-trip and audit steps; `158` total model calls across all arms when adding `28` plain Claude reviews and `12` repair proposals); `31/31 (100%)` out-of-scope abstention (`18/18` deduplicated) for both systems; `12/12 (100%)` repair pass rate for both (`pass@1` vs verifier-filtered `pass@3`).
 - **Counterexamples (reported on separate denominators):** plain Claude achieved `15/27 (56%)` reference-model counterexample validity (failing trace replay on broken specs like `benefits-broken` and `contract-broken` as well as ambiguous cases); Claude Proof achieved `24/24 (100%)` mechanical self-replay and `21/24 (88%)` verdict-gated self-replay on compiled IRs.
 - **Downstream Claude Code implementation eval (`evals/implement-results.md`, `npm run eval:implement`, `n = 6` settled specs):** Plain `claude-opus-5-5` implementing Python `SystemUnderTest` 1-shot from English + interface contract passed `3/6 (50%)` against locked `test_model.py` + Hypothesis conformance; iterating against the locked contract loop repaired `2` real bugs on Turn 2 (`benefits-fixed`, `lease-fixed`) to reach **`5/6 (83%)`** (+33pp) and blocked the remaining bug (`accounting-fixed`) from shipping silently, with `0/6` tampered contracts and `0/6` AST cheat attempts. Caveats: small sample (`n = 6`), contracts were generated from reference IRs rather than end-to-end auto-formalized prose, and Arm 2 gets up to 2 extra verifier-feedback turns without a separate non-verifier retry control.
+- **Uncurated third-party specs (`evals/real-world-results.md`, 5 verbatim public specs from IETF RFC 6749 & RFC 9110, AWS IAM docs, Stripe Refunds docs, and 7 CFR § 273.9(a) SNAP):** `5/5` passed the deterministic gate, Z3 parity (3 with `k = 1..3` induction), and Hypothesis `pytest` (`31/31` tests). AWS IAM surfaced two genuine same-account RBP-vs-permissions-boundary ambiguities and Stripe reproduced the bank-debit double-credit race, while SNAP and If-Match exposed five concrete compiler/audit bugs (`status == 'pending'` setup-guard over-relaxation, `checkSpecTeeth` budget tracking, round-trip ordering, `isHardened` caveats, and domain-trapped/guard-echo diagnostics) that were fixed deterministically in `2d63e1c`.
 Read `evals/results.md` as a single-run smoke test of those tradeoffs rather than a benchmark.
 
 To run every Z3 and Hypothesis cross-check locally with zero skips:
@@ -151,9 +152,9 @@ To run every Z3 and Hypothesis cross-check locally with zero skips:
 python3 -m venv .venv && .venv/bin/pip install z3-solver hypothesis pytest
 ```
 
-## Deploying to Vercel
+## Hosting & Deployment
 
-`vercel.json` is included. `npm run build` emits browser and shared modules into `dist/js/` and `dist/shared/` and copies static assets; the files in `api/` become functions. Set `ANTHROPIC_API_KEY` (and optionally `DEMO_ACCESS_TOKEN` for magic-link gating) in the project's environment variables.
+For the full feature set — including live SSE formalization streaming (`POST /api/formalize`) and non-blocking async Z3 cross-checks / unbounded `k`-induction upgrades (`POST /api/verify-z3`) — deploy on any persistent Node 24 container host (Fly.io, Railway, Render, or Docker) with `.venv` Python + `z3-solver` installed. Set `ANTHROPIC_API_KEY` (and optionally `DEMO_ACCESS_TOKEN` for magic-link gating, `CLAUDE_MODEL` to override the default model, and `TRUST_PROXY=1` behind a reverse proxy). `vercel.json` and `api/` remain included for Node-only hosting (where browser BFS runs locally and `POST /api/verify-z3` gracefully reports `z3_unavailable`).
 
 ## Security notes
 
