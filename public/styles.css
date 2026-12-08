@@ -52,7 +52,8 @@ html.scrubbing, html.scrubbing * { cursor: ew-resize !important; user-select: no
 .side-new:hover { border-color: var(--ink-3); }
 .side-new.on { border-color: var(--ink); box-shadow: 0 0 0 3px var(--wash); }
 .side-list { flex: 1; min-height: 0; margin-top: 16px; overflow-y: auto; scrollbar-width: thin; }
-.side-group + .side-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.side-group + .side-group, .side-group + #sideBundled { margin-top: 20px; }
+.side-label { padding: 0 11px 6px; font-size: 11px; font-weight: 600; line-height: 1.4; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-2); }
 .side-row { position: relative; display: flex; }
 .side-row + .side-row { margin-top: 1px; }
 .side-item {

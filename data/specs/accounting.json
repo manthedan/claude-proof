@@ -2,7 +2,7 @@
   "id": "accounting",
   "title": "Accounting period close and post-close reversals",
   "domain": "accounting",
-  "order": 3,
+  "order": 7,
   "provenance": {
     "kind": "live_generated",
     "prompt": "A bookkeeper may post up to 2 invoices of $40 each to an open accounting period, with post-close reversal blocking off by default. Closing the period locks its reported total. A supervisor may reverse a duplicate invoice after close, and reversals are dated to the original invoice. A closed period’s reported total must never change. Post-close adjustments require written supervisor sign-off explaining the business justification.",

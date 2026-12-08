@@ -2,7 +2,7 @@
   "id": "iam",
   "title": "Contractor access and service tokens",
   "domain": "iam",
-  "order": 1,
+  "order": 5,
   "provenance": {
     "kind": "live_generated",
     "prompt": "A project owner can grant a contractor access to a project, with immediate token revocation off by default. Contractors with access may mint up to 1 service token that can read project files. Removing a contractor immediately ends their direct access. A running job retries failed reads up to 3 times using its existing token. No job may read files on behalf of a removed contractor. All contractor access grants and revocations must be recorded in an external tamper-evident audit log.",

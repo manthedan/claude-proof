@@ -128,6 +128,11 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         await fn(id);
       }
     };
+    /** Opens the first check in sidebar order that renders every given control, so a smoke never depends on which check is listed first. */
+    const loadFirstWith = async (...sels: string[]) => {
+      for (const id of specIds) if (await loadSpec(id) && (await Promise.all(sels.map(has))).every(Boolean)) return id;
+      throw new Error(`No check in the sidebar renders ${sels.join(' and ')}`);
+    };
     const smokeChecks: { name: string; ok: boolean; detail: string }[] = [];
     const runSmoke = async (name: string, fn: () => Promise<string>) => {
       const before = violations.length, detail = await fn();
@@ -344,14 +349,14 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
     });
 
     await runSmoke('Authoring loops: Edit rules, inline Add a guarantee, step-by-step Undo, other assumptions', async () => {
-      await loadSpec(specIds[0]);
+      const authorId = await loadFirstWith('#doc .live.num', '#doc .live.sw');
       const before = { doc: await txt('#doc'), first: (await txt('#doc .clause .txt')).slice(0, 12) };
       for (const how of ['inline', 'menu']) {
         if (how === 'inline') await click('#editRules'); else must(await ev<boolean>(`__v.edit()`), 'Edit rules is not in the workspace header');
         await ev(SETTLE_EXPR);
         const text = await ev<string>(`__v.q('#page-compose #specInput')?.value ?? ''`);
         must(await page() === 'compose' && text.includes(before.first) && text.split('\n').length >= 2, `Edit rules (${how}) did not prefill sentences`);
-        must((await txt('#backToSpec')).includes(await ev<string>(`__v.q('#sideList .side-item[data-spec=${j(specIds[0])}]').title`)), 'Edit rules shows no Back to <check> link');
+        must((await txt('#backToSpec')).includes(await ev<string>(`__v.q('#sideList .side-item[data-spec=${j(authorId)}]').title`)), 'Edit rules shows no Back to <check> link');
         await check(`smoke:authoring:edit-${how}`);
         await click('#backToSpec');
         must(await page() === 'spec' && await txt('#doc') === before.doc, 'Going back from Edit rules changed the spec on screen');

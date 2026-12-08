@@ -25,6 +25,16 @@ function row(sp: ReturnType<typeof allSpecs>[number]) {
     sp.origin === 'custom' ? btn('×', () => removeCustom(sp.id), { class: 'side-x', 'aria-label': `Delete ${sp.title}`, title: 'Delete this check' }) : null);
 }
 
+const GROUPS = [['real', 'Real-world'], ['example', 'Examples']] as const;
+/** The bundled checks under one quiet label per group; a group with nothing in it is left out. */
+function bundledGroups(bundled: ReturnType<typeof allSpecs>) {
+  return GROUPS.map(([group, label]) => {
+    const rows = bundled.filter((sp) => sp.group === group), id = `sideLabel-${group}`;
+    return rows.length ? h('section', { class: 'side-group', 'aria-labelledby': id, data: { group } },
+      h('h2', { class: 'side-label', id, text: label }), h('ul', null, rows.map(row))) : null;
+  });
+}
+
 export function renderSidebar() {
   const el = requiredElement('sidebar'), held = heldId(el), composing = S.shell === 'compose';
   const specs = allSpecs(), mine = specs.filter((sp) => sp.origin !== 'preset'), bundled = specs.filter((sp) => sp.origin === 'preset');
@@ -39,7 +49,7 @@ export function renderSidebar() {
     }),
     h('nav', { class: 'side-list', id: 'sideList', 'aria-label': 'Checks' },
       mine.length ? h('ul', { class: 'side-group', id: 'sideMine' }, mine.map(row)) : null,
-      h('ul', { class: 'side-group', id: 'sideBundled' }, bundled.map(row))),
+      h('div', { id: 'sideBundled' }, bundledGroups(bundled))),
     h('p', { class: 'side-foot', id: 'sideStatus', data: { status: S.live.status }, text: serverLine() }));
   focusId(held);
 }

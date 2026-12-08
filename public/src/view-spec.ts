@@ -254,6 +254,7 @@ export function renderSpec() {
   const ir = activeIR(), doc = requiredElement('doc');
   if (shownSpec !== S.specId) {
     shownSpec = S.specId;
+    assumptionsOpen = false;
     window.scrollTo(0, 0);
   }
   const heldParam = doc.contains(document.activeElement) ? document.activeElement?.closest('[data-param]')?.getAttribute('data-param') : null;

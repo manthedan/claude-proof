@@ -1,0 +1,507 @@
+{
+  "id": "medicaid-ex-parte",
+  "title": "Medicaid annual renewal: ex parte review before form-based termination",
+  "domain": "medicaid",
+  "order": 0,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "Under 42 CFR § 435.916, a state Medicaid agency must redetermine eligibility at annual renewal using reliable data sources already available to the agency (ex parte) before requesting information from the beneficiary. Consider a two-person household with one adult parent (adult income limit 138% FPL) and one child (child income limit 200% FPL), where household income is 160% FPL. If ex parte review confirms eligibility, coverage renews for 12 months with no form sent. If ex parte review cannot confirm eligibility, the agency mails a renewal form with at least 30 days to respond, and terminates coverage if no response is received before the deadline. No eligible child whose eligibility is confirmed by available agency data may be procedurally terminated for an unreturned renewal form. Agencies must evaluate whether third-party wage databases are reasonably compatible with self-attested income.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-08T03:58:58.494Z",
+    "passes": 3,
+    "usage": {
+      "input": 9911,
+      "output": 12285
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 4,
+      "guardCandidates": 4,
+      "foldCandidates": 0,
+      "converted": [
+        {
+          "candidateId": "g1",
+          "kind": "guard_drop",
+          "actionId": "household_responds",
+          "droppedConjunct": "!deadline_passed",
+          "assumptionId": "late_response_after_deadline",
+          "clauseId": "c4",
+          "question": "Must the household's form be returned before the response deadline for it to count, so that late returns after the deadline are not recorded?"
+        }
+      ],
+      "rejected": [],
+      "statedDefaults": [
+        {
+          "candidateId": "g2",
+          "kind": "guard_drop",
+          "actionId": "deadline_expires",
+          "guard": "form_sent",
+          "explanation": "A response deadline cannot pass for a renewal form that was never mailed, because the deadline only exists once a form has been sent."
+        }
+      ],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [
+        {
+          "candidateId": null,
+          "kind": "probe",
+          "actionId": null,
+          "guard": null,
+          "invariantId": "unanswered_leads_to_termination",
+          "reason": "probe_inconclusive"
+        }
+      ],
+      "unresolvedCount": 1,
+      "ms": 9532
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 3,
+      "truncated": true,
+      "withTeeth": [
+        "no_form_for_renewed_child"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [
+        "ex_parte_before_form",
+        "unanswered_leads_to_termination"
+      ],
+      "ms": 20
+    }
+  },
+  "ir": {
+    "id": "custom_medicaid_annual_renewal_ex_parte_review_",
+    "title": "Medicaid annual renewal: ex parte review before form-based termination",
+    "domain": "public benefits / Medicaid eligibility",
+    "summary": "A two-person household goes through annual Medicaid renewal. The agency first runs an ex parte review using data it already holds. Members it cannot confirm are mailed a renewal form and are terminated if no response arrives by the deadline. The open question is whether ex parte confirmation is decided per person or for the whole household. With a household-level reading, the child (160% FPL, under the 200% limit) could be procedurally terminated because the adult (over the 138% limit) cannot be confirmed.",
+    "depth": 8,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "Under 42 CFR § 435.916, a state Medicaid agency must redetermine eligibility at annual renewal using reliable data sources already available to the agency (ex parte) before requesting information from the beneficiary."
+      },
+      {
+        "id": "c2",
+        "text": "Consider a two-person household with one adult parent (adult income limit {adult_limit} FPL) and one child (child income limit {child_limit} FPL), where household income is {household_income} FPL."
+      },
+      {
+        "id": "c3",
+        "text": "If ex parte review confirms eligibility, coverage renews for 12 months with no form sent."
+      },
+      {
+        "id": "c4",
+        "text": "If ex parte review cannot confirm eligibility, the agency mails a renewal form with at least 30 days to respond, and terminates coverage if no response is received before the deadline."
+      },
+      {
+        "id": "c5",
+        "text": "No eligible child whose eligibility is confirmed by available agency data may be procedurally terminated for an unreturned renewal form."
+      },
+      {
+        "id": "c6",
+        "text": "Agencies must evaluate whether third-party wage databases are reasonably compatible with self-attested income."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c3",
+        "text": "coverage renews for 12 months",
+        "reason": "The model has no calendar, so the 12-month length of the renewed coverage period is not checked. Only the renewal event itself (with no form sent) is modelled."
+      },
+      {
+        "clauseId": "c4",
+        "text": "with at least 30 days to respond",
+        "reason": "The model has no clock, so the minimum 30-day response window is not checked. The deadline is modelled as an abstract event that may happen any time after the form is mailed."
+      },
+      {
+        "clauseId": "c6",
+        "text": "Agencies must evaluate whether third-party wage databases are reasonably compatible with self-attested income.",
+        "reason": "The 'reasonably compatible' test is an agency judgement about external data sources and self-attested amounts, which are not part of the model state."
+      }
+    ],
+    "vars": [
+      {
+        "name": "ex_parte_done",
+        "type": "bool",
+        "label": "Ex parte review completed",
+        "init": false,
+        "clauseId": "c1"
+      },
+      {
+        "name": "child_confirmed",
+        "type": "bool",
+        "label": "Child's eligibility confirmed by agency data",
+        "init": false,
+        "clauseId": "c5"
+      },
+      {
+        "name": "adult_confirmed",
+        "type": "bool",
+        "label": "Adult's eligibility confirmed by agency data",
+        "init": false,
+        "clauseId": "c2"
+      },
+      {
+        "name": "child_status",
+        "type": "enum",
+        "label": "Child's renewal status",
+        "init": "pending",
+        "values": [
+          "pending",
+          "renewed",
+          "awaiting",
+          "responded",
+          "terminated"
+        ],
+        "clauseId": "c2"
+      },
+      {
+        "name": "adult_status",
+        "type": "enum",
+        "label": "Adult's renewal status",
+        "init": "pending",
+        "values": [
+          "pending",
+          "renewed",
+          "awaiting",
+          "responded",
+          "terminated"
+        ],
+        "clauseId": "c2"
+      },
+      {
+        "name": "form_sent",
+        "type": "bool",
+        "label": "Renewal form mailed",
+        "init": false,
+        "clauseId": "c4"
+      },
+      {
+        "name": "child_form_sent",
+        "type": "bool",
+        "label": "Renewal form requested for the child",
+        "init": false,
+        "clauseId": "c3"
+      },
+      {
+        "name": "responded",
+        "type": "bool",
+        "label": "Household returned the form",
+        "init": false,
+        "clauseId": "c4"
+      },
+      {
+        "name": "deadline_passed",
+        "type": "bool",
+        "label": "Response deadline has passed",
+        "init": false,
+        "clauseId": "c4"
+      }
+    ],
+    "params": [
+      {
+        "id": "adult_limit",
+        "name": "adult_limit",
+        "label": "Adult income limit",
+        "type": "int",
+        "clauseId": "c2",
+        "value": 138,
+        "min": 100,
+        "max": 250,
+        "step": 1,
+        "unit": "%"
+      },
+      {
+        "id": "child_limit",
+        "name": "child_limit",
+        "label": "Child income limit",
+        "type": "int",
+        "clauseId": "c2",
+        "value": 200,
+        "min": 100,
+        "max": 350,
+        "step": 1,
+        "unit": "%"
+      },
+      {
+        "id": "household_income",
+        "name": "household_income",
+        "label": "Household income",
+        "type": "int",
+        "clauseId": "c2",
+        "value": 160,
+        "min": 50,
+        "max": 400,
+        "step": 1,
+        "unit": "%"
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "per_person_ex_parte",
+        "clauseId": "c3",
+        "label": "Ex parte confirmation is per person",
+        "question": "Is the ex parte review's 'confirms eligibility' decided separately for each household member, rather than for the household as a whole?",
+        "yesLabel": "Each member who is confirmed is renewed on their own; only unconfirmed members are sent a form.",
+        "noLabel": "The household renews ex parte only if every member is confirmed; otherwise all members go through the form process.",
+        "defaultState": "unknown",
+        "lean": true
+      },
+      {
+        "id": "late_response_after_deadline",
+        "clauseId": "c4",
+        "label": "Late responses after the deadline",
+        "question": "Must the household's form be returned before the response deadline for it to count, so that late returns after the deadline are not recorded?",
+        "yesLabel": "Only responses before the deadline are accepted",
+        "noLabel": "A late response may be recorded after the deadline, even after termination",
+        "defaultState": "unknown",
+        "lean": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "ex_parte_review",
+        "name": "ex_parte_review",
+        "label": "Agency runs ex parte review",
+        "clauseId": "c1",
+        "guardExpr": "!ex_parte_done",
+        "effects": [
+          {
+            "var": "ex_parte_done",
+            "expr": "true"
+          },
+          {
+            "var": "child_confirmed",
+            "expr": "household_income <= child_limit"
+          },
+          {
+            "var": "adult_confirmed",
+            "expr": "household_income <= adult_limit"
+          },
+          {
+            "var": "child_status",
+            "expr": "per_person_ex_parte ? (household_income <= child_limit ? 'renewed' : 'awaiting') : ((household_income <= child_limit && household_income <= adult_limit) ? 'renewed' : 'awaiting')"
+          },
+          {
+            "var": "adult_status",
+            "expr": "per_person_ex_parte ? (household_income <= adult_limit ? 'renewed' : 'awaiting') : ((household_income <= child_limit && household_income <= adult_limit) ? 'renewed' : 'awaiting')"
+          }
+        ],
+        "description": "Checks each member's income against their limit using agency data. Confirmed members renew with no form; the rest are left awaiting a renewal form."
+      },
+      {
+        "id": "mail_form",
+        "name": "mail_form",
+        "label": "Agency mails renewal form",
+        "clauseId": "c4",
+        "guardExpr": "ex_parte_done && !form_sent && (child_status == 'awaiting' || adult_status == 'awaiting')",
+        "effects": [
+          {
+            "var": "form_sent",
+            "expr": "true"
+          },
+          {
+            "var": "child_form_sent",
+            "expr": "child_status == 'awaiting'"
+          }
+        ],
+        "description": "Sends a renewal form because the ex parte review could not confirm eligibility for someone. The form covers every member still awaiting a decision."
+      },
+      {
+        "id": "household_responds",
+        "name": "household_responds",
+        "label": "Household returns the form",
+        "clauseId": "c4",
+        "guardExpr": "form_sent && !responded && (!late_response_after_deadline || !deadline_passed)",
+        "effects": [
+          {
+            "var": "responded",
+            "expr": "true"
+          },
+          {
+            "var": "child_status",
+            "expr": "child_status == 'awaiting' ? 'responded' : child_status"
+          },
+          {
+            "var": "adult_status",
+            "expr": "adult_status == 'awaiting' ? 'responded' : adult_status"
+          }
+        ],
+        "description": "The household returns the form before the deadline. Members who were awaiting move to a responded state."
+      },
+      {
+        "id": "deadline_expires",
+        "name": "deadline_expires",
+        "label": "Response deadline passes",
+        "clauseId": "c4",
+        "guardExpr": "form_sent && !responded && !deadline_passed",
+        "effects": [
+          {
+            "var": "deadline_passed",
+            "expr": "true"
+          }
+        ],
+        "description": "The response window closes without a reply."
+      },
+      {
+        "id": "terminate_child",
+        "name": "terminate_child",
+        "label": "Agency terminates child's coverage",
+        "clauseId": "c4",
+        "guardExpr": "deadline_passed && !responded && child_status == 'awaiting'",
+        "effects": [
+          {
+            "var": "child_status",
+            "expr": "'terminated'"
+          }
+        ],
+        "description": "Procedural termination of the child because the form was not returned."
+      },
+      {
+        "id": "terminate_adult",
+        "name": "terminate_adult",
+        "label": "Agency terminates adult's coverage",
+        "clauseId": "c4",
+        "guardExpr": "deadline_passed && !responded && adult_status == 'awaiting'",
+        "effects": [
+          {
+            "var": "adult_status",
+            "expr": "'terminated'"
+          }
+        ],
+        "description": "Procedural termination of the adult because the form was not returned."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "confirmed_child_not_terminated",
+        "name": "Data-confirmed child is never procedurally terminated",
+        "kind": "state",
+        "english": "A child whose eligibility is confirmed by agency data is never terminated for an unreturned renewal form.",
+        "clauseId": "c5",
+        "expr": "!(child_confirmed && child_status == 'terminated')"
+      },
+      {
+        "id": "ex_parte_before_form",
+        "name": "Ex parte review comes before any form",
+        "kind": "state",
+        "english": "The agency never asks the beneficiary for information before the ex parte review is done.",
+        "clauseId": "c1",
+        "expr": "!form_sent || ex_parte_done"
+      },
+      {
+        "id": "termination_only_after_missed_deadline",
+        "name": "Termination only after a missed deadline",
+        "kind": "state",
+        "english": "No one is terminated unless a form was sent, the deadline passed, and no response came in.",
+        "clauseId": "c4",
+        "expr": "(child_status != 'terminated' && adult_status != 'terminated') || (form_sent && deadline_passed && !responded)"
+      },
+      {
+        "id": "no_form_for_renewed_child",
+        "name": "No form for a child renewed ex parte",
+        "kind": "state",
+        "english": "If the ex parte review renews the child, no renewal form is ever requested for the child.",
+        "clauseId": "c3",
+        "expr": "child_status != 'renewed' || !child_form_sent"
+      },
+      {
+        "id": "unanswered_leads_to_termination",
+        "name": "Unanswered forms end in termination",
+        "kind": "terminal",
+        "english": "Once the deadline has passed with no response, no member is still left awaiting a decision.",
+        "clauseId": "c4",
+        "expr": "!(deadline_passed && !responded) || (child_status != 'awaiting' && adult_status != 'awaiting')"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "agency",
+          "label": "Medicaid Agency",
+          "role": "",
+          "vars": [
+            "ex_parte_done",
+            "form_sent",
+            "child_form_sent",
+            "deadline_passed"
+          ]
+        },
+        {
+          "id": "child",
+          "label": "Child Member",
+          "role": "",
+          "vars": [
+            "child_confirmed",
+            "child_status"
+          ]
+        },
+        {
+          "id": "adult",
+          "label": "Adult Member",
+          "role": "",
+          "vars": [
+            "adult_confirmed",
+            "adult_status"
+          ]
+        },
+        {
+          "id": "household",
+          "label": "Household",
+          "role": "",
+          "vars": [
+            "responded"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "ex_parte_review",
+          "from": "agency",
+          "to": "child",
+          "label": "checks eligibility using agency data",
+          "kind": "flow"
+        },
+        {
+          "actionId": "mail_form",
+          "from": "agency",
+          "to": "household",
+          "label": "mails renewal form",
+          "kind": "flow"
+        },
+        {
+          "actionId": "household_responds",
+          "from": "household",
+          "to": "agency",
+          "label": "returns renewal form",
+          "kind": "flow"
+        },
+        {
+          "actionId": "deadline_expires",
+          "from": "agency",
+          "to": "agency",
+          "label": "closes response window",
+          "kind": "flow"
+        },
+        {
+          "actionId": "terminate_child",
+          "from": "agency",
+          "to": "child",
+          "label": "terminates child's coverage",
+          "kind": "flow"
+        },
+        {
+          "actionId": "terminate_adult",
+          "from": "agency",
+          "to": "adult",
+          "label": "terminates adult's coverage",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

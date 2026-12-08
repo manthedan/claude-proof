@@ -62,7 +62,8 @@ export const configSig = (ir: IR) => JSON.stringify([ir.params.map((p) => p.valu
 export const backSig = (ir: IR = activeIR(), specId = S.specId) => `${specId ?? ''}|${configSig(ir)}`;
 export const specText = (ir: IR) => ir.sourceClauses.map((c) => renderClause(ir, c.text)).join('\n');
 export const openAssumptions = () => activeIR().assumptions.filter((a) => a.defaultState === 'unknown');
-export const allSpecs = () => listSpecs(S.custom, S.catalog);
+export const allSpecs = () => listSpecs(S.custom, S.catalog, S.specId);
+export const hasSpec = (id: string | null) => [...S.catalog, ...S.custom].some((r) => r.id === id);
 
 const backSlot = reqSlot(emit), plainSlot = reqSlot(emit), formalizeSlot = reqSlot(emit);
 const z3Slot = reqSlot(emit, () => {
@@ -730,7 +731,7 @@ export async function init(demoToken: string | null = null, startSpec: string | 
   S.specsWritable = writable === true;
   S.catalog = mergeCatalog(S.catalog, specs);
   restoreCustom();
-  if (startSpec && [...S.catalog, ...S.custom].some((r) => r.id === startSpec)) loadSpec(startSpec);
+  if (startSpec && hasSpec(startSpec)) loadSpec(startSpec);
   else {
     dShell({ type: 'NEW_CHECK' });
     emit();

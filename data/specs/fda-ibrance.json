@@ -1,0 +1,561 @@
+{
+  "id": "fda-ibrance",
+  "title": "Ibrance (palbociclib) dose modification for neutropenia and CYP3A inhibitors",
+  "domain": "ibrance",
+  "order": 1,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "Under FDA Prescribing Information Section 2.2 for Ibrance (palbociclib), the dose reduction schedule is 125 mg starting dose, first reduction 100 mg, second reduction 75 mg, and permanent discontinuation if further dose reduction below 75 mg is required. For Grade 3 neutropenia (ANC 500 to <1000/mm³) on Day 1, withhold treatment until recovery to Grade ≤2 (ANC ≥1000) and resume at the same dose. For Grade 4 neutropenia (ANC <500/mm³) or Grade 3 neutropenia with fever ≥38.5°C, withhold treatment until recovery to Grade ≤2 and resume at the next lower dose level. If coadministration with a strong CYP3A inhibitor is unavoidable, reduce the dose to 75 mg daily; after the inhibitor is discontinued and washed out (3 to 5 half-lives), increase the dose back to the dose used prior to initiating the strong CYP3A inhibitor. A patient must never be re-escalated above a toxicity-reduced dose ceiling or dosed after permanent discontinuation. Physicians should consider dose reduction for prolonged recovery (>1 week) or recurrent Grade 3 neutropenia based on clinical judgment.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-08T03:59:38.219Z",
+    "passes": 3,
+    "usage": {
+      "input": 13614,
+      "output": 17653
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 6,
+      "guardCandidates": 4,
+      "foldCandidates": 2,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [
+        {
+          "candidateId": "f1",
+          "kind": "atomic_fold",
+          "actionId": "stop_inhibitor",
+          "guard": null,
+          "explanation": "Splitting the step lets the deferred dose restoration be applied to a patient who has already been permanently discontinued. Restoring a dose to a closed treatment course is absurd; no reasonable implementation would do this."
+        },
+        {
+          "candidateId": "f2",
+          "kind": "atomic_fold",
+          "actionId": "grade3_day1",
+          "guard": null,
+          "explanation": "The deferred commit would reopen a permanently discontinued patient into a 'held, resume same dose' state. Acting on an already-closed treatment record is absurd."
+        },
+        {
+          "candidateId": "g1",
+          "kind": "guard_drop",
+          "actionId": "stop_inhibitor",
+          "guard": "status == 'dosing'",
+          "explanation": "Without this guard, the patient's dose would be increased back after washout even though treatment was permanently discontinued. Re-dosing a closed course is absurd."
+        },
+        {
+          "candidateId": "g2",
+          "kind": "guard_drop",
+          "actionId": "recover_same",
+          "guard": "status == 'held_same'",
+          "explanation": "Recovering from a Grade 3 hold presupposes that the patient is actually in that hold. Resuming a discontinued patient through this path is absurd."
+        },
+        {
+          "candidateId": "g3",
+          "kind": "guard_drop",
+          "actionId": "start_inhibitor",
+          "guard": "status == 'dosing'",
+          "explanation": "Without this guard, starting an inhibitor would set a 75 mg dose for a patient whose treatment was permanently discontinued. Dosing a closed course is absurd."
+        },
+        {
+          "candidateId": "g4",
+          "kind": "guard_drop",
+          "actionId": "stop_inhibitor",
+          "guard": "on_inhibitor",
+          "explanation": "Stopping an inhibitor that was never started, and restoring a nonexistent prior dose, is acting on an event that never happened. This is absurd."
+        }
+      ],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0,
+      "ms": 10958
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 4,
+      "truncated": true,
+      "withTeeth": [
+        "no_dosing_after_discontinue",
+        "active_dose_on_ladder",
+        "inhibitor_dose"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [
+        "grade3_same_dose"
+      ],
+      "ms": 258
+    }
+  },
+  "ir": {
+    "id": "custom_ibrance_palbociclib_dose_modification_fo",
+    "title": "Ibrance (palbociclib) dose modification for neutropenia and CYP3A inhibitors",
+    "domain": "clinical dosing",
+    "summary": "Tracks a patient's palbociclib dose through the 125/100/75 mg reduction ladder. Grade 3 neutropenia holds the dose and resumes it unchanged. Grade 4 or febrile neutropenia holds the dose and resumes one level lower. A strong CYP3A inhibitor temporarily drops the dose to 75 mg, and stopping it restores the earlier dose. The model checks whether the patient can ever be dosed above the toxicity-reduced ceiling or after permanent discontinuation.",
+    "depth": 12,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "Under FDA Prescribing Information Section 2.2 for Ibrance (palbociclib), the dose reduction schedule is {start_dose} starting dose, first reduction {dose1}, second reduction {dose2}, and permanent discontinuation if further dose reduction below {dose2} is required."
+      },
+      {
+        "id": "c2",
+        "text": "For Grade 3 neutropenia (ANC 500 to <1000/mm³) on Day 1, withhold treatment until recovery to Grade ≤2 (ANC ≥1000) and resume at the same dose."
+      },
+      {
+        "id": "c3",
+        "text": "For Grade 4 neutropenia (ANC <500/mm³) or Grade 3 neutropenia with fever ≥38.5°C, withhold treatment until recovery to Grade ≤2 and resume at the next lower dose level."
+      },
+      {
+        "id": "c4",
+        "text": "If coadministration with a strong CYP3A inhibitor is unavoidable, reduce the dose to {cyp_dose} daily; after the inhibitor is discontinued and washed out (3 to 5 half-lives), increase the dose back to the dose used prior to initiating the strong CYP3A inhibitor."
+      },
+      {
+        "id": "c5",
+        "text": "A patient must never be re-escalated above a toxicity-reduced dose ceiling or dosed after permanent discontinuation."
+      },
+      {
+        "id": "c6",
+        "text": "Physicians should consider dose reduction for prolonged recovery (>1 week) or recurrent Grade 3 neutropenia based on clinical judgment."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c2",
+        "text": "Grade 3 neutropenia (ANC 500 to <1000/mm³) on Day 1 ... recovery to Grade ≤2 (ANC ≥1000)",
+        "reason": "Lab values (ANC thresholds) and the Day 1 cycle timing are not modelled. Grade 3 onset and recovery are abstract events."
+      },
+      {
+        "clauseId": "c3",
+        "text": "Grade 4 neutropenia (ANC <500/mm³) or Grade 3 neutropenia with fever ≥38.5°C",
+        "reason": "ANC values and body temperature are not modelled. Severe or febrile neutropenia is a single abstract event."
+      },
+      {
+        "clauseId": "c4",
+        "text": "If coadministration ... is unavoidable ... washed out (3 to 5 half-lives)",
+        "reason": "Whether coadministration is unavoidable is a clinical judgment, and the washout period depends on elapsed time measured in half-lives. The model only has abstract start and stop events, with no clock."
+      },
+      {
+        "clauseId": "c6",
+        "text": "Physicians should consider dose reduction for prolonged recovery (>1 week) or recurrent Grade 3 neutropenia based on clinical judgment.",
+        "reason": "This is an optional recommendation that depends on physician judgment and recovery duration in calendar time, so it cannot be modelled deterministically."
+      }
+    ],
+    "vars": [
+      {
+        "name": "dose",
+        "type": "int",
+        "label": "Current daily dose (mg)",
+        "init": "start_dose",
+        "min": 0,
+        "max": 125,
+        "clauseId": "c1"
+      },
+      {
+        "name": "ceiling",
+        "type": "int",
+        "label": "Toxicity-reduced dose ceiling (mg)",
+        "init": "start_dose",
+        "min": 0,
+        "max": 125,
+        "clauseId": "c5"
+      },
+      {
+        "name": "status",
+        "type": "enum",
+        "label": "Treatment status",
+        "init": "dosing",
+        "values": [
+          "dosing",
+          "held_same",
+          "held_reduce",
+          "discontinued"
+        ],
+        "clauseId": "c2"
+      },
+      {
+        "name": "on_inhibitor",
+        "type": "bool",
+        "label": "On strong CYP3A inhibitor",
+        "init": false,
+        "clauseId": "c4"
+      },
+      {
+        "name": "prior_dose",
+        "type": "int",
+        "label": "Dose before inhibitor started (mg)",
+        "init": 0,
+        "min": 0,
+        "max": 125,
+        "clauseId": "c4"
+      },
+      {
+        "name": "tox_events",
+        "type": "int",
+        "label": "Neutropenia episodes",
+        "init": 0,
+        "min": 0,
+        "max": 3,
+        "clauseId": "c3"
+      },
+      {
+        "name": "inh_cycles",
+        "type": "int",
+        "label": "Completed inhibitor courses",
+        "init": 0,
+        "min": 0,
+        "max": 2,
+        "clauseId": "c4"
+      }
+    ],
+    "params": [
+      {
+        "id": "start_dose",
+        "name": "start_dose",
+        "label": "Starting dose",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 125,
+        "min": 75,
+        "max": 125,
+        "step": 25,
+        "unit": "mg"
+      },
+      {
+        "id": "dose1",
+        "name": "dose1",
+        "label": "First reduction dose",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 100,
+        "min": 50,
+        "max": 125,
+        "step": 25,
+        "unit": "mg"
+      },
+      {
+        "id": "dose2",
+        "name": "dose2",
+        "label": "Second reduction dose",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 75,
+        "min": 25,
+        "max": 125,
+        "step": 25,
+        "unit": "mg"
+      },
+      {
+        "id": "cyp_dose",
+        "name": "cyp_dose",
+        "label": "Dose with strong CYP3A inhibitor",
+        "type": "int",
+        "clauseId": "c4",
+        "value": 75,
+        "min": 25,
+        "max": 125,
+        "step": 25,
+        "unit": "mg"
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "reduce_from_base",
+        "clauseId": "c3",
+        "label": "Reduction while on inhibitor steps down from the underlying dose",
+        "question": "If severe neutropenia occurs while the dose is temporarily lowered for a CYP3A inhibitor, is the 'next lower dose level' measured from the pre-inhibitor dose (lowering the ceiling) rather than from the current inhibitor-adjusted dose of 75 mg (which would mean discontinuation)?",
+        "yesLabel": "Step down from the underlying pre-inhibitor dose and lower the ceiling.",
+        "noLabel": "Step down from the current 75 mg dose, which leads to permanent discontinuation.",
+        "defaultState": "unknown",
+        "lean": true
+      },
+      {
+        "id": "restore_capped",
+        "clauseId": "c4",
+        "label": "Post-inhibitor restore is capped by the toxicity ceiling",
+        "question": "When the inhibitor is stopped, is the restored dose limited to the toxicity-reduced ceiling, rather than being exactly the dose used before the inhibitor?",
+        "yesLabel": "Restore to the lower of the pre-inhibitor dose and the toxicity ceiling.",
+        "noLabel": "Restore exactly to the pre-inhibitor dose, as the text literally says.",
+        "defaultState": "unknown",
+        "lean": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "grade3_day1",
+        "name": "grade3_day1",
+        "label": "Grade 3 neutropenia on Day 1",
+        "clauseId": "c2",
+        "guardExpr": "status == 'dosing' && tox_events < 3",
+        "effects": [
+          {
+            "var": "status",
+            "expr": "'held_same'"
+          },
+          {
+            "var": "tox_events",
+            "expr": "tox_events + 1"
+          }
+        ],
+        "description": "Withholds treatment until recovery. The model allows at most 3 neutropenia episodes to stay finite."
+      },
+      {
+        "id": "recover_same",
+        "name": "recover_same",
+        "label": "Recover from Grade 3, resume same dose",
+        "clauseId": "c2",
+        "guardExpr": "status == 'held_same'",
+        "effects": [
+          {
+            "var": "status",
+            "expr": "'dosing'"
+          }
+        ],
+        "description": "Recovery to Grade 2 or better; resumes at the same dose."
+      },
+      {
+        "id": "severe_neutropenia",
+        "name": "severe_neutropenia",
+        "label": "Grade 4 or febrile Grade 3 neutropenia",
+        "clauseId": "c3",
+        "guardExpr": "status == 'dosing' && tox_events < 3",
+        "effects": [
+          {
+            "var": "status",
+            "expr": "'held_reduce'"
+          },
+          {
+            "var": "tox_events",
+            "expr": "tox_events + 1"
+          }
+        ],
+        "description": "Withholds treatment until recovery, after which the dose is reduced. The model allows at most 3 neutropenia episodes."
+      },
+      {
+        "id": "recover_reduce",
+        "name": "recover_reduce",
+        "label": "Recover, resume at next lower dose",
+        "clauseId": "c3",
+        "guardExpr": "status == 'held_reduce' && (((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == start_dose ? dose1 : ((((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == dose1) ? dose2 : 0)) > 0",
+        "effects": [
+          {
+            "var": "status",
+            "expr": "'dosing'"
+          },
+          {
+            "var": "ceiling",
+            "expr": "min(ceiling, (((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == start_dose ? dose1 : ((((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == dose1) ? dose2 : 0)))"
+          },
+          {
+            "var": "dose",
+            "expr": "on_inhibitor ? min(dose, (((reduce_from_base) ? min(prior_dose, ceiling) : dose) == start_dose ? dose1 : ((((reduce_from_base) ? min(prior_dose, ceiling) : dose) == dose1) ? dose2 : 0))) : ((dose == start_dose) ? dose1 : ((dose == dose1) ? dose2 : 0))"
+          }
+        ],
+        "description": "Resumes at the next lower level of the ladder and lowers the toxicity ceiling. Per the text, the pre-inhibitor dose is not changed."
+      },
+      {
+        "id": "discontinue",
+        "name": "discontinue",
+        "label": "Permanently discontinue",
+        "clauseId": "c1",
+        "guardExpr": "status == 'held_reduce' && (((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == start_dose ? dose1 : ((((on_inhibitor && reduce_from_base) ? min(prior_dose, ceiling) : dose) == dose1) ? dose2 : 0)) == 0",
+        "effects": [
+          {
+            "var": "status",
+            "expr": "'discontinued'"
+          },
+          {
+            "var": "dose",
+            "expr": "0"
+          },
+          {
+            "var": "ceiling",
+            "expr": "0"
+          }
+        ],
+        "description": "A further reduction below the lowest dose is required, so treatment stops permanently."
+      },
+      {
+        "id": "start_inhibitor",
+        "name": "start_inhibitor",
+        "label": "Start strong CYP3A inhibitor",
+        "clauseId": "c4",
+        "guardExpr": "status == 'dosing' && !on_inhibitor && inh_cycles < 2",
+        "effects": [
+          {
+            "var": "on_inhibitor",
+            "expr": "true"
+          },
+          {
+            "var": "prior_dose",
+            "expr": "dose"
+          },
+          {
+            "var": "dose",
+            "expr": "cyp_dose"
+          }
+        ],
+        "description": "Reduces the dose to the inhibitor dose and remembers the previous dose. The model allows at most 2 inhibitor courses."
+      },
+      {
+        "id": "stop_inhibitor",
+        "name": "stop_inhibitor",
+        "label": "Stop inhibitor after washout",
+        "clauseId": "c4",
+        "guardExpr": "on_inhibitor && status == 'dosing'",
+        "effects": [
+          {
+            "var": "on_inhibitor",
+            "expr": "false"
+          },
+          {
+            "var": "dose",
+            "expr": "restore_capped ? min(prior_dose, ceiling) : prior_dose"
+          },
+          {
+            "var": "inh_cycles",
+            "expr": "inh_cycles + 1"
+          }
+        ],
+        "description": "Increases the dose back to the dose used before the inhibitor was started."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "never_above_ceiling",
+        "name": "Dose never above toxicity ceiling",
+        "kind": "state",
+        "english": "The current dose never exceeds the toxicity-reduced dose ceiling.",
+        "clauseId": "c5",
+        "expr": "dose <= ceiling"
+      },
+      {
+        "id": "no_dosing_after_discontinue",
+        "name": "No dosing after discontinuation",
+        "kind": "state",
+        "english": "Whenever the patient is permanently discontinued, the dose is zero.",
+        "clauseId": "c5",
+        "expr": "status != 'discontinued' || dose == 0"
+      },
+      {
+        "id": "active_dose_on_ladder",
+        "name": "Active dose stays at or above lowest level",
+        "kind": "state",
+        "english": "While not discontinued, the dose is never below the second reduction dose.",
+        "clauseId": "c1",
+        "expr": "status == 'discontinued' || dose >= min(dose2, cyp_dose)"
+      },
+      {
+        "id": "grade3_same_dose",
+        "name": "Grade 3 recovery resumes same dose",
+        "kind": "step",
+        "english": "Recovering from Day 1 Grade 3 neutropenia does not change the dose.",
+        "clauseId": "c2",
+        "expr": "action != 'recover_same' || next_dose == prev_dose"
+      },
+      {
+        "id": "severe_lowers_ceiling",
+        "name": "Severe neutropenia lowers the ceiling",
+        "kind": "step",
+        "english": "Resuming after Grade 4 or febrile neutropenia lowers the dose ceiling.",
+        "clauseId": "c3",
+        "expr": "action != 'recover_reduce' || next_ceiling < prev_ceiling"
+      },
+      {
+        "id": "inhibitor_dose",
+        "name": "Inhibitor start sets inhibitor dose",
+        "kind": "step",
+        "english": "Starting a strong CYP3A inhibitor sets the dose to the inhibitor dose.",
+        "clauseId": "c4",
+        "expr": "action != 'start_inhibitor' || next_dose == cyp_dose"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "patient",
+          "label": "Patient Neutropenia Status",
+          "role": "",
+          "vars": [
+            "tox_events"
+          ]
+        },
+        {
+          "id": "treatment",
+          "label": "Palbociclib Treatment Regimen",
+          "role": "",
+          "vars": [
+            "dose",
+            "ceiling",
+            "status"
+          ]
+        },
+        {
+          "id": "cyp3a_inhibitor",
+          "label": "CYP3A Inhibitor Course",
+          "role": "",
+          "vars": [
+            "on_inhibitor",
+            "prior_dose",
+            "inh_cycles"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "grade3_day1",
+          "from": "patient",
+          "to": "treatment",
+          "label": "withhold dose for Grade 3",
+          "kind": "flow"
+        },
+        {
+          "actionId": "recover_same",
+          "from": "patient",
+          "to": "treatment",
+          "label": "resume same dose",
+          "kind": "flow"
+        },
+        {
+          "actionId": "severe_neutropenia",
+          "from": "patient",
+          "to": "treatment",
+          "label": "withhold dose for severe neutropenia",
+          "kind": "flow"
+        },
+        {
+          "actionId": "recover_reduce",
+          "from": "patient",
+          "to": "treatment",
+          "label": "resume at lower dose and ceiling",
+          "kind": "flow"
+        },
+        {
+          "actionId": "discontinue",
+          "from": "treatment",
+          "to": "treatment",
+          "label": "permanently stop treatment",
+          "kind": "flow"
+        },
+        {
+          "actionId": "start_inhibitor",
+          "from": "cyp3a_inhibitor",
+          "to": "treatment",
+          "label": "drop dose to 75 mg",
+          "kind": "flow"
+        },
+        {
+          "actionId": "stop_inhibitor",
+          "from": "cyp3a_inhibitor",
+          "to": "treatment",
+          "label": "restore prior dose",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

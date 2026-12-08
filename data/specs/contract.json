@@ -2,7 +2,7 @@
   "id": "contract",
   "title": "Prepaid milestone with termination and late acceptance",
   "domain": "contract",
-  "order": 4,
+  "order": 8,
   "provenance": {
     "kind": "live_generated",
     "prompt": "A customer prepays a $100 milestone with a 3-day cure period and post-termination acceptance blocking off by default. The contractor may claim the milestone when the customer accepts delivery. The customer may terminate before acceptance and recover the $100 prepayment. An acceptance already in the mail can still be recorded after termination. The parties together must never receive more than the amount deposited. Termination notices must be delivered by certified mail with a 30-day calendar notice period.",

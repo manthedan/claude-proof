@@ -25,7 +25,7 @@ const { verdictWord, previewContext, auditSummary } = await import('../public/sr
 const { readSpecFile } = await import('../public/src/upload.ts');
 const { remaining, nextStep } = await import('../public/src/overlays.ts');
 const { formalizeGapSummary, phaseText } = await import('../public/src/view-compose.ts');
-const { statusOf, specFromHash, hashForSpec } = await import('../public/src/shell.ts');
+const { statusOf, specFromHash, hashForSpec, shortName, listSpecs, isListed } = await import('../public/src/shell.ts');
 const { passLabel } = await import('../public/src/view-audit.ts');
 const { getPreset } = await import('../shared/presets/index.ts');
 const { normalizeIR, renderClause, hasTrailingUnit } = await import('../shared/ir.ts');
@@ -262,4 +262,18 @@ test('deep links and drafting phases: #spec=<id> round-trips, and each streamed 
     ['Compiling rules', 'Checking coverage', 'Testing unstated assumptions', 'Auditing translation']);
   assert.equal(phaseText('repair', 2), 'Refining rules (pass 2)');
   assert.equal(phaseText('something_new'), 'Checking rules');
+});
+
+test('sidebar listing: real-world and example groups, short names with acronyms, secondary examples listed only while open', () => {
+  assert.deepEqual([['medicaid', 'T'], ['aws-iam', 'T'], ['epa-water', 'T'], ['iam', 'T'], [undefined, 'Full title'], ['a-b-c', 'Full title']].map(([d, t]) => shortName(d, t!)),
+    ['Medicaid', 'AWS IAM', 'EPA Water', 'IAM', 'Full title', 'Full title']);
+  const rec = (id: string, domain = id) => ({ id, title: `${id} title`, domain, ir: getPreset('iam') });
+  const catalog = [rec('medicaid-ex-parte', 'medicaid'), rec('payments'), rec('aws-iam'), rec('iam'), rec('accounting'), rec('contract'), rec('custom_saved')];
+  const listed = listSpecs([rec('custom_mine')], catalog);
+  assert.deepEqual(listed.map((sp) => [sp.id, sp.origin, sp.group]), [
+    ['custom_mine', 'custom', null], ['medicaid-ex-parte', 'preset', 'real'], ['payments', 'preset', 'example'], ['aws-iam', 'preset', 'real'],
+    ['iam', 'preset', 'example'], ['custom_saved', 'saved', null],
+  ]);
+  assert.deepEqual(listSpecs([], catalog, 'contract').filter((sp) => sp.group === 'example').map((sp) => sp.id), ['payments', 'iam', 'contract']);
+  assert.ok(isListed('payments') && !isListed('accounting') && isListed('accounting', 'accounting'));
 });

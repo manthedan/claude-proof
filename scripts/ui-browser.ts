@@ -104,7 +104,7 @@ export async function launchBrowser(executablePath: string) {
 
   const port = await new Promise<number>((resolve, reject) => {
     let buf = '', debugPort: number | null = null;
-    const timer = setTimeout(() => reject(new Error(`Chromium did not open a DevTools port within 15s.\n${buf.slice(-500)}`)), 15_000);
+    const timer = setTimeout(() => reject(new Error(`Chromium did not open a DevTools port within 30s.\n${buf.slice(-500)}`)), 30_000);
     proc.stderr.on('data', (chunk) => {
       buf += chunk.toString('utf8');
       const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);

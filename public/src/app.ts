@@ -1,6 +1,6 @@
 // Entry point: wires state changes, the #spec deep link, resize, pointer, and keyboard shortcuts to views.
 import { requiredElement, toast } from './dom.ts';
-import { S, subscribe, init, allSpecs, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
+import { S, subscribe, init, hasSpec, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
 import { renderTop, syncPages, shownPage as visible } from './view-top.ts';
 import { renderSidebar } from './view-sidebar.ts';
 import { renderCompose } from './view-compose.ts';
@@ -88,7 +88,7 @@ await init(demoToken, specFromHash(window.location.hash));
 window.addEventListener('hashchange', () => {
   const id = specFromHash(window.location.hash);
   if (!id) return void (S.shell === 'spec' && newCheck());
-  if ((id !== S.specId || S.shell !== 'spec') && allSpecs().some((sp) => sp.id === id)) loadSpec(id);
+  if ((id !== S.specId || S.shell !== 'spec') && hasSpec(id)) loadSpec(id);
 });
 requiredElement('drawerBack').addEventListener('click', closeDrawer);
 

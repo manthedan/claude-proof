@@ -1,0 +1,382 @@
+{
+  "id": "epa-water-retest",
+  "title": "RTCR repeat sampling after a total coliform-positive routine sample",
+  "domain": "epa-water",
+  "order": 4,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "Under EPA Revised Total Coliform Rule 40 CFR § 141.858(a)(1)–(3), when a public water system is notified of a total coliform-positive routine sample, it must collect a set of at least three repeat samples within 24 hours of notification, with all repeat samples in the set collected on the same day. Lab results for each repeat sample in the set arrive as positive or negative. If any repeat sample in a set is total coliform-positive, the water system must collect another complete repeat sample set within 24 hours of notification. Only a complete repeat set in which all repeat samples test negative closes the repeat monitoring cycle. A monitoring incident must never be closed while any repeat sample in the active set tested positive or while fewer than three repeat samples have been evaluated. The State may grant a case-by-case extension beyond 24 hours if the utility demonstrates a logistical problem outside its control.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-08T04:01:33.183Z",
+    "passes": 3,
+    "usage": {
+      "input": 8083,
+      "output": 8294
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 4,
+      "guardCandidates": 4,
+      "foldCandidates": 0,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 0,
+      "ms": 8717
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 3,
+      "truncated": false,
+      "withTeeth": [
+        "closed_only_clean",
+        "close_step_safe",
+        "new_set_after_positive"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [],
+      "ms": 2
+    }
+  },
+  "ir": {
+    "id": "custom_rtcr_repeat_sampling_after_a_total_colif",
+    "title": "RTCR repeat sampling after a total coliform-positive routine sample",
+    "domain": "drinking water compliance",
+    "summary": "After a coliform-positive routine sample, the water system collects sets of repeat samples. Any positive result forces a new set. Only a complete all-negative set closes the incident.",
+    "depth": 36,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "Under EPA Revised Total Coliform Rule 40 CFR § 141.858(a)(1)–(3), when a public water system is notified of a total coliform-positive routine sample, it must collect a set of at least {min_repeats} repeat samples within 24 hours of notification, with all repeat samples in the set collected on the same day."
+      },
+      {
+        "id": "c2",
+        "text": "Lab results for each repeat sample in the set arrive as positive or negative."
+      },
+      {
+        "id": "c3",
+        "text": "If any repeat sample in a set is total coliform-positive, the water system must collect another complete repeat sample set within 24 hours of notification."
+      },
+      {
+        "id": "c4",
+        "text": "Only a complete repeat set in which all repeat samples test negative closes the repeat monitoring cycle."
+      },
+      {
+        "id": "c5",
+        "text": "A monitoring incident must never be closed while any repeat sample in the active set tested positive or while fewer than {min_repeats} repeat samples have been evaluated."
+      },
+      {
+        "id": "c6",
+        "text": "The State may grant a case-by-case extension beyond 24 hours if the utility demonstrates a logistical problem outside its control."
+      }
+    ],
+    "unsupportedClauses": [
+      {
+        "clauseId": "c1",
+        "text": "within 24 hours of notification, with all repeat samples in the set collected on the same day",
+        "reason": "The 24-hour deadline and the same-day collection requirement depend on wall-clock time. The model has no clock. Only the collection of the set itself is modelled."
+      },
+      {
+        "clauseId": "c3",
+        "text": "within 24 hours of notification",
+        "reason": "The deadline for the follow-up set is a wall-clock duration and is not modelled. Only the requirement to start a new set is modelled."
+      },
+      {
+        "clauseId": "c6",
+        "text": "The State may grant a case-by-case extension beyond 24 hours if the utility demonstrates a logistical problem outside its control.",
+        "reason": "This depends on elapsed time and on discretionary regulatory judgment about logistical problems. Neither can be represented in the model."
+      }
+    ],
+    "vars": [
+      {
+        "name": "phase",
+        "type": "enum",
+        "label": "Monitoring incident phase",
+        "init": "idle",
+        "values": [
+          "idle",
+          "repeat",
+          "closed"
+        ],
+        "clauseId": "c1"
+      },
+      {
+        "name": "collected",
+        "type": "int",
+        "label": "Repeat samples collected in active set",
+        "init": 0,
+        "min": 0,
+        "max": 5,
+        "clauseId": "c1"
+      },
+      {
+        "name": "evaluated",
+        "type": "int",
+        "label": "Repeat samples with lab results in active set",
+        "init": 0,
+        "min": 0,
+        "max": 5,
+        "clauseId": "c2"
+      },
+      {
+        "name": "positives",
+        "type": "int",
+        "label": "Positive repeat samples in active set",
+        "init": 0,
+        "min": 0,
+        "max": 5,
+        "clauseId": "c3"
+      },
+      {
+        "name": "sets",
+        "type": "int",
+        "label": "Repeat sets started",
+        "init": 0,
+        "min": 0,
+        "max": 3,
+        "clauseId": "c3"
+      }
+    ],
+    "params": [
+      {
+        "id": "min_repeats",
+        "name": "min_repeats",
+        "label": "Minimum repeat samples per set",
+        "type": "int",
+        "clauseId": "c1",
+        "value": 3,
+        "min": 1,
+        "max": 5,
+        "step": 1,
+        "unit": "samples"
+      }
+    ],
+    "assumptions": [],
+    "actions": [
+      {
+        "id": "notify_routine_positive",
+        "name": "notify_routine_positive",
+        "label": "System notified of coliform-positive routine sample",
+        "clauseId": "c1",
+        "guardExpr": "phase == 'idle'",
+        "effects": [
+          {
+            "var": "phase",
+            "expr": "'repeat'"
+          },
+          {
+            "var": "collected",
+            "expr": "0"
+          },
+          {
+            "var": "evaluated",
+            "expr": "0"
+          },
+          {
+            "var": "positives",
+            "expr": "0"
+          },
+          {
+            "var": "sets",
+            "expr": "1"
+          }
+        ],
+        "description": "Opens the incident and starts the first repeat set."
+      },
+      {
+        "id": "collect_repeat",
+        "name": "collect_repeat",
+        "label": "Collect a repeat sample",
+        "clauseId": "c1",
+        "guardExpr": "phase == 'repeat' && collected < min_repeats",
+        "effects": [
+          {
+            "var": "collected",
+            "expr": "collected + 1"
+          }
+        ],
+        "description": "Adds one repeat sample to the active set. Each set is bounded at the minimum size to keep the model finite."
+      },
+      {
+        "id": "result_negative",
+        "name": "result_negative",
+        "label": "Lab reports a repeat sample negative",
+        "clauseId": "c2",
+        "guardExpr": "phase == 'repeat' && evaluated < collected",
+        "effects": [
+          {
+            "var": "evaluated",
+            "expr": "evaluated + 1"
+          }
+        ],
+        "description": "A collected sample comes back total coliform-negative."
+      },
+      {
+        "id": "result_positive",
+        "name": "result_positive",
+        "label": "Lab reports a repeat sample positive",
+        "clauseId": "c2",
+        "guardExpr": "phase == 'repeat' && evaluated < collected",
+        "effects": [
+          {
+            "var": "evaluated",
+            "expr": "evaluated + 1"
+          },
+          {
+            "var": "positives",
+            "expr": "positives + 1"
+          }
+        ],
+        "description": "A collected sample comes back total coliform-positive."
+      },
+      {
+        "id": "start_new_set",
+        "name": "start_new_set",
+        "label": "Start another repeat set after a positive",
+        "clauseId": "c3",
+        "guardExpr": "phase == 'repeat' && positives > 0 && sets < 3",
+        "effects": [
+          {
+            "var": "collected",
+            "expr": "0"
+          },
+          {
+            "var": "evaluated",
+            "expr": "0"
+          },
+          {
+            "var": "positives",
+            "expr": "0"
+          },
+          {
+            "var": "sets",
+            "expr": "sets + 1"
+          }
+        ],
+        "description": "A positive repeat result requires a new complete set. The model allows at most three sets to stay finite."
+      },
+      {
+        "id": "close_incident",
+        "name": "close_incident",
+        "label": "Close the repeat monitoring cycle",
+        "clauseId": "c4",
+        "guardExpr": "phase == 'repeat' && collected >= min_repeats && evaluated == collected && positives == 0",
+        "effects": [
+          {
+            "var": "phase",
+            "expr": "'closed'"
+          }
+        ],
+        "description": "A complete set in which every sample tested negative closes the cycle."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "closed_only_clean",
+        "name": "Closed incident has a clean complete set",
+        "kind": "state",
+        "english": "Whenever the incident is closed, the active set has no positive samples and at least the minimum number of samples has been evaluated.",
+        "clauseId": "c5",
+        "expr": "phase != 'closed' || (positives == 0 && evaluated >= min_repeats)"
+      },
+      {
+        "id": "close_step_safe",
+        "name": "Closing never happens with positives or too few results",
+        "kind": "step",
+        "english": "Closing the incident only happens when the active set has no positive result and at least the minimum number of samples has been evaluated.",
+        "clauseId": "c5",
+        "expr": "action != 'close_incident' || (prev_positives == 0 && prev_evaluated >= min_repeats)"
+      },
+      {
+        "id": "new_set_after_positive",
+        "name": "New set only follows a positive",
+        "kind": "step",
+        "english": "A new repeat set is started only after a positive repeat result in the active set.",
+        "clauseId": "c3",
+        "expr": "action != 'start_new_set' || prev_positives > 0"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "water_system",
+          "label": "Water System Incident",
+          "role": "",
+          "vars": [
+            "phase",
+            "sets"
+          ]
+        },
+        {
+          "id": "repeat_set",
+          "label": "Active Repeat Sample Set",
+          "role": "",
+          "vars": [
+            "collected"
+          ]
+        },
+        {
+          "id": "lab",
+          "label": "Testing Lab Results",
+          "role": "",
+          "vars": [
+            "evaluated",
+            "positives"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "notify_routine_positive",
+          "from": "water_system",
+          "to": "repeat_set",
+          "label": "open incident and start first set",
+          "kind": "flow"
+        },
+        {
+          "actionId": "collect_repeat",
+          "from": "water_system",
+          "to": "repeat_set",
+          "label": "collect a repeat sample",
+          "kind": "flow"
+        },
+        {
+          "actionId": "result_negative",
+          "from": "lab",
+          "to": "repeat_set",
+          "label": "report sample negative",
+          "kind": "flow"
+        },
+        {
+          "actionId": "result_positive",
+          "from": "lab",
+          "to": "repeat_set",
+          "label": "report sample positive",
+          "kind": "flow"
+        },
+        {
+          "actionId": "start_new_set",
+          "from": "water_system",
+          "to": "repeat_set",
+          "label": "start new repeat set",
+          "kind": "flow"
+        },
+        {
+          "actionId": "close_incident",
+          "from": "lab",
+          "to": "water_system",
+          "label": "close incident on all-negative set",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

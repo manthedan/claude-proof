@@ -1,0 +1,590 @@
+{
+  "id": "aws-iam",
+  "title": "IAM same-account and organisation policy evaluation",
+  "domain": "aws-iam",
+  "order": 3,
+  "provenance": {
+    "kind": "live_generated",
+    "prompt": "When an IAM entity (user or role) requests access to a resource within the same account, AWS evaluates all the permissions granted by the identity-based and resource-based policies. The resulting permissions are the union of the permissions of the two types. If an action is allowed by an identity-based policy, a resource-based policy, or both, then AWS allows the action. An explicit deny in either of these policies overrides the allow. When AWS evaluates the identity-based policies and permissions boundary for a user, the resulting permissions are the intersection of the two categories. An explicit deny in either of these policies overrides the allow. When a user belongs to an account that is a member of an organization and accesses a resource that does not have a resource-based policy configured, the resulting permissions are the intersection of the user policies, service control policies (SCPs), and resource control policy (RCP). This means that an action must be allowed by all three policy types. An explicit deny in the identity-based policy, an SCP, or an RCP overrides the allow.",
+    "model": "claude-opus-5-5",
+    "generatedAt": "2026-12-07T14:26:00.000Z",
+    "passes": 3,
+    "usage": {
+      "input": 12075,
+      "output": 15422
+    },
+    "faithfulnessAudit": {
+      "ran": true,
+      "candidates": 8,
+      "guardCandidates": 8,
+      "foldCandidates": 0,
+      "converted": [],
+      "rejected": [],
+      "statedDefaults": [],
+      "unverifiedQuotes": [],
+      "truncated": false,
+      "unresolved": [],
+      "unresolvedCount": 2
+    },
+    "roundTripCheck": {
+      "ran": true,
+      "discrepanciesFound": 0,
+      "repaired": false,
+      "unresolved": []
+    },
+    "specTeeth": {
+      "checked": 5,
+      "truncated": true,
+      "withTeeth": [
+        "explicit_deny_wins",
+        "union_allows",
+        "org_intersection"
+      ],
+      "survivedMutations": [],
+      "inconclusive": [
+        "decision_only_by_evaluation",
+        "always_decided"
+      ],
+      "ms": 1168
+    }
+  },
+  "ir": {
+    "id": "custom_iam_same_account_and_organisation_policy",
+    "title": "IAM same-account and organisation policy evaluation",
+    "domain": "access control",
+    "summary": "Policies are attached in any order, then one access request is evaluated. Identity and resource policies combine as a union. Permissions boundaries intersect with identity policies, and inside an organisation SCPs and RCPs intersect as well. An explicit deny always wins.",
+    "depth": 10,
+    "sourceClauses": [
+      {
+        "id": "c1",
+        "text": "When an IAM entity (user or role) requests access to a resource within the same account, AWS evaluates all the permissions granted by the identity-based and resource-based policies."
+      },
+      {
+        "id": "c2",
+        "text": "The resulting permissions are the union of the permissions of the two types."
+      },
+      {
+        "id": "c3",
+        "text": "If an action is allowed by an identity-based policy, a resource-based policy, or both, then AWS allows the action."
+      },
+      {
+        "id": "c4",
+        "text": "An explicit deny in either of these policies overrides the allow."
+      },
+      {
+        "id": "c5",
+        "text": "When AWS evaluates the identity-based policies and permissions boundary for a user, the resulting permissions are the intersection of the two categories."
+      },
+      {
+        "id": "c6",
+        "text": "An explicit deny in either of these policies overrides the allow."
+      },
+      {
+        "id": "c7",
+        "text": "When a user belongs to an account that is a member of an organization and accesses a resource that does not have a resource-based policy configured, the resulting permissions are the intersection of the user policies, service control policies (SCPs), and resource control policy (RCP)."
+      },
+      {
+        "id": "c8",
+        "text": "This means that an action must be allowed by all three policy types."
+      },
+      {
+        "id": "c9",
+        "text": "An explicit deny in the identity-based policy, an SCP, or an RCP overrides the allow."
+      }
+    ],
+    "unsupportedClauses": [],
+    "vars": [
+      {
+        "name": "idp",
+        "type": "enum",
+        "label": "Identity-based policy verdict for the action",
+        "init": "neutral",
+        "values": [
+          "neutral",
+          "allow",
+          "deny"
+        ],
+        "clauseId": "c1"
+      },
+      {
+        "name": "rbp",
+        "type": "enum",
+        "label": "Resource-based policy on the resource",
+        "init": "absent",
+        "values": [
+          "absent",
+          "neutral",
+          "allow",
+          "deny"
+        ],
+        "clauseId": "c1"
+      },
+      {
+        "name": "bnd",
+        "type": "enum",
+        "label": "Permissions boundary",
+        "init": "absent",
+        "values": [
+          "absent",
+          "neutral",
+          "allow",
+          "deny"
+        ],
+        "clauseId": "c5"
+      },
+      {
+        "name": "in_org",
+        "type": "bool",
+        "label": "Account is an organisation member",
+        "init": false,
+        "clauseId": "c7"
+      },
+      {
+        "name": "scp",
+        "type": "enum",
+        "label": "SCP verdict",
+        "init": "neutral",
+        "values": [
+          "neutral",
+          "allow",
+          "deny"
+        ],
+        "clauseId": "c7"
+      },
+      {
+        "name": "rcp",
+        "type": "enum",
+        "label": "RCP verdict",
+        "init": "neutral",
+        "values": [
+          "neutral",
+          "allow",
+          "deny"
+        ],
+        "clauseId": "c7"
+      },
+      {
+        "name": "decision",
+        "type": "enum",
+        "label": "Access decision",
+        "init": "pending",
+        "values": [
+          "pending",
+          "allowed",
+          "denied"
+        ],
+        "clauseId": "c3"
+      }
+    ],
+    "params": [],
+    "assumptions": [
+      {
+        "id": "rb_bypasses_boundary",
+        "clauseId": "c5",
+        "label": "Resource policy allow bypasses the boundary",
+        "question": "In the same account, when a resource-based policy allows the action, is the request allowed even if the permissions boundary does not allow it?",
+        "yesLabel": "A resource-based allow is unioned in after the boundary, so the boundary does not limit it.",
+        "noLabel": "The boundary limits all allows, including those from resource-based policies.",
+        "defaultState": "unknown",
+        "lean": false
+      },
+      {
+        "id": "org_limits_apply_with_rbp",
+        "clauseId": "c7",
+        "label": "SCP/RCP limits apply when a resource policy exists",
+        "question": "For an organisation member, do SCPs and RCPs still have to allow the action when the resource does have a resource-based policy?",
+        "yesLabel": "SCPs and RCPs must allow the action whether or not a resource-based policy exists.",
+        "noLabel": "The SCP/RCP intersection only applies when the resource has no resource-based policy.",
+        "defaultState": "unknown",
+        "lean": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "identity_allow",
+        "name": "identity_allow",
+        "label": "Identity policy allows the action",
+        "clauseId": "c1",
+        "guardExpr": "decision == 'pending' && idp == 'neutral'",
+        "effects": [
+          {
+            "var": "idp",
+            "expr": "'allow'"
+          }
+        ],
+        "description": "An identity-based policy grants the action."
+      },
+      {
+        "id": "identity_deny",
+        "name": "identity_deny",
+        "label": "Identity policy explicitly denies the action",
+        "clauseId": "c4",
+        "guardExpr": "decision == 'pending' && idp == 'neutral'",
+        "effects": [
+          {
+            "var": "idp",
+            "expr": "'deny'"
+          }
+        ],
+        "description": "An identity-based policy explicitly denies the action."
+      },
+      {
+        "id": "attach_rbp",
+        "name": "attach_rbp",
+        "label": "Attach a resource-based policy",
+        "clauseId": "c1",
+        "guardExpr": "decision == 'pending' && rbp == 'absent'",
+        "effects": [
+          {
+            "var": "rbp",
+            "expr": "'neutral'"
+          }
+        ],
+        "description": "Attaches a resource-based policy that does not mention the action."
+      },
+      {
+        "id": "rbp_allow",
+        "name": "rbp_allow",
+        "label": "Resource policy allows the action",
+        "clauseId": "c3",
+        "guardExpr": "decision == 'pending' && (rbp == 'absent' || rbp == 'neutral')",
+        "effects": [
+          {
+            "var": "rbp",
+            "expr": "'allow'"
+          }
+        ],
+        "description": "A resource-based policy grants the action."
+      },
+      {
+        "id": "rbp_deny",
+        "name": "rbp_deny",
+        "label": "Resource policy explicitly denies the action",
+        "clauseId": "c4",
+        "guardExpr": "decision == 'pending' && (rbp == 'absent' || rbp == 'neutral')",
+        "effects": [
+          {
+            "var": "rbp",
+            "expr": "'deny'"
+          }
+        ],
+        "description": "A resource-based policy explicitly denies the action."
+      },
+      {
+        "id": "attach_boundary",
+        "name": "attach_boundary",
+        "label": "Attach a permissions boundary",
+        "clauseId": "c5",
+        "guardExpr": "decision == 'pending' && bnd == 'absent'",
+        "effects": [
+          {
+            "var": "bnd",
+            "expr": "'neutral'"
+          }
+        ],
+        "description": "Attaches a boundary that does not mention the action."
+      },
+      {
+        "id": "boundary_allow",
+        "name": "boundary_allow",
+        "label": "Boundary allows the action",
+        "clauseId": "c5",
+        "guardExpr": "decision == 'pending' && (bnd == 'absent' || bnd == 'neutral')",
+        "effects": [
+          {
+            "var": "bnd",
+            "expr": "'allow'"
+          }
+        ],
+        "description": "The permissions boundary allows the action."
+      },
+      {
+        "id": "boundary_deny",
+        "name": "boundary_deny",
+        "label": "Boundary explicitly denies the action",
+        "clauseId": "c6",
+        "guardExpr": "decision == 'pending' && (bnd == 'absent' || bnd == 'neutral')",
+        "effects": [
+          {
+            "var": "bnd",
+            "expr": "'deny'"
+          }
+        ],
+        "description": "The permissions boundary explicitly denies the action."
+      },
+      {
+        "id": "join_org",
+        "name": "join_org",
+        "label": "Account joins an organisation",
+        "clauseId": "c7",
+        "guardExpr": "decision == 'pending' && !in_org",
+        "effects": [
+          {
+            "var": "in_org",
+            "expr": "true"
+          }
+        ],
+        "description": "The account becomes an organisation member."
+      },
+      {
+        "id": "scp_allow",
+        "name": "scp_allow",
+        "label": "SCP allows the action",
+        "clauseId": "c8",
+        "guardExpr": "decision == 'pending' && in_org && scp == 'neutral'",
+        "effects": [
+          {
+            "var": "scp",
+            "expr": "'allow'"
+          }
+        ],
+        "description": "A service control policy allows the action."
+      },
+      {
+        "id": "scp_deny",
+        "name": "scp_deny",
+        "label": "SCP explicitly denies the action",
+        "clauseId": "c9",
+        "guardExpr": "decision == 'pending' && in_org && scp == 'neutral'",
+        "effects": [
+          {
+            "var": "scp",
+            "expr": "'deny'"
+          }
+        ],
+        "description": "A service control policy explicitly denies the action."
+      },
+      {
+        "id": "rcp_allow",
+        "name": "rcp_allow",
+        "label": "RCP allows the action",
+        "clauseId": "c8",
+        "guardExpr": "decision == 'pending' && in_org && rcp == 'neutral'",
+        "effects": [
+          {
+            "var": "rcp",
+            "expr": "'allow'"
+          }
+        ],
+        "description": "A resource control policy allows the action."
+      },
+      {
+        "id": "rcp_deny",
+        "name": "rcp_deny",
+        "label": "RCP explicitly denies the action",
+        "clauseId": "c9",
+        "guardExpr": "decision == 'pending' && in_org && rcp == 'neutral'",
+        "effects": [
+          {
+            "var": "rcp",
+            "expr": "'deny'"
+          }
+        ],
+        "description": "A resource control policy explicitly denies the action."
+      },
+      {
+        "id": "evaluate",
+        "name": "evaluate",
+        "label": "AWS evaluates the request",
+        "clauseId": "c2",
+        "guardExpr": "decision == 'pending'",
+        "effects": [
+          {
+            "var": "decision",
+            "expr": "(!(idp == 'deny' || rbp == 'deny' || bnd == 'deny' || (in_org && (scp == 'deny' || rcp == 'deny'))) && ((idp == 'allow' && (bnd == 'absent' || bnd == 'allow')) || (rbp == 'allow' && (rb_bypasses_boundary || bnd == 'absent' || bnd == 'allow'))) && (!in_org || (rbp != 'absent' && !org_limits_apply_with_rbp) || (scp == 'allow' && rcp == 'allow'))) ? 'allowed' : 'denied'"
+          }
+        ],
+        "description": "Explicit denies win. The identity and resource allows are unioned. The boundary intersects with the identity allows. Inside an organisation, the SCP and RCP must both allow the action."
+      }
+    ],
+    "invariants": [
+      {
+        "id": "explicit_deny_wins",
+        "name": "Explicit deny overrides allow",
+        "kind": "state",
+        "english": "An allowed request never has an explicit deny in the identity policy, resource policy, boundary, SCP or RCP.",
+        "clauseId": "c4",
+        "expr": "decision != 'allowed' || (idp != 'deny' && rbp != 'deny' && bnd != 'deny' && !(in_org && (scp == 'deny' || rcp == 'deny')))"
+      },
+      {
+        "id": "union_allows",
+        "name": "Union of identity and resource allows",
+        "kind": "state",
+        "english": "Outside an organisation, with no boundary and no explicit deny, an allow from either the identity or the resource policy results in access.",
+        "clauseId": "c3",
+        "expr": "decision == 'pending' || in_org || bnd != 'absent' || idp == 'deny' || rbp == 'deny' || !(idp == 'allow' || rbp == 'allow') || decision == 'allowed'"
+      },
+      {
+        "id": "boundary_intersection",
+        "name": "Boundary limits permissions",
+        "kind": "state",
+        "english": "When a permissions boundary exists, access is allowed only if the boundary allows the action.",
+        "clauseId": "c5",
+        "expr": "decision != 'allowed' || bnd == 'absent' || bnd == 'allow'"
+      },
+      {
+        "id": "org_intersection",
+        "name": "All three policy types must allow",
+        "kind": "state",
+        "english": "For an organisation member accessing a resource without a resource-based policy, access requires the identity policy, the SCP and the RCP all to allow.",
+        "clauseId": "c8",
+        "expr": "decision != 'allowed' || !in_org || rbp != 'absent' || (idp == 'allow' && scp == 'allow' && rcp == 'allow')"
+      },
+      {
+        "id": "decision_only_by_evaluation",
+        "name": "Only evaluation sets the decision, once",
+        "kind": "step",
+        "english": "The decision changes only when AWS evaluates a pending request, and evaluation always produces a final allow or deny; any other event leaves the decision unchanged.",
+        "clauseId": "c1",
+        "expr": "(action == 'evaluate' && prev_decision == 'pending' && next_decision != 'pending') || (action != 'evaluate' && next_decision == prev_decision)"
+      },
+      {
+        "id": "always_decided",
+        "name": "Every request is decided",
+        "kind": "terminal",
+        "english": "No end state is left without a decision.",
+        "clauseId": "c2",
+        "expr": "decision != 'pending'"
+      }
+    ],
+    "diagram": {
+      "entities": [
+        {
+          "id": "principal",
+          "label": "IAM Principal (identity policy & boundary)",
+          "role": "",
+          "vars": [
+            "idp",
+            "bnd"
+          ]
+        },
+        {
+          "id": "resource",
+          "label": "Resource (resource policy)",
+          "role": "",
+          "vars": [
+            "rbp"
+          ]
+        },
+        {
+          "id": "organisation",
+          "label": "AWS Organisation (SCP & RCP)",
+          "role": "",
+          "vars": [
+            "in_org",
+            "scp",
+            "rcp"
+          ]
+        },
+        {
+          "id": "evaluator",
+          "label": "AWS Policy Evaluator",
+          "role": "",
+          "vars": [
+            "decision"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "actionId": "identity_allow",
+          "from": "principal",
+          "to": "principal",
+          "label": "grant action in identity policy",
+          "kind": "flow"
+        },
+        {
+          "actionId": "identity_deny",
+          "from": "principal",
+          "to": "principal",
+          "label": "deny action in identity policy",
+          "kind": "flow"
+        },
+        {
+          "actionId": "attach_rbp",
+          "from": "resource",
+          "to": "resource",
+          "label": "attach resource policy",
+          "kind": "flow"
+        },
+        {
+          "actionId": "rbp_allow",
+          "from": "resource",
+          "to": "resource",
+          "label": "grant action in resource policy",
+          "kind": "flow"
+        },
+        {
+          "actionId": "rbp_deny",
+          "from": "resource",
+          "to": "resource",
+          "label": "deny action in resource policy",
+          "kind": "flow"
+        },
+        {
+          "actionId": "attach_boundary",
+          "from": "principal",
+          "to": "principal",
+          "label": "attach permissions boundary",
+          "kind": "flow"
+        },
+        {
+          "actionId": "boundary_allow",
+          "from": "principal",
+          "to": "principal",
+          "label": "boundary allows action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "boundary_deny",
+          "from": "principal",
+          "to": "principal",
+          "label": "boundary denies action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "join_org",
+          "from": "organisation",
+          "to": "organisation",
+          "label": "account joins organisation",
+          "kind": "flow"
+        },
+        {
+          "actionId": "scp_allow",
+          "from": "organisation",
+          "to": "principal",
+          "label": "SCP allows action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "scp_deny",
+          "from": "organisation",
+          "to": "principal",
+          "label": "SCP denies action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "rcp_allow",
+          "from": "organisation",
+          "to": "resource",
+          "label": "RCP allows action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "rcp_deny",
+          "from": "organisation",
+          "to": "resource",
+          "label": "RCP denies action",
+          "kind": "flow"
+        },
+        {
+          "actionId": "evaluate",
+          "from": "principal",
+          "to": "evaluator",
+          "label": "evaluate access request",
+          "kind": "flow"
+        }
+      ]
+    }
+  }
+}

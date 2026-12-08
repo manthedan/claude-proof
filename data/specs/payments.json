@@ -2,7 +2,7 @@
   "id": "payments",
   "title": "Escrow order refunds and chargeback reversals",
   "domain": "payments",
-  "order": 0,
+  "order": 2,
   "provenance": {
     "kind": "live_generated",
     "prompt": "A buyer pays $80 on a card plus a $20 promotional credit toward a $100 escrow order, with webhook deduplication off by default. The merchant can release the order once delivery is confirmed. Support can refund an unreleased order up to $100. The bank may also reverse the payment after a dispute, and can deliver the reversal notice up to 2 times. The buyer must never receive more back than they paid. Disputed chargebacks must be reviewed by a fraud analyst within 5 business days.",

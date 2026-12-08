@@ -2,7 +2,7 @@
   "id": "benefits",
   "title": "Quarterly covered visits with reservations and late claims",
   "domain": "benefits",
-  "order": 2,
+  "order": 6,
   "provenance": {
     "kind": "live_generated",
     "prompt": "Each member receives 2 covered visits per quarter, with strict late-claim rejection off by default. A clinic can reserve a covered visit before the appointment and claim it after treatment. Canceling a reservation restores the visit. A clinic may submit a late claim for a canceled appointment if treatment actually happened. The plan must never pay for more than 2 visits per member per quarter. Clinics must retain signed patient treatment records for seven years for compliance audits.",

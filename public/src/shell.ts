@@ -1,6 +1,7 @@
 // Workspace shell helpers: the live status behind each sidebar dot and the `#spec=<id>` deep link (pure; no DOM, no state).
 import type { IR, CheckResult } from '../shared/types.ts';
 import { verify } from '../shared/solver.ts';
+import { PRESETS, PRESET_GROUPS } from '../shared/presets/index.ts';
 import { resolveEffectiveVerdict, type EffectiveVerdict } from './verdict.ts';
 
 export type SpecStatus = { tone: 'bad' | 'warn' | 'ok' | 'none'; label: string };
@@ -31,7 +32,7 @@ export function specFromHash(hash: string): string | null {
   try { return decodeURIComponent(m[1]); } catch { return null; }
 }
 
-const ACRONYMS = new Set(['iam', 'api', 'sla', 'kyc', 'hr', 'it']);
+const ACRONYMS = new Set(['iam', 'api', 'sla', 'kyc', 'hr', 'it', 'aws', 'epa']);
 /** Short sidebar name for a bundled check: its domain as a word or two ("Payments", "IAM"); the full title when there is none. */
 export function shortName(domain: string | undefined, title: string) {
   const words = (domain ?? '').trim().split(/[\s_-]+/).filter(Boolean);
@@ -44,11 +45,20 @@ export function hookOf(ir: Pick<IR, 'tagline' | 'summary' | 'title'>, short: str
 }
 
 type Listed = { id: string; title: string; domain?: string; ir: IR };
-/** Every check in sidebar order: the user's own first, then the catalog (bundled checks and ones saved on the server). */
-export const listSpecs = (custom: Listed[], catalog: Listed[]) => [
-  ...custom.map((c) => ({ id: c.id, title: c.title, short: c.title, tagline: 'Your rules', ir: c.ir, origin: 'custom' })),
-  ...catalog.map((p) => {
+const EXAMPLES = new Set(PRESETS.map((p) => p.id)), SECONDARY = new Set(PRESET_GROUPS.secondary);
+/** Is this a check to list? Secondary examples stay out of the sidebar (still served, still deep-linkable) unless one is the open check. */
+export const isListed = (id: string, openId: string | null = null) => !SECONDARY.has(id) || id === openId;
+/**
+ * Every check in sidebar order: the user's own first, then the catalog (bundled checks and ones saved on the server).
+ * A bundled check is a built-in `example` or, when it comes from a real published rule text, `real`.
+ */
+export const listSpecs = (custom: Listed[], catalog: Listed[], openId: string | null = null) => [
+  ...custom.map((c) => ({ id: c.id, title: c.title, short: c.title, tagline: 'Your rules', ir: c.ir, origin: 'custom', group: null })),
+  ...catalog.filter((p) => isListed(p.id, openId)).map((p) => {
     const preset = !p.id.startsWith('custom_'), short = preset ? shortName(p.domain, p.title) : p.title;
-    return { id: p.id, title: p.title, short, tagline: hookOf(p.ir, short), ir: p.ir, origin: preset ? 'preset' : 'saved' };
+    return {
+      id: p.id, title: p.title, short, tagline: hookOf(p.ir, short), ir: p.ir, origin: preset ? 'preset' : 'saved',
+      group: !preset ? null : EXAMPLES.has(p.id) ? 'example' : 'real',
+    };
   }),
 ];
