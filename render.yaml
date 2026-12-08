@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: claude-proof
+    runtime: docker
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /api/status
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY
+        value: "1"

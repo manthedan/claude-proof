@@ -53,10 +53,12 @@ export const activeIR = () => requireState(S.ir, 'No specification is loaded.');
 export const activeResult = () => requireState(S.result?.ok ? S.result : null, 'No checked model is loaded.');
 
 const listeners = new Set<(scope: string) => void>();
-export const subscribe = (fn: (scope: string) => void) => listeners.add(fn);
+export const subscribe = (fn: (scope: string) => void) => {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+};
 export const emit = (scope = 'all') => listeners.forEach((fn) => fn(scope));
 const emitIf = (changed: boolean, scope = 'all') => { if (changed) emit(scope); };
-
 export const formalSig = (ir: IR) => JSON.stringify([ir.actions.map((a) => [a.id, a.guardExpr, a.effects]), ir.invariants.map((v) => [v.id, v.expr])]);
 export const configSig = (ir: IR) => JSON.stringify([ir.params.map((p) => p.value), ir.assumptions.map((a) => a.defaultState), ir.depth, formalSig(ir)]);
 export const backSig = (ir: IR = activeIR(), specId = S.specId) => `${specId ?? ''}|${configSig(ir)}`;

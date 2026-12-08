@@ -297,3 +297,37 @@ test('sidebar listing: real-world and example groups, short names with acronyms,
   assert.deepEqual(listSpecs([], catalog, 'contract').filter((sp) => sp.group === 'example').map((sp) => sp.id), ['payments', 'iam', 'contract']);
   assert.ok(isListed('payments') && !isListed('accounting') && isListed('accounting', 'accounting'));
 });
+
+test('MCP bridge sends exact decisions, contract digest and a teardown response', async t => {
+  const { connectWorkbench } = await import('../public/src/mcp-app-bridge.ts');
+  const messages: Record<string, any>[] = [];
+  const events = new EventTarget();
+  const parent = { postMessage(message: Record<string, any>) { messages.push(message); } };
+  const deliver = (data: object) => events.dispatchEvent(Object.assign(new Event('message'), {
+    source: parent, origin: 'https://claude.ai', data: { jsonrpc: '2.0', ...data },
+  }));
+  Object.assign(globalThis, {
+    window: Object.assign(events, { parent }), document: { documentElement: { dataset: {} }, body: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
+  t.after(() => { for (const key of ['window', 'document', 'ResizeObserver']) Reflect.deleteProperty(globalThis, key); });
+  const ir = getPreset('payments');
+  ir.params[0].id = 'host_parameter_id';
+  ir.assumptions[0].defaultState = 'yes';
+  ir.assumptions[0].yesLabel = 'Refund cash.';
+  let changed = () => {};
+  const connected = connectWorkbench(() => {}, fn => { changed = fn; return () => { changed = () => {}; }; }, () => ({ ir, verdict: 'ambiguous', id: ir.id }), () => 'a'.repeat(64));
+  deliver({ id: messages[0].id, result: {} });
+  await connected;
+  changed();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const ctx = messages.find(m => m.method === 'ui/update-model-context')!;
+  assert.deepEqual(ctx.params.structuredContent, {
+    assumptions: Object.fromEntries(ir.assumptions.map(a => [a.id, a.defaultState])),
+    params: Object.fromEntries(ir.params.map(p => [p.id, p.value])), contractDigest: 'a'.repeat(64),
+  });
+  assert.doesNotMatch(ctx.params.content[0].text, /\.\./);
+  deliver({ id: ctx.id, result: {} });
+  deliver({ id: 'teardown', method: 'ui/resource-teardown' });
+  assert.deepEqual(messages.at(-1), { jsonrpc: '2.0', id: 'teardown', result: {} });
+});

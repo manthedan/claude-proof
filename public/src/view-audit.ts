@@ -17,7 +17,8 @@ function readBack() {
   const ir = activeIR(), b = S.back, stale = isBackStale(b, backSig(ir)), ready = b.status === 'ready' && !stale;
   const read = new Map((ready ? b.items ?? [] : []).map((i) => [`${i.kind}:${i.id}`, i.english]));
   const note = (state: string, cls: string, ...kids: unknown[]) => h('p', { class: cls, id: 'backState', data: { state } }, kids);
-  const control = !S.live.live ? note('unavailable', 'aside-note', 'Live read-back requires ', envKey(), ' on the server. Each sentence is shown beside the rule that was checked.')
+  const control = document.documentElement.dataset?.mcpApp === '1' ? note('unavailable', 'aside-note', 'Ask Claude in chat to review the model against your original text.')
+    : !S.live.live ? note('unavailable', 'aside-note', 'Live read-back requires ', envKey(), ' on the server. Each sentence is shown beside the rule that was checked.')
     : b.status === 'loading' ? note('loading', 'aside-note', 'Reading the checked rules back…')
     : b.status === 'error' ? note('error', 'aside-note bad', b.error, ' ', lk('Try again', fetchBack))
     : ready ? note('ready', 'aside-note', `Read back by ${b.model ?? 'the model'}, which saw only the checked rules.`, b.missing.length ? ` ${plural(b.missing.length, 'rule')} came back without a reading.` : '', ' ', lk('Run again', fetchBack))

@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleRpc, SUPPORTED_PROTOCOL_VERSIONS } from '../scripts/mcp-server.ts';
-import { HttpError, readBody, sendJson } from '../server/lib/http.ts';
+import { mcpLimiter } from '../server/lib/ratelimit.ts';
+import { enforceRateLimit, HttpError, readBody, sendJson } from '../server/lib/http.ts';
 
 export default async function mcp(req: IncomingMessage, res: ServerResponse) {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version');
@@ -17,6 +19,15 @@ export default async function mcp(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Allow', 'POST, OPTIONS');
     return empty(405);
   }
+  const headers: Record<string, string> = {};
+  try {
+    enforceRateLimit(mcpLimiter, req, headers);
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+    req.resume?.();
+    return sendJson(res, err.status, { error: err.code, message: err.message }, { ...headers, ...err.extra.headers });
+  }
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
   let body: unknown;
   try {
     body = await readBody(req, 512 * 1024, JSON.parse);

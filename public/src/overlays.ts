@@ -6,7 +6,7 @@ import { clauseParts, renderClause, formatValue } from '../shared/ir.ts';
 import { verdictWord, VERDICT_CLASS, renderClauseSegments } from './words.ts';
 import { problemLines } from './problems.ts';
 import {
-  activeIR, activeResult, S, configSig, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
+  activeIR, activeResult, S, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
   askPlain, selectGuarantee, hasZ3Disagreement, setPage, activeZ3,
 } from './state.ts';
 
@@ -226,14 +226,19 @@ export function nextStep(result: { counts?: Partial<Record<Verdict, number>>; de
     : tally.caveats ? 'Review the audit findings before handing off.' : 'Check the spec before handing off.';
 }
 
-function handoff() {
+export function currentHandoff() {
   const omitted = omittedFrom(S.compiled), auditWarnings = collectAuditWarnings(S.provenance);
-  const key = `${S.specId}|${configSig(activeIR())}|${JSON.stringify(omitted)}|${JSON.stringify(auditWarnings)}`;
+  const key = JSON.stringify([activeIR(), S.base, S.provenance, omitted]);
   if (handoffCache.key !== key) {
     try { handoffCache = { key, out: generateHandoff(activeIR(), { omittedSentences: omitted, auditWarnings, provenance: S.provenance, baseline: S.base }), error: null }; }
     catch (e) { handoffCache = { key, out: null, error: e instanceof Error ? e.message : String(e) }; }
   }
-  const { out, error } = handoffCache;
+  return handoffCache;
+}
+
+function handoff() {
+  const omitted = omittedFrom(S.compiled);
+  const { out, error } = currentHandoff();
   if (!out) return h('div', { class: 'handoff-doc' }, h('h1', { text: 'Hand off' }), h('p', { class: 'callout bad', id: 'handoffIssues', text: error }));
   const r = out.result, mcp = S.handoffTab === MCP_TAB, file = out.files.find((f) => f.name === S.handoffTab) ?? out.files[0];
   const isProse = /\.(md|txt)$/i.test(file.name), open = r.invariants.filter((v) => v.status !== 'proven'), excluded = activeIR().unsupportedClauses.length + omitted.length;

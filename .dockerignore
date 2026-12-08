@@ -1,0 +1,11 @@
+node_modules
+.git
+.venv
+.env
+.env.*
+dist
+public/dist
+evals/.out
+*.log
+.hypothesis
+.pytest_cache

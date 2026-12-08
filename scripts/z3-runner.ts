@@ -1,3 +1,4 @@
+import { verify } from '../shared/solver.ts';
 import { Z3_SYMBOLIC_BUDGET_S, generateZ3 } from '../shared/codegen.ts';
 import type { CheckedModel, InvariantVerdict, IR } from '../shared/types.ts';
 import { findPython, runPython } from './python-env.ts';
@@ -7,6 +8,11 @@ import { tmpdir } from 'node:os';
 import { reconcile, type BackendResult, type ReconcileVerdict } from '../shared/algebra.ts';
 
 export const MCP_Z3_TIMEOUT_MS = Z3_SYMBOLIC_BUDGET_S * 1000 + 10_000;
+
+export function z3TimeoutMessage(timeout: number, worlds?: number) {
+  const scope = worlds === undefined ? '' : ` across ${worlds} open world${worlds === 1 ? '' : 's'}`;
+  return `Z3 timed out after ${timeout / 1000}s${scope} — try settling open questions first.`;
+}
 
 export interface Z3Out {
   agrees?: boolean;
@@ -26,8 +32,12 @@ export function runZ3InductiveCheck(ir: IR, timeout = MCP_Z3_TIMEOUT_MS) {
   if (!py?.z3) return { available: false as const, reason: 'z3-solver is not installed.' };
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-proof-z3-'));
   try {
-    writeFileSync(path.join(dir, 'model_z3.py'), generateZ3(ir));
+    const verified = verify(ir);
+    if (!verified.ok) throw new Error('Invalid IR');
+    const worlds = verified.branches.length;
+    writeFileSync(path.join(dir, 'model_z3.py'), generateZ3(ir, { verified }));
     const r = runPython(py, ['model_z3.py', '--inductive'], { cwd: dir, timeout });
+    if (r.timedOut) return { available: true as const, ok: false as const, reason: z3TimeoutMessage(timeout, worlds) };
     const m = /^RESULT (.*)$/m.exec(r.stdout);
     if (!m) return { available: true as const, ok: false as const, reason: (r.stderr || r.stdout || 'Z3 returned no RESULT line.').slice(0, 400) };
     return { available: true as const, ok: true as const, exitedCleanly: r.ok, out: JSON.parse(m[1]) as Z3Out };

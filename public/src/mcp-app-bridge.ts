@@ -36,12 +36,20 @@ export async function hostZ3(args: unknown, signal?: AbortSignal): Promise<ApiRe
   }
 }
 
-export async function connectWorkbench(load: (ir: string) => void, subscribe: (fn: () => void) => unknown,
-  current: () => { ir: IR | null; verdict: string | null; id: string | null }) {
+export async function connectWorkbench(load: (ir: string) => void, subscribe: (fn: () => void) => () => void,
+  current: () => { ir: IR | null; verdict: string | null; id: string | null }, digest: () => string | null) {
   document.documentElement.dataset.mcpApp = '1';
+  const lifetime = new AbortController();
   let lastInput = '';
   window.addEventListener('message', ({ source, data, origin }) => {
     if (source !== window.parent || data?.jsonrpc !== '2.0' || (target !== '*' && target !== origin)) return;
+    if (data.method === 'ui/resource-teardown' && data.id != null) {
+      connection = hostConnection.transition(connection, { type: 'CLOSE' });
+      lifetime.abort();
+      for (const settle of pending.values()) settle(null, 'The workbench is disconnected.');
+      send({ id: data.id, result: {} });
+      return;
+    }
     if (!data.method) {
       if (pending.has(data.id) && origin && origin !== 'null') target = origin;
       pending.get(data.id)?.(data.result, data.error?.message);
@@ -53,35 +61,49 @@ export async function connectWorkbench(load: (ir: string) => void, subscribe: (f
         if (json !== lastInput) { load(json); lastInput = json; }
       }
     }
-  });
+  }, { signal: lifetime.signal });
   try {
     await request('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'claude-proof', version: '0.1.0' }, appCapabilities: {} });
     connection = hostConnection.transition(connection, { type: 'ACCEPT' });
   } catch (error) {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
     connection = hostConnection.transition(connection, { type: 'FAIL' });
     throw error;
   }
   send({ method: 'ui/notifications/initialized' });
   let frame = 0;
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => send({ method: 'ui/notifications/size-changed', params: { width: window.innerWidth, height: document.body.scrollHeight } }));
-  }).observe(document.body);
-  let previous = '', specId: string | null = null;
+    frame = requestAnimationFrame(() => send({ method: 'ui/notifications/size-changed', params: { width: window.innerWidth, height: Math.min(1400, document.body.scrollHeight) } }));
+  });
+  observer.observe(document.body);
+  let previous = '';
   let timer: ReturnType<typeof setTimeout>;
-  subscribe(() => {
+  const unsubscribe = subscribe(() => {
     const { ir, id, verdict } = current();
-    if (!ir) return;
+    if (!ir) { clearTimeout(timer); previous = ''; return; }
     const decisions = [...ir.assumptions.map(a => a.question + ' ' + (a.defaultState === 'yes' ? a.yesLabel : a.defaultState === 'no' ? a.noLabel : 'Open')),
       ...ir.params.map(p => p.label + ' = ' + p.value)];
-    const summary = decisions.join('. ');
-    if (id !== specId || previous !== summary) {
-      clearTimeout(timer);
-      if (id === specId) timer = setTimeout(() => {
-        void request('ui/update-model-context', { content: [{ type: 'text', text: ir.title + '. ' + summary + '. Verdict: ' + (current().verdict ?? verdict) }] }).catch(error => console.warn('Host context update failed', error));
-      }, 150);
-      previous = summary;
-      specId = id;
-    }
+    const summary = [ir.title, ...decisions, 'Verdict: ' + verdict].map(part => part.replace(/\.+$/, '')).join('. ');
+    const signature = JSON.stringify([id, ir, verdict]);
+    if (signature === previous) return;
+    previous = signature;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const structuredContent = {
+        assumptions: Object.fromEntries(ir.assumptions.map(a => [a.id, a.defaultState])),
+        params: Object.fromEntries(ir.params.map(p => [p.id, p.value])),
+        contractDigest: digest(),
+      };
+      void request('ui/update-model-context', { content: [{ type: 'text', text: summary }], structuredContent })
+        .catch(error => console.warn('Host context update failed', error));
+    }, 150);
   });
+  lifetime.signal.addEventListener('abort', () => {
+    clearTimeout(timer);
+    if (frame) cancelAnimationFrame(frame);
+    observer.disconnect();
+    unsubscribe();
+  }, { once: true });
 }

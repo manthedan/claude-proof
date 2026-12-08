@@ -33,9 +33,9 @@ def set_world(world):
     A.clear()
     A.update({k: BoolVal(v) for k, v in {**FIXED, **world}.items()})
 
-def check_world_symbolic(world):
+def check_world_symbolic(world, deadline):
     set_world(world)
-    deadline, solver = time.monotonic() + SYMBOLIC_BUDGET_S, Solver()
+    solver = Solver()
     states, acts = [new_state(0)], []
     solver.add(init(states[0]))
     found, found_errors, taint = {}, {}, []
@@ -45,7 +45,7 @@ def check_world_symbolic(world):
     def ask(cond):
         rem = deadline - time.monotonic()
         if rem <= 0:
-            raise TooHard("budget of %ds used up" % SYMBOLIC_BUDGET_S)
+            raise TooHard("budget of %gs used up" % SYMBOLIC_BUDGET_S)
         solver.set("timeout", max(1, int(rem * 1000)))
         solver.push()
         solver.add(cond)
@@ -106,7 +106,7 @@ def check_world_symbolic(world):
         "depth_limited": wk in DEPTH_LIMITED_WORLDS or wk in TRUNCATED_WORLDS, "range_clipped": range_clipped, "horizon": "recorded", "inductive": {},
     }
 
-def check_world_kinduction(world, bmc_run, max_k=INDUCTIVE_MAX_K, per_check_ms=INDUCTIVE_CHECK_MS):
+def check_world_kinduction(world, bmc_run, deadline, max_k=INDUCTIVE_MAX_K, per_check_ms=INDUCTIVE_CHECK_MS):
     if bmc_run["taint"] or bmc_run["range_clipped"]:
         return {}
     set_world(world)
@@ -120,7 +120,10 @@ def check_world_kinduction(world, bmc_run, max_k=INDUCTIVE_MAX_K, per_check_ms=I
         return {}
 
     def is_unsat(solver, cond):
-        solver.set("timeout", per_check_ms)
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            return False
+        solver.set("timeout", min(per_check_ms, remaining))
         solver.push()
         solver.add(cond)
         out = solver.check()
@@ -195,6 +198,23 @@ def check_world_explicit(world):
     def lift(key):
         return {n: _z(v) for n, v in zip(names, key)}
 
+    # Specialize the same Z3 predicates to this world once. Memoize each ground
+    # evaluation by just the state coordinates remaining in its simplified AST.
+    symbols = new_state("explicit")
+    indices = {symbols[n].get_id(): i for i, n in enumerate(names)}
+    def specialize(expr):
+        expr = simplify(_z(expr))
+        terms = get_vars(expr)
+        positions = [indices[t.get_id()] for t in terms]
+        @lru_cache(maxsize=1024)
+        def evaluate(values):
+            return concrete(substitute(expr, *zip(terms, map(_z, values))))
+        return lambda key: evaluate(tuple(key[i] for i in positions))
+
+    actions = [(aid, specialize(en(symbols)), {n: specialize(v) for n, v in eff(symbols).items()})
+               for aid, en, eff in ACTIONS]
+    faults = [(aid, specialize(f(symbols))) for aid, f in ACTION_FAULTS]
+    clips = [specialize(c(symbols)) for _, c in ACTION_CLIPS]
     root = tuple(INIT[n] for n in names)
     parent, found, found_errors, evaluated, taint = {root: None}, {}, {}, set(), []
     truncated = depth_limited = range_clipped = False
@@ -226,17 +246,16 @@ def check_world_explicit(world):
         upcoming = []
         for key in frontier:
             s = lift(key)
-            for aid, faults in ACTION_FAULTS:
-                if not taint and concrete(faults(s)):
+            for aid, fault in faults:
+                if not taint and fault(key):
                     taint.append("action %s cannot be evaluated" % aid)
-            if not range_clipped and any(concrete(c(s)) for _, c in ACTION_CLIPS):
+            if not range_clipped and any(c(key) for c in clips):
                 range_clipped = True
             succs = []
-            for aid, enabled, effects in ACTIONS:
-                if concrete(enabled(s)):
-                    u = effects(s)
-                    succs.append((aid, tuple(concrete(u[n]) if n in u else v for n, v in zip(names, key))))
-            if not succs and concrete(is_terminal(s)):
+            for aid, enabled, effects in actions:
+                if enabled(key):
+                    succs.append((aid, tuple(effects[n](key) if n in effects else v for n, v in zip(names, key))))
+            if TERMINAL_INVARIANTS and not succs and concrete(is_terminal(s)):
                 for iid, holds in TERMINAL_INVARIANTS:
                     check_inv(iid, holds, (s,), key)
             if depth == DEPTH:
@@ -262,9 +281,10 @@ def check_world_explicit(world):
 def check_world(world, mode, force_inductive=False):
     if mode in ("symbolic", "inductive"):
         try:
-            run = check_world_symbolic(world)
+            deadline = time.monotonic() + SYMBOLIC_BUDGET_S
+            run = check_world_symbolic(world, deadline)
             if not ASSUMPTIONS_TRUNCATED and not run["taint"] and not run["range_clipped"] and (force_inductive or run["depth_limited"] or run["truncated"]):
-                ind = check_world_kinduction(world, run)
+                ind = check_world_kinduction(world, run, deadline)
                 if ind:
                     run["inductive"] = ind
                     holding = [iid for iid in EXPECTED if iid not in run["found"] and iid not in run["errors"]]
@@ -430,12 +450,15 @@ export function renderZ3({ ir, result, open, fixed, status, worldKey }: Pick<Bas
       'recorded in EXPECTED. 1: soundness discrepancy or mismatch.',
     ]),
     `import itertools, json, sys, time
+from functools import lru_cache
+from z3 import substitute
+from z3.z3util import get_vars
 from z3 import (And, Bool, BoolVal, If, Int, IntVal, IsInt, Not, Or, RealVal, Solver, ToInt, ToReal,
                 is_bool, is_expr, is_false, is_int_value, is_rational_value, is_true, sat, simplify, unknown, unsat)
 
 DEPTH = ${result.depth}
 DEFAULT_MODE = ${pyStr(mode)}
-SYMBOLIC_BUDGET_S = ${Z3_SYMBOLIC_BUDGET_S}
+SYMBOLIC_BUDGET_S = ${Z3_SYMBOLIC_BUDGET_S / 2 ** open.length}
 INDUCTIVE_MAX_K = 3
 INDUCTIVE_CHECK_MS = 1500
 MAX_EXPLICIT_STATES = ${opts?.maxStates ?? MAX_STATES}

@@ -74,6 +74,7 @@ async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, 
 export function createServer() {
   void detectPythonEnv();
   return http.createServer((req, res) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     let url: URL;
     try {
       url = new URL(req.url ?? '/', 'http://localhost');

@@ -368,8 +368,9 @@ export const FRONTEND_MACHINES = Object.freeze({
   compare: compareMachine, composer: composerMachine, z3: z3Machine, overlay: overlayMachine, shell: shellMachine, canvas: canvasMachine, page: pageMachine,
 });
 
-export const hostConnection = defineMachine<{ status: 'connecting' | 'ready' | 'failed' }, { type: 'ACCEPT' | 'FAIL' }>({
-  id: 'mcpHost', states: ['connecting', 'ready', 'failed'], events: ['ACCEPT', 'FAIL'],
+export const hostConnection = defineMachine<{ status: 'connecting' | 'ready' | 'failed' | 'closed' }, { type: 'ACCEPT' | 'FAIL' | 'CLOSE' }>({
+  id: 'mcpHost', states: ['connecting', 'ready', 'failed', 'closed'], events: ['ACCEPT', 'FAIL', 'CLOSE'],
   initial: () => ({ status: 'connecting' }),
-  transitions: { connecting: { ACCEPT: () => ({ status: 'ready' }), FAIL: () => ({ status: 'failed' }) } },
+  transitions: { connecting: { ACCEPT: () => ({ status: 'ready' }), FAIL: () => ({ status: 'failed' }), CLOSE: () => ({ status: 'closed' }) },
+    ready: { CLOSE: () => ({ status: 'closed' }) } },
 });

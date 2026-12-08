@@ -162,6 +162,7 @@ export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, 
  */
 export function defineHandler({ methods = ['POST'], claude = false, maxBody = 64 * 1024, before, run }: HandlerOptions) {
   return async function handler(req: Request, res: ServerResponse) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     const headers: Headers = {}, ac = new AbortController();
     const onResClose = () => { if (!res.writableEnded) ac.abort(); };
     const onReqClose = () => { if (!req.complete && !res.writableEnded) ac.abort(); };

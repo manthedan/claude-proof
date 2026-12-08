@@ -181,3 +181,5 @@ evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts
 scripts/    build.ts  lint.ts  verify-ui.ts  mcp-server.ts  z3-runner.ts  python-env.ts  curated-prompts.ts  generate-showcase-specs.ts
 test/       node --test suites (expr, ir, solver, algebra, gate, codegen, parity-fuzz, presets, api, claude, formalize, ratelimit, spec-store, state, state-machines, ui, lint, evals, mcp)
 ```
+
+Independent product-concept prototype created for an Anthropic interview — not an official Anthropic product.

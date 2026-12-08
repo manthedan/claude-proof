@@ -10,7 +10,7 @@ import { renderSpec, syncDoc } from './view-spec.ts';
 import { renderCanvas, renderDockPanel } from './view-canvas.ts';
 import { renderEvidence } from './view-checks.ts';
 import { renderAudit } from './view-audit.ts';
-import { renderOverlay } from './overlays.ts';
+import { currentHandoff, renderOverlay } from './overlays.ts';
 import { hashForSpec, specFromHash } from './shell.ts';
 
 let shown: string | null = null;
@@ -89,7 +89,7 @@ if (demoToken !== null) {
 }
 if (embedded) useHostTransport(hostZ3);
 await init(demoToken, specFromHash(window.location.hash));
-if (embedded) void connectWorkbench(ir => loadIRJson(ir, true), subscribe, () => ({ ir: S.ir, verdict: effectiveVerdict(), id: S.specId })).catch(e => toast(String(e)));
+if (embedded) void connectWorkbench(ir => loadIRJson(ir, true), subscribe, () => ({ ir: S.ir, verdict: effectiveVerdict(), id: S.specId }), () => currentHandoff().out?.contractDigest ?? null).catch(e => toast(String(e)));
 window.addEventListener('hashchange', () => {
   const id = specFromHash(window.location.hash);
   if (!id) return void (S.shell === 'spec' && newCheck());

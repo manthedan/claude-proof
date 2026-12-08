@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import type { VerifyOptions, Diagnostic, Reading, IR } from '../shared/types.ts';
 import { normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers, applyConfig } from '../shared/ir.ts';
-import { checkVacuity, verify, findDistinguishingQuestion, proposeFix, stepActionIds } from '../shared/solver.ts';
-import { reconcileZ3Outcome, runZ3InductiveCheck } from './z3-runner.ts';
+import { verify, proposeFix, stepActionIds } from '../shared/solver.ts';
 import { diffIR, mustReach } from '../shared/algebra.ts';
 import { runGate } from '../shared/gate.ts';
 import { MAX_SPEC_CHARS, formalizePipeline, type FormalizeProgressEvent } from '../server/lib/formalize.ts';
@@ -16,7 +15,8 @@ import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { findSensitiveGuards, findAtomicFolds, checkSpecTeeth } from '../shared/probes.ts';
-import { z3Receipt } from '../server/lib/z3-service.ts';
+import { checkMcpModel } from '../server/lib/mcp-model-check.ts';
+import { runZ3Async } from '../server/lib/z3-service.ts';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -37,7 +37,7 @@ Author transition-system IR JSON directly and validate/verify it locally with \`
 1. Author IR from the user's English rules.
 2. Run gate_spec and repair blocking diagnostics.
 3. Run run_faithfulness_probes. Compare candidates against the prose and turn genuine unstated assumptions into A-vs-B questions.
-4. Run verify_ir or open_workbench so the user can settle those questions.
+4. Run verify_ir, then open_workbench so the user can settle those questions.
 
 ## Top-Level Fields
 
@@ -49,6 +49,9 @@ Author transition-system IR JSON directly and validate/verify it locally with \`
 - \`assumptions\`: \`[{ id, question, clauseId?, label?, yesLabel?, noLabel?, defaultState?, lean? }]\` — boolean switches (\`"unknown" | "yes" | "no"\`, default \`"unknown"\`); up to 6 open assumptions are branched exhaustively.
 - \`actions\`: \`[{ id, guardExpr, effects: [{ var, expr }], label?, clauseId?, description? }]\` — \`guardExpr\` must be boolean; \`effects\` evaluate simultaneously against pre-state and must stay within integer \`[min, max]\` without clipping.
 - \`invariants\`: \`[{ id, kind, expr, name?, english?, clauseId? }]\` — \`kind\` is \`"state" | "step" | "terminal"\`.
+
+Choose a depth that covers the longest relevant scenario, usually 10–18 actions. In guards, effects, and invariants use each assumption id directly as a boolean identifier. In prose, {param} includes its unit, so omit the unit word immediately after it.
+Optional diagram: { entities: [{ id, label, vars }], edges: [{ actionId, from, to, label, kind }] }. Edge endpoints reference entity IDs.
 
 ## Expression Syntax (Exact Rational)
 
@@ -127,6 +130,10 @@ const obj = (properties: Record<string, unknown>, required?: string[], descripti
 
 const IR_INPUT_SCHEMA = obj({
   id: s(), title: s('Specification title.'), domain: s(), summary: s(), depth: n('BFS depth bound (1..40, default 10).'),
+  diagram: obj({
+    entities: arr(obj({ id: s(), label: s(), vars: arr(s()) })),
+    edges: arr(obj({ actionId: s(), from: s(), to: s(), label: s(), kind: en(['flow', 'retry']) })),
+  }),
   sourceClauses: arr(obj({ id: s(), text: s() }, ['id', 'text'])),
   unsupportedClauses: arr(obj({ clauseId: s(), text: s(), reason: s() }, ['clauseId', 'text', 'reason'])),
   vars: arr(obj({
@@ -153,7 +160,7 @@ const verifyOpts = {
   params: { type: 'object', description: 'Parameter overrides (name -> int | bool).' },
   depth: n('Optional BFS depth bound (1..40).'),
 };
-const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({ name, description, ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}), inputSchema: obj(properties, required) });
+const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({ name, description, ...(name === 'formalize_spec' ? {} : { annotations: { readOnlyHint: true, idempotentHint: true } }), ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}), inputSchema: obj(properties, required) });
 
 export const MCP_TOOLS = [
   tool('verify_ir', 'Validate and model-check a Claude Proof IR JSON; set useZ3: true to reconcile with Z3 k-induction.',
@@ -326,7 +333,7 @@ interface ToolContext {
   callModel?: ModelCall;
 }
 type Handler = (args: Args, ctx: ToolContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
-const withIr = (fn: (prep: Prepared, args: Args) => Record<string, unknown>, allowInvalid = false): Handler => (args) => {
+const withIr = (fn: (prep: Prepared, args: Args) => ReturnType<Handler>, allowInvalid = false): Handler => (args) => {
   const prep = prepareIr(args, 'ir', allowInvalid);
   return prep.ok ? fn(prep, args) : prep;
 };
@@ -380,7 +387,10 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const prep = prepareIr({ ir });
     if (!prep.ok) return prep;
     const result = verify(prep.ir);
-    return { ok: result.ok, verdict: result.ok ? result.verdict : null, structuredContent: { ir: prep.ir, specId: args.specId ?? null, result } };
+    return { ok: result.ok, verdict: result.ok ? result.verdict : null,
+      openQuestions: prep.ir.assumptions.filter(a => a.defaultState === 'unknown').map(({ id, question }) => ({ id, question })),
+      counterexamples: result.ok ? result.invariants.flatMap(v => v.violation ? [{ id: v.id, name: v.name, assumptions: v.violation.assign, actions: stepActionIds(v.violation.steps) }] : []) : [],
+      structuredContent: { ir: prep.ir, specId: args.specId ?? null, result } };
   },
   run_faithfulness_probes: withIr(({ ir }) => {
     const opts = { baseline: verify(ir), maxMs: Infinity };
@@ -389,11 +399,11 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, opts);
     return { ok: guards.ok && folds.ok && specTeeth.ok, guards, folds, specTeeth };
   }),
-  verify_ir: withIr((prep, args) => {
-    const vacuity = checkVacuity(prep.ir, {});
-    const result = vacuity.result ?? verify(prep.ir);
+  verify_ir: withIr(async (prep, args) => {
+    const job = args.useZ3 === true ? await runZ3Async(prep.ir, { includeModelCheck: true }) : null;
+    if (job && !job.modelCheck) return { ok: false, error: job.ok ? 'z3_error' : job.error, message: job.ok ? 'Missing verification result.' : job.message };
+    const { result, issues, question: q } = job?.modelCheck ?? checkMcpModel(prep.ir);
     if (!result.ok) return { ok: false, diagnostics: result.errors };
-    const q = findDistinguishingQuestion(prep.ir, {}, result);
     let verdict: string = result.verdict, counts = { ...result.counts };
     let invariants = result.invariants.map((v) => ({
       id: v.id, name: v.name, status: v.status as string, brokenIn: v.brokenIn, branches: v.branches, hinges: v.hinges,
@@ -401,28 +411,27 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     }));
     let reconciliation: Record<string, unknown> | undefined;
     let receipt: unknown = null;
-    if (args.useZ3 === true) {
-      const start = Date.now();
-      const z3 = runZ3InductiveCheck(prep.ir);
-      receipt = z3.available && z3.ok ? { ...z3Receipt(result, z3.out), cached: false, ms: Date.now() - start } : { ok: false, message: z3.reason };
-      if (!z3.available) reconciliation = { usedZ3: true, z3Available: false, reason: z3.reason };
-      else if (!z3.ok) reconciliation = { usedZ3: true, z3Available: true, error: z3.reason };
+    if (job) {
+      const { modelCheck, ...z3 } = job;
+      receipt = z3;
+      if (!z3.ok) reconciliation = z3.error === 'z3_unavailable'
+        ? { usedZ3: true, z3Available: false, reason: z3.message }
+        : { usedZ3: true, z3Available: true, error: z3.message };
       else {
-        const rec = reconcileZ3Outcome(result, z3.out);
-        invariants = invariants.map((item, i) => ({ ...item, status: rec.statuses[i] }));
+        invariants = invariants.map((item, i) => ({ ...item, status: z3.invariants[i].reconciled }));
         counts = { proven: 0, bounded: 0, broken: 0, ambiguous: 0, error: 0, incomplete: 0 };
-        for (const st of rec.statuses) if (Object.hasOwn(counts, st)) counts[st as keyof typeof counts]++;
-        verdict = rec.verdict;
+        for (const { status: st } of invariants) if (Object.hasOwn(counts, st)) counts[st as keyof typeof counts]++;
+        verdict = z3.reconciled;
         reconciliation = {
-          usedZ3: true, z3Available: true, jsVerdict: result.verdict, z3Verdicts: z3.out.verdicts,
-          inductive: z3.out.inductive ?? {}, horizon: z3.out.horizon ?? [], reconciledVerdict: verdict,
+          usedZ3: true, z3Available: true, jsVerdict: result.verdict, z3Verdicts: Object.fromEntries(z3.invariants.map(v => [v.id, v.z3Status])),
+          inductive: z3.inductive, horizon: z3.horizon, reconciledVerdict: verdict,
         };
       }
     }
     return {
       structuredContent: { ir: prep.ir, result, z3: receipt },
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
-      depth: result.depth, invariants, warnings: result.warnings, diagnostics: [...prep.warnings, ...vacuity.issues],
+      depth: result.depth, invariants, warnings: result.warnings, diagnostics: [...prep.warnings, ...issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
       ...(reconciliation ? { reconciliation } : {}),
     };
@@ -547,7 +556,7 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     if (req.method === 'initialize') {
       return {
         jsonrpc: '2.0', id,
-        result: { protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
+        result: { instructions: `Read ${GUIDE_URI} before authoring IR. Follow author IR → gate_spec → run_faithfulness_probes → verify_ir → open_workbench.`, protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
       };
     }
     if (req.method === 'ping') return { jsonrpc: '2.0', id, result: {} };

@@ -1021,6 +1021,11 @@ test('Workbench resources, UI tools and probe summaries are usable without model
   for (const args of [{ ir }, { specId: 'medicaid-ex-parte' }]) {
     const response = await rpc('tools/call', { name: 'open_workbench', arguments: args });
     assert.ok(response.structuredContent.ir.title);
+    const summary = JSON.parse(response.content[0].text);
+    assert.deepEqual(summary.openQuestions.map((q: { id: string }) => q.id),
+      response.structuredContent.ir.assumptions.filter((a: { defaultState: string }) => a.defaultState === 'unknown').map((a: { id: string }) => a.id));
+    assert.deepEqual(summary.counterexamples.map((v: { id: string }) => v.id),
+      response.structuredContent.result.invariants.filter((v: { violation: unknown }) => v.violation).map((v: { id: string }) => v.id));
     assert.equal(response.structuredContent.specId, args.specId ?? null);
     assert.equal(response.structuredContent.result.ok, true);
   }
