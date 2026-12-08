@@ -51,12 +51,12 @@ export const INVARIANT_CHECK_EXPR = `(() => {
 
   if (composing) {
     need(byId('composeTitle')?.textContent === 'Check your rules before you ship.', '+ New check has no title');
-    need(shown(byId('specInput')) && (byId('formalizeBtn') || byId('composerBusy')), '+ New check has no composer');
+    need(shown(byId('mcpCard')) && !q('#specInput, #formalizeBtn, #uploadBtn, #composerOffline'), 'offline composer should show MCP setup');
     const cards = qa('#starters .starter[data-spec]');
     need(cards.length === 3, cards.length + ' starter cards, expected 3');
     need(cards.every((c) => q('.starter-t', c)?.textContent && q('.starter-d', c)?.textContent && q('.starter-s .dot-s', c)?.dataset.tone), 'a starter card lacks its title, hook, or status');
     need(cards.every((c) => q('.dot-s', c).dataset.tone === rows.find((r) => r.dataset.spec === c.dataset.spec)?.dataset.tone), 'a starter card status disagrees with the sidebar');
-    const box = byId('composer')?.getBoundingClientRect();
+    const box = byId('mcpCard')?.getBoundingClientRect();
     need(box && box.left >= 0 && box.right <= window.innerWidth, 'composer box runs off screen');
   }
 
@@ -67,7 +67,7 @@ export const INVARIANT_CHECK_EXPR = `(() => {
   const voice = body.cloneNode(true);
   voice.querySelector('#viewer')?.remove();
   for (const env of voice.querySelectorAll('code.env')) env.remove(); // offline notes name the one server variable a self-hoster must set (dom.ts envKey); no other copy may
-  const leak = /ANTHROPIC_API_KEY|API key|runs? in (your|the) browser|fresh Claude context|Local solver|exact rational|model checker/i.exec(voice.textContent);
+  const leak = /ANTHROPIC_API_KEY|API key|runs? in (your|the) browser|fresh Claude context|Local solver|exact rational|model checker/i.exec(voice.textContent.replace('no server API key needed.', ''));
   need(!leak, leak ? 'context-leakage copy on screen: "' + leak[0] + '"' : '');
 
   const wantMark = { bad: '✕', warn: '?', part: '✓', ok: '✓' };

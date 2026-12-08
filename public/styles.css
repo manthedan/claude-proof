@@ -123,9 +123,6 @@ body[data-page="spec"]:has(#editRules) #btnEdit { display: none; }
 .compose-back { margin-bottom: 20px; text-align: center; font-size: 14px; color: var(--ink-2); }
 .compose-doc h1 { font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -.022em; text-align: center; text-wrap: balance; }
 .compose-sub { margin: 12px auto 0; max-width: 580px; text-align: center; color: var(--ink-2); text-wrap: balance; }
-.composer-off { margin: 4px 12px 0; padding: 9px 10px; border-radius: 8px; background: var(--wash); font-size: 13.5px; line-height: 1.45; color: var(--ink-2); text-wrap: pretty; }
-.composer-off b { font-weight: 600; color: var(--ink); }
-.composer-off code { font-size: 12.5px; }
 .composer {
   margin-top: 32px; background: var(--white); border: 1px solid var(--line); border-radius: 14px;
   box-shadow: 0 1px 2px rgba(17, 19, 24, .04), 0 12px 28px -20px rgba(17, 19, 24, .18); transition: border-color .12s;
@@ -741,5 +738,8 @@ html[data-mcp-app] #composerOffline, html[data-mcp-app] #sideStatus, html[data-m
 html[data-mcp-app] .work { margin-left: 0; }
 html[data-mcp-app] .menu-btn, html[data-mcp-app] .side-close { display: inline-flex; }
 
-.composer-mcp { margin-block: 1rem; overflow-wrap: anywhere; }
-.composer-mcp p { margin-block: .4rem; }
+.composer-mcp { display: grid; min-width: 0; gap: 18px; padding: 18px 20px; }
+.composer-mcp h2 { font-size: 20px; }
+.mcp-row { min-width: 0; }
+.mcp-command { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 6px; }
+.mcp-command code { min-width: 0; overflow-x: auto; white-space: nowrap; background: var(--wash); border-radius: 6px; padding: 8px 10px; }

@@ -360,8 +360,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
           must(await ev<boolean>(`__v.edit()`), 'Edit rules is not in the workspace header');
         }
         await ev(SETTLE_EXPR);
-        const text = await ev<string>(`__v.q('#page-compose #specInput')?.value ?? ''`);
-        must(await page() === 'compose' && text.includes(before.first) && text.split('\n').length >= 2, `Edit rules (${how}) did not prefill sentences`);
+        must(await page() === 'compose' && await has('#mcpCard'), `Edit rules (${how}) did not open offline setup`);
         must((await txt('#backToSpec')).includes(await ev<string>(`__v.q('#sideList .side-item[data-spec=${j(authorId)}]').title`)), 'Edit rules shows no Back to <check> link');
         await check(`smoke:authoring:edit-${how}`);
         await click('#backToSpec');
@@ -516,17 +515,13 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       return `${tabs.length} file tabs, 2 views, ${callout.issues ? 'unresolved-issues callout shown' : 'ready to hand off'}`;
     });
 
-    await runSmoke('+ New check page: starters, upload, Advanced, load a model, delete it', async () => {
+    await runSmoke('+ New check page: starters, Advanced, load a model, delete it', async () => {
       await loadSpec(specIds[0]);
       await ev(`__v.fresh()`);
       must(await page() === 'compose' && !await has('.scrim') && !await has('#backToSpec'), '+ New check did not open as a plain page');
       await check('smoke:composer:open');
       const starters = await count('#starters .starter');
       must(starters === 3, `Expected 3 starter cards, got ${starters}`);
-      const off = await ev(`({ note: __v.q('#composerOffline')?.textContent ?? '', disabled: __v.q('#formalizeBtn').disabled, upload: __v.q('#specFile')?.accept ?? '' })`);
-      must(/isn’t connected on this server/.test(off.note), `Missing offline explanation: ${j(off.note)}`);
-      must(off.disabled, 'Check rules is enabled offline');
-      must(off.upload.includes('.md') && off.upload.includes('.txt'), `Upload should accept .md and .txt, saw ${j(off.upload)}`);
       for (const open of [true, false, true]) {
         await ev(`(__v.q('#advanced').open = ${open})`);
         await sleep(30);
@@ -634,7 +629,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         if (__v.q('#overlay [role="dialog"]')) return ['close_sheet'];
         const menuBtn = __v.seen(__v.q('#menuBtn')) ? ['toggle_drawer'] : [];
         if (menuBtn.length && __v.q('#sidebar').classList.contains('open')) return ['switch_spec', 'new_spec', 'toggle_drawer', 'close_drawer', 'resize'];
-        if (page === 'compose') return ['switch_spec', 'switch_spec', 'starter', 'starter', 'toggle_advanced', 'type_rules', 'resize', ...menuBtn, ...(__v.q('#backToSpec') ? ['back_to_spec'] : [])];
+        if (page === 'compose') return ['switch_spec', 'switch_spec', 'starter', 'starter', 'toggle_advanced', 'resize', ...menuBtn, ...(__v.q('#backToSpec') ? ['back_to_spec'] : [])];
         if (__v.q('#evidence').classList.contains('open')) return ['close_evidence', 'step_trace', ...(__v.q('#useReading') ? ['use_reading'] : [])];
         if (page === 'handoff') return ['file_tab', 'file_tab', 'file_view', 'close_handoff'];
         const a = ['switch_spec', 'switch_spec', 'go_page', 'go_page', 'resize', 'open_handoff', 'new_spec', 'compare', 'edit_rules', 'undo_edit', 'reset_edits', ...menuBtn];
@@ -686,7 +681,6 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
             compare: () => (__v.menu('menuCompare'), __v.keep(), ''),
             starter: () => hit(__v.qa('#starters .starter')),
             toggle_advanced: () => { const d = __v.q('#advanced'); d.open = !d.open; return String(d.open); },
-            type_rules: () => { const t = 'Refunds may never exceed the captured amount. '.repeat(r % 3); __v.set('#specInput', t); return t.length + ' chars'; },
             toggle_drawer: () => (__v.q('#menuBtn').click(), __v.q('#menuBtn').getAttribute('aria-expanded')),
             close_drawer: () => (r % 2 ? (__v.key(document.body, 'Escape'), 'Escape') : (__v.q('#drawerBack').click(), 'backdrop')),
             back_to_spec: () => (__v.q('#backToSpec').click(), ''),

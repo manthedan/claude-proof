@@ -20,25 +20,23 @@ const SHELL = `({ page: document.body.dataset.page, hash: location.hash, open: _
   expanded: __v.q('#menuBtn')?.getAttribute('aria-expanded') ?? null, back: !__v.q('#drawerBack').hidden, on: __v.q('#sideList .side-item.on')?.dataset.spec ?? null })`;
 
 /** Runs first: the workspace boots on + New check, and its starter cards open real checks. */
-export async function landingSmoke({ ev, runSmoke, check, shot, specIds }: ShellKit) {
-  await runSmoke('+ New check landing: full-page composer, honest offline note, 3 starter cards', async () => {
-    const l = await ev(`({ page: document.body.dataset.page, hash: location.hash, dialog: Boolean(__v.q('[role="dialog"], .scrim')),
-      title: __v.q('#composeTitle')?.textContent ?? '', sub: __v.q('.compose-sub')?.textContent ?? '', hint: __v.q('#specInput')?.placeholder ?? '',
-      go: __v.q('#formalizeBtn')?.textContent ?? '', upload: __v.q('#uploadBtn')?.textContent ?? '', accept: __v.q('#specFile')?.accept ?? '',
-      note: __v.q('#composerOffline')?.textContent ?? '', back: Boolean(__v.q('#backToSpec')), doc: document.title,
-      cards: __v.qa('#starters .starter').map((c) => c.dataset.spec), primary: __v.q('#formalizeBtn').classList.contains('go') && __v.qa('#page-compose .btn.go').length === 1 })`);
-    must(l.page === 'compose' && !l.hash && !l.dialog, `Boot did not land on the + New check page (${l.page}, "${l.hash}", dialog=${l.dialog})`);
-    must(l.title === 'Check your rules before you ship.' && /^Paste plain-English rules, a PRD, or a policy/.test(l.sub), `Landing headline wrong: ${j(l.title)}`);
-    must(/^Paste plain-English rules, a policy, or a product spec/.test(l.hint), `Composer placeholder wrong: ${j(l.hint)}`);
-    must(l.go === 'Check rules' && l.upload === 'Upload .md / .txt' && l.accept.includes('.md') && l.accept.includes('.txt'), 'Composer actions wrong');
-    must(l.primary, 'Check rules is not the single primary action on the page');
-    must(/isn’t connected on this server/.test(l.note) && !l.back, `Missing offline note or stray Back link: ${j(l.note)}`);
-    must(l.doc.startsWith('New check'), `Document title is ${j(l.doc)}`);
-    await ev(`__v.set('#specInput', 'Refunds may never exceed the amount that was captured for the order.')`);
-    const typed = await ev(`({ disabled: __v.q('#formalizeBtn').disabled, count: __v.q('#specCount')?.textContent ?? '', error: Boolean(__v.q('#composerError')) })`);
-    must(typed.disabled && /\d/.test(typed.count) && !typed.error, `Offline composer state wrong after typing (${j(typed)})`);
-    await ev(`__v.set('#specInput', '')`);
-    await check('smoke:landing:typed');
+export async function landingSmoke({ ev, runSmoke, check, shot, applyViewport, specIds }: ShellKit) {
+  await runSmoke('+ New check landing: offline MCP setup and 3 starter cards', async () => {
+    const l = await ev(`({ cards: __v.qa('#starters .starter').map(c => c.dataset.spec), title: document.title, hash: location.hash })`);
+    must(l.title.startsWith('New check') && !l.hash, 'Unexpected landing page');
+    for (const viewport of [PHONE, DESKTOP]) {
+      await applyViewport(viewport);
+      await check('smoke:landing:mcp');
+      must(await ev(`(() => {
+        const card = __v.q('#mcpCard'), box = card.getBoundingClientRect(), rows = __v.qa('#mcpCard .mcp-command');
+        return card.querySelector('h2').textContent === 'Create a check with your own Claude' && rows.length === 2 &&
+          rows.every(row => {
+            const code = row.querySelector('code'), button = row.querySelector('button');
+            return code.clientWidth > 0 && getComputedStyle(code).whiteSpace === 'nowrap' && getComputedStyle(code).overflowX === 'auto' &&
+              code.getBoundingClientRect().left >= box.left && button.getBoundingClientRect().right <= box.right && button.textContent === 'Copy';
+          });
+      })()`), 'MCP commands or Copy buttons overflow the card');
+    }
     await shot('new-check');
     must(l.cards.length === 3 && l.cards.every((c: string) => specIds.includes(c)), `Starter cards: ${j(l.cards)}`);
     for (const id of l.cards) {
@@ -50,7 +48,7 @@ export async function landingSmoke({ ev, runSmoke, check, shot, specIds }: Shell
       await ev(`__v.q('#brand').click()`);
       must(await ev<string>(`document.body.dataset.page`) === 'compose', 'The brand mark did not return to + New check');
     }
-    return `title, subtitle, upload, offline note, Check rules disabled without a live model, ${l.cards.length} starter cards opened`;
+    return `MCP setup and Copy buttons fit desktop and phone, ${l.cards.length} starter cards opened`;
   });
 }
 

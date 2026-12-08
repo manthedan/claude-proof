@@ -1,6 +1,6 @@
 // + New check: the full-page composer (paste or drop rules, live drafting progress) and the starter checks beneath it.
 import type { Diagnostic } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, joinList, envKey } from './dom.ts';
+import { requiredElement, h, btn, lk, fill, joinList, toast } from './dom.ts';
 import { readSpecFile } from './upload.ts';
 import {
   S, allSpecs, loadSpec, specStatus, formalize, cancelFormalize, loadIRJson, backToSpec,
@@ -123,9 +123,6 @@ function composerBox(max: number) {
       }
     },
   }),
-  !live && S.live.known ? h('p', { class: 'composer-off', id: 'composerOffline' },
-    h('b', null, 'The ready checks below work right now.'), ' Live rule checking isn’t connected on this server: checking new text needs ',
-    envKey(), ' in the server’s environment.') : null,
   c.busy ? progress() : h('div', { class: 'composer-bar' },
     upload, btn('Upload .md / .txt', () => upload.click(), { class: 'composer-up', id: 'uploadBtn', title: 'Or drop a file onto this box' }),
     count, go));
@@ -139,6 +136,25 @@ function failure(advanced: boolean) {
     summary ? h('p', { class: 'fine gap-summary' }, h('b', null, 'Gap summary: '), summary.text) : null,
     c.diagnostics?.length ? h('ul', { class: 'diags' }, c.diagnostics.slice(0, 10).map((d: Diagnostic & { blocking?: boolean }) =>
       h('li', { class: d.blocking ? 'blocking' : null }, h('code', { text: d.code }), ` ${d.path ? `${d.path}: ` : ''}${d.message}`))) : null) : null;
+}
+
+function mcpCard() {
+  const url = 'https://claude-proof.onrender.com/mcp';
+  function row(label: string, helper: string, value: string) {
+    const copy = btn('Copy', async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1600);
+      } catch { toast('Copy is not available in this browser'); }
+    }, { class: 'btn', 'aria-label': `Copy ${label}` });
+    return h('div', { class: 'mcp-row' }, h('strong', null, label), h('p', { class: 'quiet', text: helper }),
+      h('div', { class: 'mcp-command' }, h('code', { text: value, tabindex: '0' }), copy));
+  }
+  return h('section', { class: 'composer composer-mcp', id: 'mcpCard' },
+    h('h2', null, 'Create a check with your own Claude'),
+    row('Claude.ai / Desktop', 'Settings → Connectors → Add custom connector (no sign-in)', url),
+    row('Claude Code CLI', 'Run in your terminal', `claude mcp add --transport http claude-proof ${url}`));
 }
 
 function starters() {
@@ -188,13 +204,9 @@ export function renderCompose() {
   fill(el, h('div', { class: 'compose-doc' },
     editing ? h('p', { class: 'compose-back' }, lk(['← Back to ', h('span', { text: editing.title })], backToSpec, { id: 'backToSpec' })) : null,
     h('h1', { id: 'composeTitle', text: 'Check your rules before you ship.' }),
-    h('p', { class: 'compose-sub', text: 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' }),
-    composerBox(max),
+    h('p', { class: 'compose-sub', text: S.live.live ? 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' : 'Explore real-world checks below, or connect your own Claude via MCP to verify any spec or codebase — no server API key needed.' }),
+    S.live.live ? composerBox(max) : mcpCard(),
     advanced ? null : failure(false),
-    !S.live.live && S.live.known ? h('aside', { class: 'composer-mcp' },
-      h('b', null, 'Create a check with your own Claude'),
-      h('p', null, 'In Claude.ai or Desktop, add this URL in Connectors: ', h('code', null, 'https://claude-proof.onrender.com/mcp')),
-      h('p', null, 'For Claude Code, run ', h('code', null, 'claude mcp add --transport http claude-proof https://claude-proof.onrender.com/mcp'))) : null,
     starters(),
     advancedPanel(advanced)));
   const again = heldTag ? document.getElementById(heldTag) : null;
