@@ -1,62 +1,85 @@
 # Claude Proof
 
-Spell-check for rules. Write a specification in plain English; Claude Proof compiles it to a bounded transition system, model-checks it in your browser, shows you the shortest sequence of events that breaks a rule, asks the one question that would settle an ambiguity, and exports a hardened contract (spec, Z3 model, property-based tests) for Claude Code to implement against.
+Spell-check for rules. Write a specification in plain English — or point Claude at a stateful protocol in your codebase — and Claude Proof compiles it to a bounded transition system, exhaustively model-checks it, surfaces the shortest sequence of events that breaks a guarantee, asks the single sharp question that settles an ambiguity, cross-checks with **Z3**, and exports a locked contract (`SPEC.md`, `model_z3.py`, `test_model.py`, `sut_adapter.py`) for **Claude Code** to implement against.
 
 ```
-plain English ──Claude──▶ transition-system IR ──gate──▶ model checker ──▶ verdicts + counterexamples
-                              ▲            │                                   │
-                              └── repair ──┘ (exact diagnostics, ≤ 2 passes)   ▼
-                                                  SPEC.md · model_z3.py · test_model.py · sut_adapter.py
+plain English / code ──Claude──▶ transition-system IR ──gate──▶ BFS + Z3 ──▶ verdicts & shortest traces
+   (via /mcp or API)                 ▲            │                                 │
+                                     └── repair ──┘                                 ▼
+                                                SPEC.md · model_z3.py · test_model.py · sut_adapter.py
 ```
 
-## Quick start
+---
 
-```bash
-npm install
-npm start            # http://127.0.0.1:3000
-```
+## Try it live (zero setup, zero API key)
 
-Use Node 24. The only runtime dependency is `@anthropic-ai/sdk`; Node executes erasable TypeScript directly. The browser loads ES modules emitted by TypeScript. `npm start`, `npm run dev`, `npm test`, and `npm run verify:ui` build the browser assets before they run. After editing the UI or shared engine during a dev session, run `npm run build` and refresh the page.
+Two ways to try the deployed prototype right now — neither requires installing anything or providing an API key:
 
-Everything deterministic works without an API key: the five presets, the model checker, the time-travel scrubber, parameter and assumption edits, custom invariants, local fix search, loading an IR as JSON, the handoff export, and the Claude Code MCP server. With no key the app shows a banner saying which features are off. It never substitutes canned output for a model reply.
+### 1. Interactive Browser Workbench (~30 seconds)
 
-To turn on the live features, give the **server** a key:
+Open **[https://claude-proof.onrender.com](https://claude-proof.onrender.com)**.
 
-```bash
-cp .env.example .env     # then set ANTHROPIC_API_KEY
-npm start
-```
+The explicit-state model checker runs in milliseconds inside your browser, backed by live **Z3** cross-checking on the server:
 
-The key is read from the server's environment only. The browser has no field for it and never receives it.
+1. Click **Medicaid *ex parte* renewal (`42 CFR § 435.916`)** or **FDA Ibrance dosing (§ 2.2)** under **Real-world** in the sidebar to see organically discovered rule collisions (e.g. per-household vs. per-individual review terminating a data-confirmed child in 4 steps).
+2. Flip an open assumption on a *"These rules don't say"* card, scrub a parameter inline, step through the shortest counterexample in **Diagram**, or trigger an independent **Z3** verification.
+3. Open **Hand off** to inspect the synchronized `SPEC.md`, runnable Z3 `k`-induction script, full-file-hashed Hypothesis `test_model.py`, and editable `sut_adapter.py`.
 
-| Variable | Default | Purpose |
+### 2. Live Claude Interactive Connector / MCP App (~60 seconds — try it on *your own* repo or spec)
+
+Connect **[https://claude-proof.onrender.com/mcp](https://claude-proof.onrender.com/mcp)** directly to **Claude.ai** or **Claude Desktop**.
+
+Because your own Claude session acts as the formalizer while the hosted server handles deterministic gating, faithfulness probing, BFS + Z3 verification, and renders the interactive workbench inline via MCP Apps (`ui://claude-proof/workbench`), **zero server-side Anthropic API key is needed**:
+
+1. In **Claude.ai** or **Claude Desktop**, open **Settings → Connectors → Add custom connector**.
+2. Enter `https://claude-proof.onrender.com/mcp` with **No sign-in** and save.
+3. Ask Claude to check any stateful policy, RFC, or file in your repo — for example:
+   > *"Use Claude Proof (call `get_ir_guide` first) to model the core state machine in `<file or spec>`, check it with `gate_spec` and `run_faithfulness_probes`, verify the key safety and liveness properties with `verify_ir` (`useZ3: true`), and open the result with `open_workbench`."*
+4. Click **`Expand ↗`** inside the embedded widget for the full side-by-side workbench.
+
+*(If the server's tool catalog is updated after you connect, click **Refresh tools list** on the connector in Settings.)*
+
+---
+
+## Bundled checks (Real-world & Examples)
+
+Every bundled check in `data/specs/` was compiled live by Claude (`claude-opus-5-5`) with zero hand-edited IR and gated in CI via `runGate()`.
+
+| Sidebar group | Spec (`id`) | What it checks |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | unset | Enables formalising your own spec, back-translation, the plain-Claude comparison and Claude-proposed fixes |
-| `CLAUDE_MODEL` | `claude-opus-5-5` | Model for every live feature |
-| `CLAUDE_EFFORT` | `medium` | Reasoning effort, or `none` to omit the parameter |
-| `CLAUDE_TIMEOUT_MS` | `150000` | Deadline for one model call |
-| `DEMO_ACCESS_TOKEN` | unset | Optional magic-link gate (`/?demo=<token>` sets an `HttpOnly` cookie; unauthorized callers see local-only mode and receive `403` on live Claude routes) |
-| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Per-client-IP sliding window on the Claude-backed endpoints |
-| `CLAUDE_PROOF_WRITABLE_SPECS` | unset | Set to `1` only on a private, single-user server to let `POST /api/specs` store specs in `data/specs/`. Unset (the default, and on Vercel) the server stores nothing and specs you write stay in your browser |
-| `SPECS_RATE_LIMIT_MAX` / `SPECS_RATE_LIMIT_WINDOW_MS` | `10` / `60000` | Per-client-IP window on spec saves, when they are enabled |
-| `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control, so `X-Forwarded-For` is believed (automatic on Vercel) |
-| `PORT` / `HOST` | `3000` / `127.0.0.1` | Local server address |
+| **Real-world** | **Medicaid *ex parte* renewal** (`medicaid-ex-parte`) | `42 CFR § 435.916` — organically surfaces the 2023 household-vs.-individual renewal collision that terminates a data-confirmed child in 4 steps |
+| **Real-world** | **FDA Ibrance dosing** (`fda-ibrance`) | Ibrance USPI § 2.2 — surfaces the CYP3A-washout × Grade 4 toxicity ceiling re-escalation collision in 4 steps |
+| **Real-world** | **AWS IAM Policy Evaluation** (`aws-iam`) | Same-account RBP vs. permissions-boundary ambiguity (`rb_bypasses_boundary`), SCP/RCP evaluation, and recorded audit caveats |
+| **Real-world** | **EPA Drinking-Water Retesting** (`epa-water-retest`) | `40 CFR § 141.858` — Revised Total Coliform Rule repeat-sampling and assessment triggers |
+| **Examples** | **Payments & Refunds** (`payments`) | Partial refunds, disputes, and settlement invariants with live numeric knobs |
+| **Examples** | **IAM Delegation** (`iam`) | Scoped role delegation and revocation rules (includes an honest unresolved audit caveat in `Audit` and `SPEC.md`) |
+| **Examples** | **Benefits Cliffs** (`benefits`) | Tiered eligibility thresholds and cliff edge cases |
 
-## What you can do in the app
+*(Two additional worked examples — `accounting` and `contract` — remain bundled in `data/specs/` and deep-linkable by ID.)*
 
-- **Pick a spec** (payments and refunds, IAM delegation, benefits cliffs, period-close accounting, contract cure periods) or compose your own.
-- **Read the verdicts** on the right: each guarantee is PROVEN, BROKEN, AMBIGUOUS, BOUNDED, INCOMPLETE, or ERROR, with states explored and solver time.
-- **Scrub the counterexample** in the centre: step 0 to N through the state graph, with the variables that changed at each step. Or walk the system by hand, one allowed action at a time.
-- **Answer the one sharp question** when a verdict hinges on something the spec leaves open. The card shows the shortest concrete scenario in which "yes" and "no" give opposite verdicts. Your answer is locked into the spec as a visible clarification and everything is re-checked.
-- **Turn the knobs.** Numbers and switches inside the clauses are live parameters.
-- **Add an invariant** in the expression language; it is validated as you type.
-- **Propose a fix.** A local search, or Claude, proposes edits. Only edits under which the model checker proves every invariant are ever offered.
-- **Compare with plain Claude.** A real single-turn review of the same rules, side by side with the checker's result.
-- **Hand off to Claude Code.** `SPEC.md`, a runnable Z3 model (bounded BMC + sound `k`-induction via `--symbolic` / `--inductive`), a full-file-hashed Hypothesis `RuleBasedStateMachine` (`test_model.py`, whose line-1 `# CONTRACT_SHA256` header and `SPEC_MD_SHA256` binding are tamper-evident when the caller or CI pins `expectedDigest` externally via `verify_contract_digest` — without an external pin, checking the embedded header verifies self-consistency only), and an editable `sut_adapter.py` to plug in your real implementation.
+---
 
-## Claude Code MCP integration
+## MCP server & Interactive Connector (11 tools)
 
-Claude Proof ships a zero-dependency stdio JSON-RPC 2.0 MCP server (`npm run mcp`, configured in root `.mcp.json`) exposing eleven tools, including `get_ir_guide`, `run_faithfulness_probes`, `open_workbench`, `verify_ir` (with optional `useZ3: true` reconciling JS BFS + Z3 `k`-induction), `gate_spec`, `propose_fix`, `formalize_spec`, `generate_handoff`, `verify_contract_digest`, `diff_specs` (product-IR semantic diff over guards, observable state, and invariants), and `must_reach` (existential reachability via `!(expr)` duality). Call `get_ir_guide` before authoring IR. Send the model to `gate_spec` once and reuse its `specId` for verification, probes, and handoff. Pass up to 12 labeled `scenarios` to `verify_ir` to compare parameter and assumption settings. Root `.mcp.json` wires it automatically for Claude Code:
+Claude Proof exposes the same 11-tool JSON-RPC 2.0 MCP server over both **Streamable HTTP (`POST /mcp`, with embedded MCP App `ui://claude-proof/workbench`)** and **local stdio (`npm run mcp`, pre-wired in `.mcp.json` for Claude Code)**:
+
+| Tool | Purpose |
+|---|---|
+| `get_ir_guide` | Read the complete IR authoring guide (syntax, simultaneous effects, `params` vs. `assumptions`, limits) |
+| `gate_spec` | Run structural, coverage, parameter-faithfulness, unused-param, and vacuity gates; returns a reusable session `specId` |
+| `run_faithfulness_probes` | Probe guard sensitivity, atomic folds, and invariant mutation resistance |
+| `verify_ir` | Model-check an IR (or `specId`), compare up to 12 labeled `scenarios`, and set `useZ3: true` for Z3 `k`-induction reconciliation |
+| `must_reach` | Check existential reachability of a boolean predicate via `!(expr)` safety duality |
+| `diff_specs` | Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking |
+| `propose_fix` | Deterministically search for the smallest verified rule edit that proves all invariants |
+| `open_workbench` | Render a check interactively in the embedded MCP App workbench |
+| `generate_handoff` | Export `SPEC.md`, `model_z3.py`, full-file-locked `test_model.py`, `sut_adapter.py`, and SHA-256 `contractDigest` |
+| `verify_contract_digest` | Cross-check `SPEC.md` and `test_model.py` against `# CONTRACT_SHA256` and an externally pinned `expectedDigest` |
+| `formalize_spec` | Compile English via the server's API key (when configured), or check caller-authored IR locally |
+
+**Recommended agent workflow:** call `get_ir_guide` once → pass the IR to `gate_spec` → reuse the returned opaque `specId` across `run_faithfulness_probes`, `verify_ir` (with `useZ3: true` and counterfactual `scenarios`), `must_reach`, `open_workbench`, and `generate_handoff`.
+
+For local **Claude Code** over stdio, root `.mcp.json` wires it automatically:
 
 ```json
 {
@@ -66,120 +89,158 @@ Claude Proof ships a zero-dependency stdio JSON-RPC 2.0 MCP server (`npm run mcp
 }
 ```
 
+---
+
 ## How it works
 
 ### One IR for everything
 
-Presets and specs compiled live from English are the same data structure (`shared/ir.ts`) and go through the same solver, the same canvas and the same code generator. Nothing is special-cased per preset.
+Bundled specs, live-compiled prose, and agent-authored MCP models share one declarative transition-system IR (`shared/ir.ts`) and run through the exact same gate, solver, UI canvas, and code generator.
 
 | Field | Meaning |
 |---|---|
-| `sourceClauses` | The rules in English, with `{param}` placeholders |
-| `unsupportedClauses` | Rules the model cannot express, each with a reason. They are shown as "not verified", never dropped |
-| `vars` | State: `int` (bounded), `bool` or `enum`, with initial values |
+| `sourceClauses` | Rules in plain English, with `{param}` placeholders |
+| `unsupportedClauses` | Rules the model cannot express, each with a reason — always surfaced as *Not checked*, never dropped |
+| `vars` | Bounded `int`, `bool`, or `enum` state variables with initial values |
 | `params` | Editable constants referenced by clauses and expressions |
-| `assumptions` | Open yes/no questions, each `yes`, `no` or `unknown` |
-| `actions` | Guard expression plus effects (`var := expr`) |
-| `invariants` | `state` (every reachable state), `step` (every transition, via `prev_x` / `next_x`) or `terminal` (states where nothing more can happen) |
-| `suggestedFixes` | Optional hints for the fix search |
+| `assumptions` | Open yes/no questions (`yes`, `no`, or `unknown`) |
+| `actions` | Guard expression plus simultaneous effects (`var := expr`) |
+| `invariants` | `state` (every reachable state), `step` (`prev_x` / `next_x`), or `terminal` (quiescent states) |
+| `suggestedFixes` | Optional hints for bounded fix search |
 
-### Exact rational expression language, without `eval`
+### Exact rational expression language (no `eval`)
 
-Guards, effects and invariants are written in a small language: `+ - * / %`, comparisons, `&& || !` (also `and or not`), `? :`, and the functions `min max abs floor ceil if`. `shared/expr.ts` tokenises, parses to an AST, type-checks, and evaluates with exact BigInt rational arithmetic (matching Python `fractions.Fraction` in `test_model.py` and `RealVal` in `model_z3.py` bit-for-bit). There is no `eval`, no `Function` constructor, no property access and no way to reach anything but the declared variables.
+Guards, effects, and invariants use a small typed language (`+ - * / %`, comparisons, `&& || !` / `and or not`, `? :`, and `min max abs floor ceil if`). `shared/expr.ts` tokenizes, parses to an AST, type-checks, and evaluates with **exact BigInt rational arithmetic** — matching Python `fractions.Fraction` in `test_model.py` and Z3 `RealVal`/`ToInt` in `model_z3.py` bit-for-bit (verified by a 24-model differential parity fuzzer). There is no `eval`, no `Function` constructor, and no property access outside declared variables.
 
-### Model checker
+### Explicit BFS solver + independent Z3 `k`-induction
 
-The solver in `shared/solver-core.ts`, exported through `shared/solver.ts`, uses bounded explicit-state breadth-first search (80,000 states per reading), so counterexamples are shortest. Each open assumption doubles the readings; with *k* open assumptions it checks 2^k of them (*k* ≤ 6, with a visible warning beyond that). An invariant is:
+`shared/solver-core.ts` (exported via `shared/solver.ts`) runs bounded explicit-state BFS (80,000 states per reading) so counterexamples are always shortest. Each open assumption doubles the explored readings (*k* ≤ 6, with a visible warning beyond that). Every invariant receives an honest verdict:
 
-- **proven** when it holds in every reading, each explored exhaustively without runtime evaluation errors or integer range clipping,
-- **broken** when it fails in every reading (and no open assumptions were truncated),
-- **ambiguous** when the readings disagree, with the assumptions it hinges on named,
-- **bounded** when no violation exists within the explored depth or when an integer effect hit a declared `[min, max]` range bound (never silently upgraded to `proven`),
-- **incomplete** or **error** when the state or open-assumption cap cut the search short or an expression failed at run time.
+- **`proven`** — holds in every reading, explored exhaustively with zero runtime errors and zero integer range clipping (or upgraded via sound Z3 `k`-induction),
+- **`broken`** — fails in every reading (with no truncated open assumptions),
+- **`ambiguous`** — readings disagree, naming the exact hinging assumptions and shortest distinguishing trace,
+- **`bounded`** — no violation found within depth or integer `[min, max]` bounds (never silently upgraded to `proven`),
+- **`incomplete` / `error`** — state/assumption cap reached or runtime expression error.
 
 ### Composable IR algebra
 
-`shared/algebra.ts` builds three pure verification primitives directly on top of the existing IR and solver (no schema changes):
+`shared/algebra.ts` layers three pure primitives over the IR without schema changes:
 
-- **`reconcile(results)`** — multi-backend verdict reconciliation lattice combining JS BFS, Z3 BMC, Z3 `k`-induction, and Python/Hypothesis results: a concrete counterexample contradicting a proof surfaces `disagreement` (never silently resolved), `bounded` + `inductive proven` upgrades cleanly to `proven`, and `bounded`/`sampled` runs never upgrade to `proven`.
-- **`mustReach(ir, expr, options?)`** — existential reachability via `!(expr)` safety duality, returning `reachable` (with a replayed, error-free witness), `unreachable` (exhaustive closure), or `inconclusive`.
-- **`diffIR(a, b, options?)`** — product-IR semantic diff (also exposed as MCP `diff_specs`) that checks guard agreement, observable state agreement, and invariant equivalence across two revisions, synthesizing a minimal divergence witness or proving equivalence.
+- **`reconcile(results)`** — multi-backend reconciliation lattice combining JS BFS, Z3 BMC, Z3 `k`-induction, and Python/Hypothesis: contradictions surface `disagreement` (never silently resolved), `bounded` + `inductive proven` upgrades to `proven`, and `bounded`/`sampled` runs never upgrade to `proven`.
+- **`mustReach(ir, expr)`** — existential reachability via `!(expr)` safety duality (`reachable` with replayed witness, `unreachable`, or `inconclusive`).
+- **`diffIR(a, b)`** — product-IR semantic diff across two revisions over guards, observable state, and invariants.
 
-### The gate and the repair loop
+### Gate & validator-guided repair loop
 
-Nothing a model writes reaches the canvas unchecked. `shared/gate.ts` runs schema and identifier validation, parses and type-checks every expression, model-checks for vacuity, and accounts for every sentence of the source text. If anything is off, the exact diagnostics go back to Claude through the explicit validator-guided repair loop state machine (`server/lib/formalize-machine.ts` / `server/lib/formalize.ts`) for up to two repair passes, followed by abstention, faithfulness probing, and spec-teeth checks. Any excluded or omitted rules are carried into `SPEC.md` and qualify the status line honestly.
+Nothing a model writes reaches the canvas unchecked. `shared/gate.ts` checks schema, identifiers, expression typing, vacuity, parameter faithfulness, and verbatim source coverage. On server-backed formalization, exact diagnostics loop back through an explicit state machine (`server/lib/formalize-machine.ts`) for up to two repair passes, followed by blind back-translation, faithfulness probes, and mutation `specTeeth` checks.
 
-### Server
+### HTTP endpoints
 
-`server/server.ts` serves the compiled site in `dist/` and mounts the handlers in `api/`. Each handler is a plain `(req, res)` function, so the same files run as Vercel functions.
+`server/server.ts` serves `dist/` and mounts plain `(req, res)` handlers in `api/`:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/status` | Whether live features are on, and which model. Never the key (and reports `live: false` without valid demo access when `DEMO_ACCESS_TOKEN` is set) |
-| `POST /api/formalize` | English → IR through the gate and repair loop |
-| `POST /api/backtranslate` | Each formal rule read back in English, to check faithfulness |
-| `POST /api/naive-check` | One single-turn review by plain Claude; no checker, nothing scripted |
-| `POST /api/propose-fix` | Claude's proposed edits, filtered by the model checker under a bounded state budget |
-| `GET /api/specs` | The catalog: the built-in fixtures merged by id with any records in `data/specs/`, and whether the server accepts saves |
-| `POST /api/specs` | Off by default (`403 specs_read_only`). With `CLAUDE_PROOF_WRITABLE_SPECS=1`: rate-limited, re-checked through the gate under a bounded state budget, and create-if-absent (`409 spec_exists`) |
+| `GET /api/status` | Server mode, Z3 availability, and active model (never exposes keys) |
+| `POST /mcp` | Streamable HTTP MCP server + MCP Apps resource (`ui://claude-proof/workbench`) |
+| `POST /api/verify-z3` | Non-blocking async Z3 BMC + `k`-induction cross-check |
+| `GET /api/specs` / `POST /api/specs` | Bundled spec catalog (`POST` disabled by default unless `CLAUDE_PROOF_WRITABLE_SPECS=1`) |
+| `POST /api/formalize` | Server-side English → IR with SSE phase streaming (requires `ANTHROPIC_API_KEY`) |
+| `POST /api/backtranslate` | Blind prose-free back-translation audit (requires `ANTHROPIC_API_KEY`) |
+| `POST /api/naive-check` | Single-turn plain-Claude comparison (requires `ANTHROPIC_API_KEY`) |
+| `POST /api/propose-fix` | Verifier-filtered fix proposals (local search always on; Claude hints optional) |
 
-## Tests and evals
+---
 
-```bash
-npm run check         # 6-stage loop: typecheck + lint + build + test + eval:local -- --strict + verify:ui
-npm test              # unit, HTTP, FSM, MCP, Z3, and Hypothesis tests (node --test)
-npm run eval:local    # deterministic eval (28 cases), skip-tolerant by default; add -- --strict for zero skips
-npm run eval:live     # plain Claude vs Claude Proof; needs ANTHROPIC_API_KEY (add -- --stress for all 28 cases)
-```
+## Evidence: Benchmarks & real-codebase dogfooding
 
-The eval suite contains **28 cases**: `16` paired/ambiguous/out-of-scope cases in `evals/cases.ts` (5 broken/fixed twin pairs, 5 ambiguous cases across all 5 domains, 1 out-of-scope policy) plus `12` hard out-of-distribution stress cases in `evals/stress-cases.ts` (deep 3-actor lease interleavings, grace-period mis-fix, multi-ambiguity orderbook, distractor ambiguity, compounding integer floor-rounding trap, AI agent approval TOCTOU broken/mis-fix/fixed, unbounded `k = 2` inductive deployment gate, 2-safety fairness hyperproperty, and bounded-liveness crisis-escalation SLA).
+- **7-spec Beneficial Deployments benchmark (`claude-opus-5-5`, zero planted switches):** Compiling 7 primary-source public-interest rulebooks — Medicaid *ex parte* (`42 CFR § 435.916`), FDA Ibrance (§ 2.2), EPA drinking-water retesting (`40 CFR § 141.858`), CPUC extreme-heat shutoffs (`D.20-06-003`), Phase I 3+3 dose escalation, IDEA 10-day rule (`34 CFR § 300.530`), and WHO SAM discharge — achieved **`7/7` clean gate pass (`0` blocking, `0` survived mutations), `38/38` Hypothesis `pytest` tests passing, and `6/7` Z3 agreement** (the 55k-state WHO model timed out Z3 at 30s), organically finding the real 2023 Medicaid unwinding collision and FDA Ibrance CYP3A × Grade 4 collision.
+- **Live `/mcp` dogfooding on real codebases:** Connecting Claude Desktop to the hosted `/mcp` server across three real repositories surfaced real defects and crisp prototype boundaries:
+  1. **Emscripten Web Worker pool (`emscriptenUciEngine.ts`):** proved single-worker concurrency with Z3 and caught a genuinely redundant dispose check.
+  2. **SweetSpot AWS Batch/SQS/S3 Spot worker (`worker.py`, `cli.py`):** checked 1,287 states in `<100ms`, proved 6 safety invariants and load-bearing guards, caught a 6-step stuck-task liveness gap (`worker.py:927` + missing `--retry-attempts` default in `cli.py:257`), and via `must_reach` surfaced a 13-step trace where a completed task lands in the DLQ and blocks `finish`.
+  3. **Self-audit of Claude Proof's own MCP server (`api/mcp.ts`, `ratelimit.ts`, `mcp-server.ts`):** independently caught 3 of the exact same P1 security bugs as a parallel Codex review (batch rate-limit bypass, Z3 limiter bypass over `/mcp`, shared multi-client session eviction) **plus a 4th real bug Codex missed** (active rate-limited keys evicted when the key table filled under IPv6 `/64` rotation) — all 4 now fixed and regression-tested.
+- **5-domain uncurated public spec benchmark (`evals/real-world-results.md`):** Verbatim OAuth 2.0 (RFC 6749), HTTP `If-Match` (RFC 9110), AWS IAM, USDA SNAP (`7 CFR § 273.9(a)`), and Stripe Refunds achieved **`5/5` gate pass, `5/5` Z3 parity (3 with `k = 1..3` induction), and `31/31` Hypothesis tests**, while exposing 5 real compiler/audit bugs fixed deterministically in `2d63e1c`.
+- **28-case apples-to-apples spec eval (`evals/results.md`, `claude-opus-5-5`, single-run smoke test):** `25/28 (89%)` overall verdict accuracy for Claude Proof vs. `22/28 (79%)` for plain Claude; `3/6 (50%)` vs. `1/6 (17%)` ambiguity recall with `0/22` vs. `1/22` false alarms; `28/28 (100%)` first-try gate pass; `24/24 (100%)` mechanical trace replay (`21/24` verdict-gated) vs. `15/27 (56%)` reference-model trace validity for plain Claude.
+- **Downstream implementation conformance smoke test (`evals/implement-results.md`, `n = 6`):** Iterating against locked `test_model.py` + Hypothesis lifted conformance from **`3/6 (50%)` → `5/6 (83%)` (+33 pp)** on Turn 2 with `0/6` tampered contracts and `0/6` AST cheat attempts (small sample; reference IRs; no non-verifier retry control).
 
-On the committed 28-case live run (`evals/results.md`, `claude-opus-5-5`, apples-to-apples raw English prose for both arms, domain-neutral prompts, and closed-loop blind back-translation):
-- **Overall case verdict accuracy:** `25/28 (89%)` for Claude Proof vs `22/28 (79%)` for plain Claude. In the deterministic local suite (`npm run eval:local -- --strict`), the reference `deployment-gate-k-inductive` model verifies the Z3 `k = 2` unbounded upgrade (`JS bounded → Z3 k = 2 proven` via `reconcile()`); in the live run (`evals/results.md`), Claude formalized a finite-horizon model that proved directly without needing a Z3 upgrade.
-- **Twin verdict accuracy (10 cases / 5 pairs):** `10/10 (100%)` cases (`5/5` pairs) for both Claude Proof and plain Claude.
-- **Ambiguity catch rate & false alarms:** `3/6 (50%)` ambiguous cases caught by Claude Proof vs `1/6 (17%)` by plain Claude, with `0/22 (0%)` false ambiguity alarms on decided cases vs `1/22` for plain Claude.
-- **False-green rate (unsafe specs called proven):** `1/18 (6%)` for both Claude Proof and plain Claude (both missed `contract-ambiguous`).
-- **Per-requirement verdict accuracy:** `68/80 (85%)` for both Claude Proof and plain Claude.
-- **Gate compilation, abstention, and repair:** `28/28 (100%)` first-try gate compilation for Claude Proof (`118` formalization calls across 28 specs including round-trip and audit steps; `158` total model calls across all arms when adding `28` plain Claude reviews and `12` repair proposals); `31/31 (100%)` out-of-scope abstention (`18/18` deduplicated) for both systems; `12/12 (100%)` repair pass rate for both (`pass@1` vs verifier-filtered `pass@3`).
-- **Counterexamples (reported on separate denominators):** plain Claude achieved `15/27 (56%)` reference-model counterexample validity (failing trace replay on broken specs like `benefits-broken` and `contract-broken` as well as ambiguous cases); Claude Proof achieved `24/24 (100%)` mechanical self-replay and `21/24 (88%)` verdict-gated self-replay on compiled IRs.
-- **Downstream Claude Code implementation eval (`evals/implement-results.md`, `npm run eval:implement`, `n = 6` settled specs):** Plain `claude-opus-5-5` implementing Python `SystemUnderTest` 1-shot from English + interface contract passed `3/6 (50%)` against locked `test_model.py` + Hypothesis conformance; iterating against the locked contract loop repaired `2` real bugs on Turn 2 (`benefits-fixed`, `lease-fixed`) to reach **`5/6 (83%)`** (+33pp) and blocked the remaining bug (`accounting-fixed`) from shipping silently, with `0/6` tampered contracts and `0/6` AST cheat attempts. Caveats: small sample (`n = 6`), contracts were generated from reference IRs rather than end-to-end auto-formalized prose, and Arm 2 gets up to 2 extra verifier-feedback turns without a separate non-verifier retry control.
-- **Uncurated third-party specs (`evals/real-world-results.md`, 5 verbatim public specs from IETF RFC 6749 & RFC 9110, AWS IAM docs, Stripe Refunds docs, and 7 CFR § 273.9(a) SNAP):** `5/5` passed the deterministic gate, Z3 parity (3 with `k = 1..3` induction), and Hypothesis `pytest` (`31/31` tests). AWS IAM surfaced one hinging same-account RBP-vs-permissions-boundary ambiguity (`rb_bypasses_boundary`) plus one non-hinging SCP/RCP org-limits assumption (`org_limits_apply_with_rbp`, flagged by `non_hinging_assumption`) and Stripe reproduced the bank-debit double-credit race, while SNAP and If-Match exposed five concrete compiler/audit bugs (`status == 'pending'` setup-guard over-relaxation, `checkSpecTeeth` budget tracking, round-trip ordering, `isHardened` caveats, and domain-trapped/guard-echo diagnostics) that were fixed deterministically in `2d63e1c`.
-Read `evals/results.md` as a single-run smoke test of those tradeoffs rather than a benchmark.
+---
 
-To run every Z3 and Hypothesis cross-check locally with zero skips:
+## Local development & 6-stage CI
+
+Requires **Node 24** (erasable TypeScript runs natively; the only runtime dependency is `@anthropic-ai/sdk`). For zero-skip local Z3 and Hypothesis checks, create `.venv`:
 
 ```bash
+npm install
 python3 -m venv .venv && .venv/bin/pip install z3-solver hypothesis pytest
+npm start            # http://127.0.0.1:3000
 ```
 
-## Hosting & Deployment
+Everything deterministic — the bundled specs, browser BFS, local Z3 cross-checks, handoff export, and the 11-tool MCP server — works with **no `ANTHROPIC_API_KEY`**. Only server-side English formalization (`POST /api/formalize`), back-translation, and plain-Claude comparison require setting `ANTHROPIC_API_KEY` in `.env`.
 
-For the full feature set — including live SSE formalization streaming (`POST /api/formalize`) and non-blocking async Z3 cross-checks / unbounded `k`-induction upgrades (`POST /api/verify-z3`) — deploy on any persistent Node 24 container host (Fly.io, Railway, Render, or Docker) with `.venv` Python + `z3-solver` installed. Set `ANTHROPIC_API_KEY` (and optionally `DEMO_ACCESS_TOKEN` for magic-link gating, `CLAUDE_MODEL` to override the default model, and `TRUST_PROXY=1` behind a reverse proxy). `vercel.json` and `api/` remain included for Node-only hosting (where browser BFS runs locally and `POST /api/verify-z3` gracefully reports `z3_unavailable`).
+### 6-stage deterministic CI gate (`npm run check`)
 
-## Security notes
+```bash
+npm run check         # runs all 6 stages offline with 0 skips
+npm test              # 406 unit, parity, API, FSM, MCP, Z3, and Hypothesis tests
+npm run eval:local    # 28-case deterministic eval (add -- --strict for zero skips)
+npm run eval:live     # plain Claude vs Claude Proof (needs ANTHROPIC_API_KEY)
+```
 
-- The API key lives in the server's environment. There is no client-side key entry and no endpoint that returns it.
-- Setting `DEMO_ACCESS_TOKEN` gates live Claude calls behind a timing-safe `?demo=<token>` magic link that issues an `HttpOnly; SameSite=Lax` cookie (`Secure` over HTTPS), strips `?demo=` from the URL on boot, and keeps unauthenticated visitors in `$0.00` local-solver mode. `public/index.html` sets `noindex, nofollow`.
-- Model output and user input are data. Expressions go through the safe exact-rational parser; the UI builds DOM nodes with `textContent` and never parses HTML strings.
-- Content Security Policy is `default-src 'self'` with no inline scripts or styles and no third-party origins.
-- Static file serving resolves paths inside `dist/` only, with an extension whitelist.
+| Stage | Current offline result |
+|---|---|
+| `npm run typecheck` | `tsc --noEmit` — passes |
+| `npm run lint` | `0` violations across `93` files (`11` architectural/FSM rules, including `<= 750 LOC`/file) |
+| `npm run build` | Compiles browser ES modules + self-contained `public/dist/mcp-app.html` |
+| `npm test` | `406/406` passed, `0` skips |
+| `npm run eval:local -- --strict` | `146/146` Z3 + Hypothesis checks passed, `0` skips |
+| `npm run verify:ui -- --strict` | `17/17` Chromium smoke checks + `385` invariant checks across 40 seeded actions, `0` violations |
 
-## Scope & Scaling Path
+### Environment variables
 
-- **Bounded finite-state IR:** Claude Proof targets discrete-step business rules, protocols, and state machines with bounded integers, booleans, and enums so BFS finishes in milliseconds in the browser and produces shortest counterexamples. Continuous time, probabilities, cryptographic assumptions, and human judgement calls are explicitly abstained rather than approximated silently.
-- **Honest horizon & range discipline:** When state caps, depth limits, >6 open assumptions, or tight integer `[min, max]` ranges clip exploration, the engine refuses to emit `proven` and downgrades cleanly to `bounded` or `incomplete`.
-- **Scaling path:** Models already export to symbolic Z3 (`model_z3.py`) with both bounded model checking and sound **unbounded `k`-induction** (`k = 1..3`, reconciling bounded JS BFS with unbounded Z3 proofs via `reconcile()`), plus composable IR transforms (`mustReach()`, `diffIR()`) over the same declarative IR and full-bundle contract lock. Relational/quantified properties (unbounded collections, `∀` actors, temporal liveness) intentionally sit at the prototype boundary for future Quint/TLA+/Lean backends.
+| Variable | Default | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | unset | Optional: enables server-side `/api/formalize`, `/api/backtranslate`, `/api/naive-check`, and Claude fix hints (not needed for browser workbench or `/mcp` Interactive Connector) |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Model for server-side Claude routes |
+| `CLAUDE_EFFORT` | `medium` | Reasoning effort (`none` to omit) |
+| `CLAUDE_TIMEOUT_MS` | `150000` | Per-call deadline for server-side Claude calls |
+| `DEMO_ACCESS_TOKEN` | unset | Optional magic-link gate (`/?demo=<token>` issues an `HttpOnly; SameSite=Lax` cookie; gates live Claude routes and remote Z3 when set) |
+| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | `20` / `60000` | Sliding window on Claude-backed endpoints |
+| `CLAUDE_PROOF_WRITABLE_SPECS` | unset | Set to `1` only on a private single-user server to enable `POST /api/specs` |
+| `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control (enabled in `render.yaml`) |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Server bind address (`Dockerfile` binds `0.0.0.0:$PORT`) |
+
+---
+
+## Hosting, Docker & Security
+
+`Dockerfile` and `render.yaml` package a non-root Node 24 + Python `.venv` (`z3-solver`, `hypothesis`, `pytest`) image that auto-deploys to Render Starter (`healthCheckPath: /api/status`, `TRUST_PROXY=1`, `robots.txt` `Disallow: /`, `X-Robots-Tag: noindex, nofollow`). `vercel.json` and `api/` remain included for Node-only hosting (where browser BFS runs locally and Z3 gracefully reports `z3_unavailable`).
+
+**Security & isolation highlights:**
+- **No client-side API keys:** `ANTHROPIC_API_KEY` is read strictly from server env and never exposed to the browser; `/mcp` works with `$0` server API spend by letting the caller's own Claude drive formalization.
+- **Hardened `/mcp` & rate limiting:** Enforces per-message batch rate-limiting and batch/scenario caps, shares Z3 quota and `DEMO_ACCESS_TOKEN` checks with `/api/verify-z3`, yields/cancels on client disconnect, bounds remote probe runtime, buckets IPv6 keys by `/64`, and never evicts active rate-limited keys when the table is full.
+- **Session-scoped opaque handles:** `specId` handles use 128-bit random tokens scoped to negotiated `Mcp-Session-Id` (or per-client fallback) with idle expiry; transient host models in the embedded widget never leak into `localStorage`.
+- **Safe execution & CSP:** Exact-rational AST interpreter (no `eval`), DOM built via `textContent` (no HTML string parsing), strict CSP (`default-src 'self'`, `connectDomains: []` in the embedded MCP App), and extension-whitelisted static serving from `dist/` only.
+
+---
+
+## Scope & scaling path
+
+- **Bounded finite-state IR:** Designed for discrete-step business rules, protocols, and state machines with bounded integers, booleans, and enums so BFS finishes in milliseconds and produces shortest counterexamples. Continuous time, probabilities, cryptography, and open-textured human judgment are explicitly abstained rather than silently approximated.
+- **Honest horizon & range discipline:** Whenever state caps, depth limits, >6 open assumptions, or integer `[min, max]` bounds clip exploration, the engine refuses to claim `proven` and downgrades to `bounded` or `incomplete`.
+- **Scaling path:** Models already export to symbolic Z3 (`model_z3.py`) with bounded BMC and sound unbounded `k`-induction (`k = 1..3`), composable IR transforms (`mustReach`, `diffIR`), and full-bundle contract locks. Multi-language (TypeScript/Go) counterexample replay wired to `file:line` anchors, documented-vs.-inferred invariant provenance, and unbounded relational/quantified backends (`Quint`/`TLA+`/`Lean`) sit at the Prototype → v1 boundary.
 
 ## Layout
 
 ```
 shared/     expr.ts  ir.ts  solver*.ts  probes.ts  algebra.ts  gate.ts  codegen*.ts  fsm.ts  types.ts  presets/
-server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,ratelimit,faithfulness,roundtrip,fixes,spec-store}.ts
-api/        status.ts  specs.ts  formalize.ts  backtranslate.ts  naive-check.ts  propose-fix.ts
-public/     index.html  favicon.svg  styles.css  src/{app,state,machines,api,dom,upload,words,view-*,overlays}.ts
+server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,ratelimit,faithfulness,roundtrip,fixes,spec-store,z3-service}.ts
+api/        status.ts  mcp.ts  verify-z3.ts  specs.ts  formalize.ts  backtranslate.ts  naive-check.ts  propose-fix.ts
+public/     index.html  favicon.svg  styles.css  src/{app,state,machines,api,dom,upload,words,view-*,overlays,mcp-app-bridge}.ts
+data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fda-ibrance, aws-iam, epa-water-retest, payments, iam, benefits, …)
 evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts
-scripts/    build.ts  lint.ts  verify-ui.ts  mcp-server.ts  z3-runner.ts  python-env.ts  curated-prompts.ts  generate-showcase-specs.ts
-test/       node --test suites (expr, ir, solver, algebra, gate, codegen, parity-fuzz, presets, api, claude, formalize, ratelimit, spec-store, state, state-machines, ui, lint, evals, mcp)
+scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
+test/       node --test suites (406 tests across expr, ir, solver, algebra, gate, codegen, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host)
 ```
 
-Independent product-concept prototype created for an Anthropic interview — not an official Anthropic product.
+---
+
+*Independent product-concept prototype created for an Anthropic interview — not an official Anthropic product. Verification outputs are authoring-time logic checks and not clinical, legal, or regulatory certification.*
