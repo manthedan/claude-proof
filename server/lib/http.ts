@@ -101,19 +101,20 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   return value;
 }
 
-export async function readJson(
+export async function readBody<T>(
   req: Pick<Request, 'headers' | 'body'> & (AsyncIterable<string | Uint8Array> & { resume(): unknown } | { body: {} | null }),
   maxBytes: number,
-): Promise<Record<string, unknown>> {
+  parse: (raw: string) => T,
+): Promise<T> {
   if (req.body !== undefined) {
     if (typeof req.body === 'string' || Buffer.isBuffer(req.body)) {
       const raw = typeof req.body === 'string' ? req.body : req.body.toString('utf8');
       if (Buffer.byteLength(raw) > maxBytes) throw tooLarge(maxBytes);
-      return parseJsonObject(raw);
+      return parse(raw);
     }
-    if (!isRecord(req.body)) throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
-    if (Buffer.byteLength(JSON.stringify(req.body)) > maxBytes) throw tooLarge(maxBytes);
-    return req.body;
+    const raw = JSON.stringify(req.body);
+    if (Buffer.byteLength(raw) > maxBytes) throw tooLarge(maxBytes);
+    return parse(raw);
   }
   if (!(Symbol.asyncIterator in req)) throw new HttpError(400, 'invalid_json', 'Missing request body.');
   const declared = Number.parseInt(req.headers['content-length'] ?? '', 10);
@@ -132,8 +133,10 @@ export async function readJson(
     }
     chunks.push(buf);
   }
-  return parseJsonObject(Buffer.concat(chunks).toString('utf8'));
+  return parse(Buffer.concat(chunks).toString('utf8'));
 }
+
+export const readJson = (req: Parameters<typeof readBody>[0], maxBytes: number) => readBody(req, maxBytes, parseJsonObject);
 
 export function enforceRateLimit(limiter: ReturnType<typeof createRateLimiter>, req: Request, headers: Headers, verb = 'requests') {
   const verdict = limiter.check(clientIp(req));

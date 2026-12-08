@@ -736,3 +736,7 @@ circle.halo { fill: var(--ink); opacity: .14; animation: halo 1.6s ease-in-out i
   .col + .col { margin-top: 24px; padding: 20px 0 0; border-left: 0; border-top: 1px solid var(--line); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+html[data-mcp-app] #composerOffline, html[data-mcp-app] #sideStatus, html[data-mcp-app] .side:not(.open) { display: none; }
+html[data-mcp-app] .work { margin-left: 0; }
+html[data-mcp-app] .menu-btn, html[data-mcp-app] .side-close { display: inline-flex; }

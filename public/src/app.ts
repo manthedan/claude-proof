@@ -1,6 +1,8 @@
 // Entry point: wires state changes, the #spec deep link, resize, pointer, and keyboard shortcuts to views.
 import { requiredElement, toast } from './dom.ts';
-import { S, subscribe, init, hasSpec, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
+import { useHostTransport } from './api.ts';
+import { embedded, connectWorkbench, hostZ3 } from './mcp-app-bridge.ts';
+import { loadIRJson, S, subscribe, init, hasSpec, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
 import { renderTop, syncPages, shownPage as visible } from './view-top.ts';
 import { renderSidebar } from './view-sidebar.ts';
 import { renderCompose } from './view-compose.ts';
@@ -32,6 +34,7 @@ function showPage() {
 
 /** Keep the address bar on `#spec=<id>` for an open check and bare for + New check, without adding history entries. */
 function syncHash() {
+  if (embedded) return;
   const want = hashForSpec(S.shell === 'spec' ? S.specId : null);
   if (window.location.hash !== want && !(want === '' && !window.location.hash)) {
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${want}`);
@@ -84,7 +87,9 @@ if (demoToken !== null) {
   const rest = bootParams.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
 }
+if (embedded) useHostTransport(hostZ3);
 await init(demoToken, specFromHash(window.location.hash));
+if (embedded) void connectWorkbench(ir => loadIRJson(ir, true), subscribe, () => ({ ir: S.ir, verdict: effectiveVerdict(), id: S.specId })).catch(e => toast(String(e)));
 window.addEventListener('hashchange', () => {
   const id = specFromHash(window.location.hash);
   if (!id) return void (S.shell === 'spec' && newCheck());

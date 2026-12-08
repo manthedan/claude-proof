@@ -1052,3 +1052,26 @@ test('postStream handles CRLF SSE frames split right between \\r and \\n with la
     globalThis.fetch = savedFetch;
   }
 });
+
+test('Streamable HTTP serves the stateless MCP Apps workflow', async () => {
+  const rpc = (method: string, params = {}) => ({ jsonrpc: '2.0', method, id: 1, params });
+  const preflight = await request('OPTIONS', '/mcp');
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-origin'], '*');
+  assert.equal((await request('GET', '/mcp')).headers.allow, 'POST, OPTIONS');
+  assert.equal((await request('DELETE', '/mcp')).status, 204);
+  assert.equal((await post('/mcp', '{')).status, 400);
+  assert.equal((await post('/mcp', 'x'.repeat(512 * 1024 + 1))).status, 413);
+  const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
+  assert.equal((await post('/mcp', notification)).status, 202);
+  assert.equal((await post('/mcp', rpc('initialize'), { origin: 'https://untrusted.example' })).status, 403);
+  assert.equal((await post('/mcp', rpc('ping'), { 'mcp-protocol-version': 'invalid' })).status, 400);
+  const batch = await post('/mcp', [rpc('initialize'), notification, rpc('tools/list')]);
+  assert.equal(batch.json.length, 2);
+  assert.ok(batch.json[0].result.capabilities.extensions['io.modelcontextprotocol/ui']);
+  assert.ok(batch.json[1].result.tools.some((t: { name: string }) => t.name === 'open_workbench'));
+  const app = await post('/mcp', rpc('resources/read', { uri: 'ui://claude-proof/workbench' }));
+  assert.match(app.json.result.contents[0].text, /data-mcp-app="1"/);
+  const check = await post('/mcp', rpc('tools/call', { name: 'open_workbench', arguments: { specId: 'medicaid-ex-parte' } }));
+  assert.equal(check.json.result.structuredContent.specId, 'medicaid-ex-parte');
+});

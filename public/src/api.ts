@@ -1,4 +1,6 @@
 // Server proxy client. The server reads ANTHROPIC_API_KEY from its own environment.
+let hostZ3: ((body: unknown, signal?: AbortSignal) => Promise<ApiResult>) | undefined;
+export function useHostTransport(verify: NonNullable<typeof hostZ3>) { hostZ3 = verify; }
 const JSON_ACCEPT = { headers: { accept: 'application/json' } };
 
 export type ApiResult =
@@ -6,6 +8,7 @@ export type ApiResult =
   | { ok: false; status: number; data: any; aborted?: boolean; message: string; streamed?: boolean };
 
 export async function getStatus(demoToken: string | null = null) {
+  if (hostZ3) return { reachable: true, live: false, z3Available: true, model: null };
   try {
     const res = await fetch(demoToken ? `/api/status?demo=${encodeURIComponent(demoToken)}` : '/api/status', JSON_ACCEPT);
     if (!res.ok) throw new Error(String(res.status));
@@ -30,6 +33,7 @@ function fetchError(e: unknown): ApiResult {
 }
 
 export async function post(path: string, body: unknown, { signal }: { signal?: AbortSignal } = {}): Promise<ApiResult> {
+  if (hostZ3) return path === '/api/verify-z3' ? hostZ3(body, signal) : { ok: false, status: 0, data: null, message: 'Use the Claude conversation for this action.' };
   let res: Response;
   try {
     res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
@@ -69,6 +73,7 @@ export async function postStream(
   body: unknown,
   { signal, onEvent }: { signal?: AbortSignal; onEvent?: (event: string, data: Record<string, unknown>) => void } = {},
 ): Promise<ApiResult> {
+  if (hostZ3) return post(path, body, { signal });
   let res: Response;
   try {
     res = await fetch(path, {
@@ -162,6 +167,7 @@ export async function postStream(
 }
 
 export async function getSpecs() {
+  if (hostZ3) return { specs: [], writable: false };
   try {
     const res = await fetch('/api/specs', { ...JSON_ACCEPT, signal: AbortSignal.timeout(5000) });
     const data = res.ok ? await res.json() : null;

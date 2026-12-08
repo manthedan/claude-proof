@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import mcp from '../api/mcp.ts';
 import specs from '../api/specs.ts';
 import status from '../api/status.ts';
 import formalize from '../api/formalize.ts';
@@ -18,7 +19,7 @@ import { detectPythonEnv } from './lib/z3-service.ts';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'dist'), SHARED_DIR = path.join(PUBLIC_DIR, 'shared');
 const API: Record<string, typeof specs> = {
-  '/api/specs': specs, '/api/status': status, '/api/formalize': formalize,
+  '/mcp': mcp, '/api/specs': specs, '/api/status': status, '/api/formalize': formalize,
   '/api/backtranslate': backtranslate, '/api/naive-check': naiveCheck, '/api/propose-fix': proposeFix,
   '/api/verify-z3': verifyZ3,
 };
@@ -79,7 +80,7 @@ export function createServer() {
     } catch {
       return sendText(res, 400, 'Bad request');
     }
-    if (url.pathname.startsWith('/api/')) {
+    if (url.pathname === '/mcp' || url.pathname.startsWith('/api/')) {
       const handler = API[url.pathname.replace(/\/+$/, '')];
       if (!handler) return sendJson(res, 404, { error: 'not_found', message: `No such endpoint: ${url.pathname}` });
       Promise.resolve(handler(req, res)).catch((err) => {

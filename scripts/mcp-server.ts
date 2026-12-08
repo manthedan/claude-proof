@@ -14,12 +14,18 @@ import {
 } from '../shared/codegen.ts';
 import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { findSensitiveGuards, findAtomicFolds, checkSpecTeeth } from '../shared/probes.ts';
+import { z3Receipt } from '../server/lib/z3-service.ts';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 export { MCP_Z3_TIMEOUT_MS } from './z3-runner.ts';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+const UI_URI = 'ui://claude-proof/workbench';
+const UI_MIME = 'text/html;profile=mcp-app';
+const uiMeta = { ui: { resourceUri: UI_URI } };
 const GUIDE_URI = 'claude-proof://guide/ir-authoring';
 const SPEC_URI_PREFIX = 'claude-proof://specs/';
 const SPEC_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -27,6 +33,11 @@ const SPEC_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const IR_AUTHORING_GUIDE = `# Claude Proof IR Authoring Guide
 
 Author transition-system IR JSON directly and validate/verify it locally with \`gate_spec\`, \`verify_ir\`, \`propose_fix\`, \`diff_specs\`, \`must_reach\`, and \`generate_handoff\` (no \`ANTHROPIC_API_KEY\` required).
+
+1. Author IR from the user's English rules.
+2. Run gate_spec and repair blocking diagnostics.
+3. Run run_faithfulness_probes. Compare candidates against the prose and turn genuine unstated assumptions into A-vs-B questions.
+4. Run verify_ir or open_workbench so the user can settle those questions.
 
 ## Top-Level Fields
 
@@ -142,7 +153,7 @@ const verifyOpts = {
   params: { type: 'object', description: 'Parameter overrides (name -> int | bool).' },
   depth: n('Optional BFS depth bound (1..40).'),
 };
-const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({ name, description, inputSchema: obj(properties, required) });
+const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({ name, description, ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}), inputSchema: obj(properties, required) });
 
 export const MCP_TOOLS = [
   tool('verify_ir', 'Validate and model-check a Claude Proof IR JSON; set useZ3: true to reconcile with Z3 k-induction.',
@@ -161,6 +172,8 @@ export const MCP_TOOLS = [
     ['irA', 'irB'], { irA: IR_INPUT_SCHEMA, irB: IR_INPUT_SCHEMA, observableVars: arr(s()), ...verifyOpts }),
   tool('must_reach', 'Check existential reachability of a boolean state predicate via !(expr) safety duality.',
     ['ir', 'expr'], { ir: IR_INPUT_SCHEMA, expr: s('Boolean state expression.'), ...verifyOpts }),
+  tool('open_workbench', 'Open a check in the interactive workbench. Supply exactly one of specId or ir.', [], { specId: s(), ir: IR_INPUT_SCHEMA }),
+  tool('run_faithfulness_probes', 'Probe guard sensitivity, atomic folds and invariant mutation resistance.', ['ir'], { ir: IR_INPUT_SCHEMA }),
 ];
 
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
@@ -298,6 +311,7 @@ function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 
 
 export type RpcNotify = (notification: Record<string, unknown>) => void;
 export interface RpcOptions {
+  remote?: boolean;
   notify?: RpcNotify;
   callModel?: ModelCall;
   specsDir?: string;
@@ -305,6 +319,8 @@ export interface RpcOptions {
 
 type Args = Record<string, unknown>;
 interface ToolContext {
+  specsDir?: string;
+  remote?: boolean;
   notify?: RpcNotify;
   progressToken?: string | number;
   callModel?: ModelCall;
@@ -353,6 +369,26 @@ function makeProgressReporter(
 }
 
 const TOOL_HANDLERS: Record<string, Handler> = {
+  async open_workbench(args, ctx) {
+    if ((args.specId !== undefined) === (args.ir !== undefined)) return { ok: false, error: 'Supply either specId or ir.' };
+    let ir = args.ir;
+    if (args.specId !== undefined) {
+      if (typeof args.specId !== 'string' || !SPEC_ID_RE.test(args.specId)) return { ok: false, error: 'Invalid specId.' };
+      ir = (await createSpecStore({ dir: ctx.specsDir ?? defaultSpecsDir }).list(args.specId)).specs[0]?.ir;
+      if (!ir) return { ok: false, error: 'Unknown specId.' };
+    }
+    const prep = prepareIr({ ir });
+    if (!prep.ok) return prep;
+    const result = verify(prep.ir);
+    return { ok: result.ok, verdict: result.ok ? result.verdict : null, structuredContent: { ir: prep.ir, specId: args.specId ?? null, result } };
+  },
+  run_faithfulness_probes: withIr(({ ir }) => {
+    const opts = { baseline: verify(ir), maxMs: Infinity };
+    const { baseline, ms, ...guards } = findSensitiveGuards(ir, opts);
+    const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, opts);
+    const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, opts);
+    return { ok: guards.ok && folds.ok && specTeeth.ok, guards, folds, specTeeth };
+  }),
   verify_ir: withIr((prep, args) => {
     const vacuity = checkVacuity(prep.ir, {});
     const result = vacuity.result ?? verify(prep.ir);
@@ -364,8 +400,11 @@ const TOOL_HANDLERS: Record<string, Handler> = {
       shortestCounterexample: v.counterexample ? stepActionIds(v.counterexample.steps) : null,
     }));
     let reconciliation: Record<string, unknown> | undefined;
+    let receipt: unknown = null;
     if (args.useZ3 === true) {
+      const start = Date.now();
       const z3 = runZ3InductiveCheck(prep.ir);
+      receipt = z3.available && z3.ok ? { ...z3Receipt(result, z3.out), cached: false, ms: Date.now() - start } : { ok: false, message: z3.reason };
       if (!z3.available) reconciliation = { usedZ3: true, z3Available: false, reason: z3.reason };
       else if (!z3.ok) reconciliation = { usedZ3: true, z3Available: true, error: z3.reason };
       else {
@@ -381,6 +420,7 @@ const TOOL_HANDLERS: Record<string, Handler> = {
       }
     }
     return {
+      structuredContent: { ir: prep.ir, result, z3: receipt },
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
       depth: result.depth, invariants, warnings: result.warnings, diagnostics: [...prep.warnings, ...vacuity.issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
@@ -402,6 +442,7 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     if (typeof args.spec !== 'string' || !args.spec.trim()) return { ok: false, error: 'invalid_spec', message: '"spec" must be a non-empty plain-English specification string.' };
     if (args.spec.length > MAX_SPEC_CHARS) return { ok: false, error: 'spec_too_long', message: `"spec" must be at most ${MAX_SPEC_CHARS} characters (got ${args.spec.length}).` };
     if (!ctx.callModel && !isLive()) return { ok: false, error: 'no_api_key', message: 'ANTHROPIC_API_KEY is not set in the server environment. Configure ANTHROPIC_API_KEY to use formalize_spec.' };
+    if (ctx.remote) return { ok: false, error: 'host_formalization', message: 'Author IR in Claude and follow claude-proof://guide/ir-authoring.' };
     const maxRepairs = typeof args.maxRepairs === 'number' && Number.isInteger(args.maxRepairs) ? Math.max(0, Math.min(4, args.maxRepairs)) : undefined;
     const checkFaithfulness = typeof args.checkFaithfulness === 'boolean' ? args.checkFaithfulness : true;
     const includeDiagram = typeof args.includeDiagram === 'boolean' ? args.includeDiagram : false;
@@ -456,6 +497,7 @@ function negotiateProtocolVersion(params: Record<string, unknown>): string {
 async function listResources(dir = defaultSpecsDir) {
   const { specs } = await createSpecStore({ dir }).list();
   return [
+    { uri: UI_URI, name: 'Claude Proof Workbench', description: 'Interactive verification workbench for exploring counterexamples, settling open policy questions, scrubbing parameters, and exporting locked contracts.', mimeType: UI_MIME, _meta: { ui: { prefersBorder: false } } },
     {
       uri: GUIDE_URI,
       name: 'IR authoring guide & worked example',
@@ -473,6 +515,10 @@ async function listResources(dir = defaultSpecsDir) {
 
 async function readResource(uri: unknown, dir = defaultSpecsDir) {
   if (typeof uri !== 'string' || !uri.trim()) return null;
+  if (uri === UI_URI) {
+    const text = await readFile(new URL('../public/dist/mcp-app.html', import.meta.url), 'utf8').catch(() => { throw new Error('Workbench bundle unavailable. Run npm run build.'); });
+    return { contents: [{ uri, mimeType: UI_MIME, text, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } }] };
+  }
   if (uri === GUIDE_URI) {
     return { contents: [{ uri: GUIDE_URI, mimeType: 'text/markdown', text: IR_AUTHORING_GUIDE }] };
   }
@@ -501,7 +547,7 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     if (req.method === 'initialize') {
       return {
         jsonrpc: '2.0', id,
-        result: { protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
+        result: { protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
       };
     }
     if (req.method === 'ping') return { jsonrpc: '2.0', id, result: {} };
@@ -519,8 +565,13 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     const meta = isPlain(params._meta) ? params._meta : null;
     const rawToken = meta?.progressToken;
     const progressToken = typeof rawToken === 'string' || (typeof rawToken === 'number' && Number.isFinite(rawToken)) ? rawToken : undefined;
-    const out = await handler(args, { notify: rpcOpts.notify, progressToken, callModel: rpcOpts.callModel });
-    return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], isError: !out.ok } };
+    const { structuredContent, ...out } = await handler(args, { ...rpcOpts, progressToken });
+    const payload = structuredContent ?? (name === 'formalize_spec' && out.ok ? out : undefined);
+    return { jsonrpc: '2.0', id, result: {
+      ...(name === 'open_workbench' && out.ok ? { _meta: uiMeta } : {}),
+      ...(payload ? { structuredContent: payload } : {}),
+      content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], isError: !out.ok,
+    } };
   } catch (err) {
     return rpcErr(id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);
   }

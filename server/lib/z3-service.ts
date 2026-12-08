@@ -405,40 +405,7 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
       return { ok: false, error: 'z3_error', message: (r.stderr || r.stdout || 'Z3 returned no RESULT line.').slice(0, 400) };
     }
     const out = JSON.parse(m[1]) as Z3Out;
-    const z3Bounded = Boolean(out.horizon?.includes('recorded') || (out.depth_limited_worlds ?? 0) > 0 || (out.range_clipped_worlds ?? 0) > 0);
-    const jsExhaustive = jsResult.exhaustive && !jsResult.rangeClipped && !jsResult.hasEvalErrors;
-    const overall = reconcileZ3Outcome(jsResult, out);
-
-    const invariants: Z3InvariantSummary[] = jsResult.invariants.map((inv) => {
-      const z3v = out.verdicts?.[inv.id];
-      const isInd = Boolean(out.inductive && Object.hasOwn(out.inductive, inv.id));
-      const z3Basis = isInd ? 'inductive' : z3Bounded ? 'bounded' : 'exhaustive';
-      if (!z3v || inv.status === 'error') {
-        return {
-          id: inv.id, name: inv.name, jsStatus: inv.status, z3Status: z3v ?? null,
-          reconciled: inv.status, basis: jsExhaustive ? 'exhaustive' : 'bounded',
-          inductiveK: isInd ? out.inductive![inv.id] : null, agrees: inv.status !== 'error' && Boolean(z3v),
-        };
-      }
-      const rec = reconcileZ3(jsResult, inv, {
-        backend: isInd ? 'z3-kinduction' : 'z3-bmc', verdict: z3v, basis: z3Basis,
-      }, jsExhaustive);
-      return {
-        id: inv.id, name: inv.name, jsStatus: inv.status, z3Status: z3v,
-        reconciled: rec.verdict, basis: isInd ? 'inductive' : (rec.verdict === 'proven' && jsExhaustive ? 'exhaustive' : z3Basis),
-        inductiveK: isInd ? out.inductive![inv.id] : null, agrees: rec.verdict !== 'disagreement',
-      };
-    });
-
-    const agrees = overall.verdict !== 'disagreement' && out.agrees !== false && invariants.every((x) => x.agrees);
-    const entry: CacheEntry = {
-      ok: true,
-      agrees,
-      strategies: out.strategies ?? [],
-      inductive: out.inductive ?? {},
-      reconciled: overall.verdict,
-      invariants,
-    };
+    const entry = z3Receipt(jsResult, out);
     cacheSet(key, entry);
     return { ...entry, cached: false, ms: Date.now() - started };
   } catch (err) {
@@ -447,4 +414,41 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
     releaseSlot();
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => null);
   }
+}
+
+export function z3Receipt(jsResult: CheckedModel, out: Z3Out): CacheEntry {
+  const z3Bounded = Boolean(out.horizon?.includes('recorded') || (out.depth_limited_worlds ?? 0) > 0 || (out.range_clipped_worlds ?? 0) > 0);
+  const jsExhaustive = jsResult.exhaustive && !jsResult.rangeClipped && !jsResult.hasEvalErrors;
+  const overall = reconcileZ3Outcome(jsResult, out);
+
+  const invariants: Z3InvariantSummary[] = jsResult.invariants.map((inv) => {
+    const z3v = out.verdicts?.[inv.id];
+    const isInd = Boolean(out.inductive && Object.hasOwn(out.inductive, inv.id));
+    const z3Basis = isInd ? 'inductive' : z3Bounded ? 'bounded' : 'exhaustive';
+    if (!z3v || inv.status === 'error') {
+      return {
+        id: inv.id, name: inv.name, jsStatus: inv.status, z3Status: z3v ?? null,
+        reconciled: inv.status, basis: jsExhaustive ? 'exhaustive' : 'bounded',
+        inductiveK: isInd ? out.inductive![inv.id] : null, agrees: inv.status !== 'error' && Boolean(z3v),
+      };
+    }
+    const rec = reconcileZ3(jsResult, inv, {
+      backend: isInd ? 'z3-kinduction' : 'z3-bmc', verdict: z3v, basis: z3Basis,
+    }, jsExhaustive);
+    return {
+      id: inv.id, name: inv.name, jsStatus: inv.status, z3Status: z3v,
+      reconciled: rec.verdict, basis: isInd ? 'inductive' : (rec.verdict === 'proven' && jsExhaustive ? 'exhaustive' : z3Basis),
+      inductiveK: isInd ? out.inductive![inv.id] : null, agrees: rec.verdict !== 'disagreement',
+    };
+  });
+
+  const agrees = overall.verdict !== 'disagreement' && out.agrees !== false && invariants.every((x) => x.agrees);
+  return {
+    ok: true,
+    agrees,
+    strategies: out.strategies ?? [],
+    inductive: out.inductive ?? {},
+    reconciled: overall.verdict,
+    invariants,
+  };
 }

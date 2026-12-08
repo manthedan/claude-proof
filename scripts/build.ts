@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { buildMcpApp } from './build-mcp-app.ts';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -34,7 +35,13 @@ try {
   execFileSync(process.execPath, [tsc, '-p', 'tsconfig.browser.json', '--outDir', stage], { cwd: root, stdio: 'inherit' });
   await rename(path.join(stage, 'public/src'), path.join(stage, 'js'));
   await rm(path.join(stage, 'public'), { recursive: true, force: true });
-  await cp(path.join(root, 'public'), stage, { recursive: true, filter: (src) => src !== path.join(root, 'public/src') });
+  await cp(path.join(root, 'public'), stage, { recursive: true, filter: (src) => !['src', 'dist'].includes(path.relative(path.join(root, 'public'), src)) });
+  await buildMcpApp(stage);
+  const appDir = path.join(root, 'public/dist');
+  await mkdir(appDir, { recursive: true });
+  const stagedApp = path.join(appDir, path.basename(stage));
+  await cp(path.join(stage, 'mcp-app.html'), stagedApp);
+  await rename(stagedApp, path.join(appDir, 'mcp-app.html'));
   try {
     await rename(stage, dist);
   } catch (err) {

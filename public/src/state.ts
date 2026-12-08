@@ -586,7 +586,7 @@ export async function formalize(text: string) {
   emit('compose');
 }
 
-export function loadIRJson(text: string) {
+export function loadIRJson(text: string, sessionOnly = false) {
   if (S.composer.busy) return;
   const fail = (error: string, diagnostics: Diagnostic[] | null = null) => {
     dComposer({ type: 'LOAD_JSON_ERROR', error, diagnostics });
@@ -595,11 +595,11 @@ export function loadIRJson(text: string) {
   let raw;
   try { raw = JSON.parse(text); } catch (e) { return fail(`Not valid JSON: ${e instanceof Error ? e.message : String(e)}`); }
   const ir = normalizeIR(raw), gate = runGate(ir);
-  if (!gate.ok) return fail('This model does not pass the deterministic gate. Nothing was loaded.', gate.diagnostics);
+  if (!(sessionOnly ? gate.validation.ok : gate.ok)) return fail('This model does not pass the deterministic gate. Nothing was loaded.', gate.diagnostics);
   if (!ir.id.startsWith('custom_')) ir.id = `custom_${ir.id}`.slice(0, 48);
   const id = assignWorkspaceId(ir);
   S.custom.push({ id, title: ir.title, ir: ir as IR, sourceText: specText(ir as IR), meta: { via: 'json', diagnostics: gate.diagnostics } });
-  persistCustom();
+  if (!sessionOnly) persistCustom();
   dComposer({ type: 'LOAD_JSON_OK' });
   loadSpec(id);
 }

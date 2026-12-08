@@ -3,7 +3,9 @@
   "framework": null,
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "rewrites": [{ "source": "/mcp", "destination": "/api/mcp" }],
   "functions": {
+    "api/mcp.ts": { "maxDuration": 300, "includeFiles": "{public/dist/mcp-app.html,data/specs/**}" },
     "api/specs.ts": { "maxDuration": 300, "includeFiles": "data/specs/**" },
     "api/*.ts": { "maxDuration": 300 }
   },

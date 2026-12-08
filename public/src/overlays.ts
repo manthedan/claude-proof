@@ -216,7 +216,7 @@ const Z3_CONFLICT_PROMPT = 'STOP — DO NOT IMPLEMENT AS-IS: an independent Z3 c
 const MCP_TAB = 'Run & MCP', MCP_ADD = 'claude mcp add claude-proof -- npm run mcp';
 const MCP_PATH = '<path-to-claude-proof>', MCP_ADD_ABS = `claude mcp add claude-proof -- node ${MCP_PATH}/scripts/mcp-server.ts`;
 const MCP_JSON = JSON.stringify({ mcpServers: { 'claude-proof': { command: 'node', args: ['scripts/mcp-server.ts'] } } }, null, 2);
-const MCP_TOOLS = ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach'];
+const MCP_TOOLS = ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach', 'open_workbench', 'run_faithfulness_probes'];
 
 export function nextStep(result: { counts?: Partial<Record<Verdict, number>>; depth?: number }, tally: { vacuous?: number; caveats?: number } = {}) {
   const c = result?.counts ?? {};
@@ -282,6 +282,9 @@ function handoff() {
       h('h2', null, 'Run the exported checks'), h('p', null, 'From the folder that holds the four files:'), cmdBlock('Copy command', RUN_COMMAND, 'Command'),
       h('p', { class: 'callout', id: 'adapterNote', role: 'note' }, h('b', null, 'Not wired to your code yet. '), h('code', { text: 'pytest test_model.py' }), ' passes against ',
         h('code', { text: 'ReferenceModel' }), ' out of the box until you wire your real service in ', h('code', { text: 'sut_adapter.py' }), '.'),
+      h('h2', null, 'Claude Interactive Connector'),
+      h('p', null, 'Connect Claude.ai or Claude Desktop to ', h('code', { text: 'https://<your-host>/mcp' }), '.'),
+      h('p', null, 'Ask Claude to author the IR and open the workbench using your subscription.'),
       h('h2', null, 'Check from Claude Code'),
       h('p', null, 'Run this from the Claude Proof checkout (the folder that holds its ', h('code', { text: 'package.json' }), ') to register the tool server with Claude Code:'), cmdBlock('Copy command', MCP_ADD, 'Command'),
       h('p', null, 'From any other repository, use this instead, replacing ', h('code', { text: MCP_PATH }), ' with the absolute path of your Claude Proof checkout:'), cmdBlock('Copy command', MCP_ADD_ABS, 'Command'),

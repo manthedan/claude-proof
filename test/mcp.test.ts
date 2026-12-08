@@ -37,7 +37,7 @@ test('MCP server handles initialize, notifications, tools/list, and unknown meth
   const tools = (list?.result as { tools: { name: string; description: string; inputSchema: { properties: Record<string, { properties?: Record<string, unknown>; description?: string }> } }[] }).tools;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach'],
+    ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach', 'open_workbench', 'run_faithfulness_probes'],
   );
   for (const name of ['verify_ir', 'gate_spec', 'propose_fix', 'generate_handoff', 'must_reach']) {
     const tool = tools.find((t) => t.name === name)!;
@@ -738,20 +738,20 @@ test('MCP initialize negotiates supported protocol versions, falls back cleanly,
     const reply = await handleRpc({ jsonrpc: '2.0', id: `v-${version}`, method: 'initialize', params: { protocolVersion: version } });
     const res = reply?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
     assert.equal(res.protocolVersion, version, `supported version ${version} must be echoed back`);
-    assert.deepEqual(res.capabilities, { tools: {}, resources: {} });
+    assert.deepEqual(res.capabilities, { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } });
   }
 
   for (const unsupported of ['2099-01-01', '2024-01-01', 'unknown-ver']) {
     const reply = await handleRpc({ jsonrpc: '2.0', id: `u-${unsupported}`, method: 'initialize', params: { protocolVersion: unsupported } });
     const res = reply?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
     assert.equal(res.protocolVersion, '2025-11-25', `unsupported version "${unsupported}" must fall back to latest supported`);
-    assert.deepEqual(res.capabilities, { tools: {}, resources: {} });
+    assert.deepEqual(res.capabilities, { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } });
   }
 
   const omitted = await handleRpc({ jsonrpc: '2.0', id: 'no-ver', method: 'initialize', params: {} });
   const omittedRes = omitted?.result as { protocolVersion: string; capabilities: Record<string, unknown> };
   assert.equal(omittedRes.protocolVersion, '2024-11-05', 'omitted protocolVersion must default to 2024-11-05');
-  assert.deepEqual(omittedRes.capabilities, { tools: {}, resources: {} });
+  assert.deepEqual(omittedRes.capabilities, { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } });
 });
 
 test('MCP resources/list and resources/read serve IR guide (whose example passes gate + verify), workspace specs, preset fallback, and reject traversal', async () => {
@@ -925,6 +925,7 @@ test('MCP formalize_spec emits live notifications/progress frames across FSM pha
 
   const out = parseToolPayload(reply);
   assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual((reply?.result as { structuredContent: { ir: IR } }).structuredContent.ir, out.ir);
   assert.ok(notifications.length >= 7, `expected progress notifications, got ${notifications.length}`);
 
   let prevProgress = 0;
@@ -1000,4 +1001,31 @@ test('MCP formalize_spec emits live notifications/progress frames across FSM pha
     if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = prevKey;
   }
+});
+
+test('Workbench resources, UI tools and probe summaries are usable without model calls', async () => {
+  const uri = 'ui://claude-proof/workbench';
+  const rpc = async (method: string, params = {}) => (await handleRpc({ jsonrpc: '2.0', id: 1, method, params }))?.result as any;
+  const { resources } = await rpc('resources/list');
+  assert.equal(resources.find((r: { uri: string }) => r.uri === uri).mimeType, 'text/html;profile=mcp-app');
+  const { contents: [app] } = await rpc('resources/read', { uri });
+  assert.match(app.text, /<html data-mcp-app="1"/);
+  assert.match(app.text, /<script type="module">/);
+  assert.doesNotMatch(app.text, /<script[^>]* src=|<link rel="(?:stylesheet|icon)"/i);
+  assert.deepEqual(app._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+  const { tools } = await rpc('tools/list');
+  for (const name of ['formalize_spec', 'open_workbench', 'verify_ir']) {
+    assert.equal(tools.find((t: { name: string }) => t.name === name)._meta.ui.resourceUri, uri);
+  }
+  const ir = getPreset('iam');
+  for (const args of [{ ir }, { specId: 'medicaid-ex-parte' }]) {
+    const response = await rpc('tools/call', { name: 'open_workbench', arguments: args });
+    assert.ok(response.structuredContent.ir.title);
+    assert.equal(response.structuredContent.specId, args.specId ?? null);
+    assert.equal(response.structuredContent.result.ok, true);
+  }
+  const probes = async () => JSON.parse((await rpc('tools/call', { name: 'run_faithfulness_probes', arguments: { ir } })).content[0].text);
+  const findings = await probes();
+  assert.ok(Array.isArray(findings.guards.findings) && Array.isArray(findings.folds.findings) && Array.isArray(findings.specTeeth.invariants));
+  assert.deepEqual(await probes(), findings);
 });
