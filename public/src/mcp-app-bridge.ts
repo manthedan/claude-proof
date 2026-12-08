@@ -7,7 +7,31 @@ let connection = hostConnection.initial();
 let sequence = 0;
 const pending = new Map<number, (result: any, error?: string) => void>();
 let target = '*';
+let displayMode = 'inline';
+let availableModes: string[] | null = null;
+const modeListeners = new Set<() => void>();
 const send = (msg: object) => window.parent.postMessage({ jsonrpc: '2.0', ...msg }, target);
+
+function applyHostContext(ctx: any) {
+  if (!ctx || typeof ctx !== 'object') return;
+  let changed = false;
+  if (typeof ctx.displayMode === 'string' && ctx.displayMode !== displayMode) {
+    displayMode = ctx.displayMode;
+    document.documentElement.dataset.displayMode = displayMode;
+    changed = true;
+  }
+  if (Array.isArray(ctx.availableDisplayModes)) {
+    availableModes = ctx.availableDisplayModes.filter((m: unknown): m is string => typeof m === 'string');
+    changed = true;
+  }
+  if (changed) for (const fn of modeListeners) fn();
+}
+
+export const canExpand = () => embedded && connection.status === 'ready' && displayMode === 'inline' && (!availableModes || availableModes.includes('fullscreen'));
+export const onDisplayModeChange = (fn: () => void) => {
+  modeListeners.add(fn);
+  return () => { modeListeners.delete(fn); };
+};
 
 function request(method: string, params: object) {
   const id = ++sequence;
@@ -21,6 +45,15 @@ function request(method: string, params: object) {
     });
     send({ id, method, params });
   });
+}
+
+export async function requestExpand() {
+  if (!canExpand()) return displayMode;
+  try {
+    const res = await request('ui/request-display-mode', { mode: 'fullscreen' });
+    if (typeof res?.mode === 'string') applyHostContext({ displayMode: res.mode });
+  } catch { return displayMode; }
+  return displayMode;
 }
 
 export async function hostZ3(args: unknown, signal?: AbortSignal): Promise<ApiResult> {
@@ -50,6 +83,10 @@ export async function connectWorkbench(load: (ir: string) => void, subscribe: (f
       send({ id: data.id, result: {} });
       return;
     }
+    if (data.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(data.params);
+      return;
+    }
     if (!data.method) {
       if (pending.has(data.id) && origin && origin !== 'null') target = origin;
       pending.get(data.id)?.(data.result, data.error?.message);
@@ -58,13 +95,22 @@ export async function connectWorkbench(load: (ir: string) => void, subscribe: (f
       const ir = p?.structuredContent?.ir ?? p?.arguments?.ir ?? p?.result?.structuredContent?.ir ?? p?.result?.ir ?? p?.result;
       if (Array.isArray(ir?.vars) && Array.isArray(ir.actions)) {
         const json = JSON.stringify(ir);
-        if (json !== lastInput) { load(json); lastInput = json; }
+        if (json !== lastInput) {
+          load(json);
+          lastInput = json;
+          if (canExpand()) void requestExpand();
+        }
       }
     }
   }, { signal: lifetime.signal });
   try {
-    await request('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'claude-proof', version: '0.1.0' }, appCapabilities: {} });
+    const init = await request('ui/initialize', {
+      protocolVersion: '2026-01-26',
+      appInfo: { name: 'claude-proof', version: '0.1.0' },
+      appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
+    });
     connection = hostConnection.transition(connection, { type: 'ACCEPT' });
+    applyHostContext(init?.hostContext ?? { displayMode: 'inline' });
   } catch (error) {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
@@ -72,6 +118,7 @@ export async function connectWorkbench(load: (ir: string) => void, subscribe: (f
     throw error;
   }
   send({ method: 'ui/notifications/initialized' });
+  if (canExpand()) void requestExpand();
   let frame = 0;
   const observer = new ResizeObserver(() => {
     cancelAnimationFrame(frame);

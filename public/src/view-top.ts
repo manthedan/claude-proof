@@ -1,6 +1,7 @@
 // Workspace header: sidebar toggle (narrow screens), open check title, page tabs, edit actions, and Hand off.
 import { requiredElement, h, btn, fill, heldId, focusId } from './dom.ts';
 import { liveProblems } from './problems.ts';
+import { canExpand, requestExpand, onDisplayModeChange } from './mcp-app-bridge.ts';
 import {
   S, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, toggleDrawer, setAdding, resetSpec, undo, editRules, effectiveVerdict, hasZ3Disagreement,
 } from './state.ts';
@@ -45,6 +46,7 @@ export function renderTop() {
         return btn(label, () => setPage(id), { class: ['tab', on && 'on'], id: `nav-${id}`, role: 'tab', 'aria-selected': String(on) });
       })),
     h('div', { class: 'top-right' },
+      canExpand() ? btn('Expand ↗', () => { void requestExpand(); }, { class: 'bar-act', id: 'btnExpand', title: 'Open workbench in expanded side view' }) : null,
       btn('Edit rules', editRules, { class: 'bar-act wide-only', id: 'btnEdit' }),
       S.undo.length ? btn('Reset', resetSpec, { class: 'bar-act wide-only', id: 'btnReset', title: 'Discard every edit to this check' }) : null,
       h('div', { class: 'menu-wrap' },
@@ -66,3 +68,5 @@ export function syncPages() {
   document.body.dataset.page = shown;
   document.body.dataset.shell = S.shell;
 }
+
+onDisplayModeChange(() => { if (document.getElementById('top')) renderTop(); });
