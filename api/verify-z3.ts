@@ -1,6 +1,7 @@
 import { defineHandler, enforceRateLimit, hasDemoAccess, HttpError } from '../server/lib/http.ts';
 import { z3Limiter } from '../server/lib/ratelimit.ts';
 import { runZ3Async } from '../server/lib/z3-service.ts';
+import { validateRawIRContainers } from '../shared/ir.ts';
 import type { Reading } from '../shared/types.ts';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -36,6 +37,13 @@ export default defineHandler({
   },
   run: async ({ body, signal }) => {
     if (!isRecord(body.ir)) throw new HttpError(400, 'invalid_request', '"ir" must be an object.');
+    const containerErrors = validateRawIRContainers(body.ir);
+    if (containerErrors.length) {
+      return {
+        status: 400,
+        body: { ok: false, error: 'invalid_ir', message: 'The posted model has malformed IR containers.', diagnostics: containerErrors.slice(0, 20) },
+      };
+    }
     const cfg = isRecord(body.config) ? body.config : {};
     const assume = parseAssumptions(body.assume ?? body.assumptions ?? cfg.assumptions, 'assume');
     const params = parseParams(body.params ?? cfg.params);

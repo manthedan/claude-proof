@@ -1,4 +1,4 @@
-import type { IR, Verdict, VerifyOptions } from './types.ts';
+import type { CheckedModel, IR, Verdict, VerifyOptions } from './types.ts';
 import { type HandoffOptions, type BaseSnapshot, renderSpecMarkdown, isHardened, resolveHandoffProvenance } from './codegen-spec.ts';
 import { applyConfig } from './ir.ts';
 import { checkVacuity, verify } from './solver.ts';
@@ -41,7 +41,25 @@ function snapshot(sourceIr: IR, opts: HandoffOptions) {
 }
 
 type Snap = ReturnType<typeof snapshot>;
-export const generateZ3 = (sourceIr: IR, opts: VerifyOptions = {}, snap: Snap | null = null) => renderZ3(snap ?? snapshot(sourceIr, opts), opts);
+function z3Input(ir: IR, result: CheckedModel) {
+  const open = result.branchOn, base = result.branches[0].assign;
+  const fixed: Record<string, boolean> = Object.assign(
+    Object.create(null), Object.fromEntries(ir.assumptions.filter((a) => !open.includes(a.id)).map((a) => [a.id, base[a.id]])),
+  );
+  const worldKey = (assign: Record<string, boolean>) => open.map((id) => assign[id]);
+  const status: Record<string, Verdict> = Object.assign(Object.create(null), Object.fromEntries(result.invariants.map((v) => [v.id, v.status])));
+  return { ir, result, open, fixed, status, worldKey };
+}
+export function generateZ3(sourceIr: IR, opts: VerifyOptions & { verified?: CheckedModel } = {}, snap: Snap | null = null) {
+  if (snap) return renderZ3(snap, opts);
+  const ir = applyConfig(sourceIr, opts);
+  const result = opts.verified ?? verify(ir, { maxStates: opts.maxStates });
+  if (result.ok === false) {
+    const first = result.errors?.[0];
+    throw new Error(`cannot generate a handoff for an invalid spec${first ? `: ${first.path} ${first.message}` : ''}`);
+  }
+  return renderZ3(z3Input(ir, result), opts);
+}
 export const generateSpecMarkdown = (sourceIr: IR, opts: HandoffOptions = {}, snap: Snap | null = null) => (snap ?? snapshot(sourceIr, opts)).specMd;
 export const generatePytest = (sourceIr: IR, opts: HandoffOptions = {}, snap: Snap | null = null) => {
   const { testModelBody, contractSha256 } = snap ?? snapshot(sourceIr, opts);

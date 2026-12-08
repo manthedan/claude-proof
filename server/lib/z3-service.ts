@@ -1,15 +1,15 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateZ3 } from '../../shared/codegen.ts';
-import { applyConfig, normalizeIR, validateIR, validateParamOverrides } from '../../shared/ir.ts';
-import { verify } from '../../shared/solver.ts';
-import type { Diagnostic, IR, Reading, VerifyOptions } from '../../shared/types.ts';
+import { Worker } from 'node:worker_threads';
+import { applyConfig, normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers } from '../../shared/ir.ts';
+import type { CheckedModel, Diagnostic, IR, Reading, VerifyOptions } from '../../shared/types.ts';
 import { MCP_Z3_TIMEOUT_MS, reconcileZ3, reconcileZ3Outcome, type Z3Out } from '../../scripts/z3-runner.ts';
+import type { Z3WorkerOutput } from './z3-worker.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PROBE = 'import importlib.util as u, json, sys; print(json.dumps({"version": sys.version.split()[0], **{m: u.find_spec(m) is not None for m in ("z3", "hypothesis", "pytest")}}))';
@@ -263,6 +263,60 @@ export function z3CacheKey(ir: unknown, opts: { assumptions?: Record<string, Rea
     .digest('hex');
 }
 
+const WORKER_URL = new URL('./z3-worker.ts', import.meta.url);
+type MkdtempFn = (prefix: string) => Promise<string>;
+let mkdtempImpl: MkdtempFn = mkdtemp;
+
+export function setZ3MkdtempOverride(fn: MkdtempFn | undefined) {
+  mkdtempImpl = fn ?? mkdtemp;
+}
+
+type WorkerPrepResult =
+  | { ok: true; jsResult: CheckedModel }
+  | { ok: false; kind: 'invalid_ir'; errors: Diagnostic[] }
+  | { ok: false; kind: 'aborted' | 'timeout' | 'error'; message: string };
+
+function prepareZ3InWorker(
+  ir: IR,
+  scriptPath: string,
+  timeoutMs: number,
+  signal?: AbortSignal | null,
+): Promise<WorkerPrepResult> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ ok: false, kind: 'aborted', message: 'Z3 verification was canceled.' });
+    const worker = new Worker(WORKER_URL, { workerData: { ir, scriptPath } });
+    let settled = false;
+    const finish = (res: WorkerPrepResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(res);
+    };
+    const onAbort = () => {
+      void worker.terminate().catch(() => null);
+      finish({ ok: false, kind: 'aborted', message: 'Z3 verification was canceled.' });
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      void worker.terminate().catch(() => null);
+      finish({ ok: false, kind: 'timeout', message: 'Z3 verification timed out.' });
+    }, timeoutMs);
+    timer.unref?.();
+    worker.once('message', (msg: Z3WorkerOutput) => {
+      finish(msg.ok ? { ok: true, jsResult: msg.jsResult } : { ok: false, kind: 'invalid_ir', errors: msg.errors });
+    });
+    worker.once('error', (err) => {
+      finish({ ok: false, kind: 'error', message: err instanceof Error ? err.message : String(err) });
+    });
+    worker.once('exit', (code) => {
+      if (!settled) {
+        finish({ ok: false, kind: 'error', message: `Z3 worker exited unexpectedly (code ${code}).` });
+      }
+    });
+  });
+}
+
 export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promise<Z3VerifyResult> {
   const started = Date.now();
   const assumptions = opts.assumptions ?? opts.assume;
@@ -271,6 +325,11 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
     ...(opts.params ? { params: opts.params } : {}),
     ...(Number.isInteger(opts.depth) ? { depth: opts.depth } : {}),
   };
+
+  const containerErrors = validateRawIRContainers(rawIr);
+  if (containerErrors.length) {
+    return { ok: false, error: 'invalid_ir', message: 'The posted model has malformed IR containers.', diagnostics: containerErrors.slice(0, 20) };
+  }
 
   const normalized = normalizeIR(rawIr);
   const baseCheck = validateIR(normalized);
@@ -301,11 +360,6 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
     return { ok: false, error: 'z3_unavailable', message: 'Z3 solver is not installed or available on this server.' };
   }
 
-  const jsResult = verify(applied);
-  if (!jsResult.ok) {
-    return { ok: false, error: 'invalid_ir', message: 'The model could not be checked.', diagnostics: jsResult.errors.slice(0, 20) };
-  }
-
   const slot = await acquireSlot(opts.signal);
   if (slot === 'busy') {
     return { ok: false, error: 'busy', message: 'Z3 verification queue is full. Try again shortly.' };
@@ -314,12 +368,34 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
     return { ok: false, error: 'aborted', message: 'Z3 verification was canceled.' };
   }
 
-  const dir = await mkdtemp(path.join(tmpdir(), 'claude-proof-z3-'));
+  let dir: string | null = null;
   try {
-    await writeFile(path.join(dir, 'model_z3.py'), generateZ3(applied), 'utf8');
+    const cachedAfterWait = cacheGet(key);
+    if (cachedAfterWait) {
+      return { ...cachedAfterWait, cached: true, ms: 0 };
+    }
+    if (opts.signal?.aborted) {
+      return { ok: false, error: 'aborted', message: 'Z3 verification was canceled.' };
+    }
+    dir = await mkdtempImpl(path.join(tmpdir(), 'claude-proof-z3-'));
+    const totalBudget = opts.timeoutMs ?? MCP_Z3_TIMEOUT_MS;
+    const prep = await prepareZ3InWorker(applied, path.join(dir, 'model_z3.py'), totalBudget, opts.signal);
+    if (!prep.ok) {
+      if (prep.kind === 'aborted') return { ok: false, error: 'aborted', message: prep.message };
+      if (prep.kind === 'timeout') return { ok: false, error: 'z3_timeout', message: prep.message };
+      if (prep.kind === 'invalid_ir') {
+        return { ok: false, error: 'invalid_ir', message: 'The model could not be checked.', diagnostics: prep.errors.slice(0, 20) };
+      }
+      return { ok: false, error: 'z3_error', message: prep.message };
+    }
+    const jsResult = prep.jsResult;
+    const elapsed = Date.now() - started;
+    if (elapsed >= totalBudget) {
+      return { ok: false, error: 'z3_timeout', message: 'Z3 verification timed out.' };
+    }
     const r = await spawnAsync(py.python, ['model_z3.py', '--inductive'], {
       cwd: dir,
-      timeoutMs: opts.timeoutMs ?? MCP_Z3_TIMEOUT_MS,
+      timeoutMs: Math.max(1, totalBudget - elapsed),
       signal: opts.signal,
     });
     if (r.aborted) return { ok: false, error: 'aborted', message: 'Z3 verification was canceled.' };
@@ -369,6 +445,6 @@ export async function runZ3Async(rawIr: unknown, opts: RunZ3Options = {}): Promi
     return { ok: false, error: 'z3_error', message: err instanceof Error ? err.message : String(err) };
   } finally {
     releaseSlot();
-    await rm(dir, { recursive: true, force: true }).catch(() => null);
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => null);
   }
 }

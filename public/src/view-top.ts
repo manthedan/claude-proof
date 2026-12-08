@@ -1,7 +1,7 @@
 // Top bar: spec switcher, page tabs, overflow menu, and Hand off button.
 import { requiredElement, h, btn, fill, heldId, focusId } from './dom.ts';
 import {
-  S, allSpecs, loadSpec, removeCustom, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, setAdding, resetSpec, undo, editRules, effectiveVerdict,
+  S, allSpecs, loadSpec, removeCustom, openOverlay, closeOverlay, setPage, toggleMenu, closeMenu, setAdding, resetSpec, undo, editRules, effectiveVerdict, hasZ3Disagreement,
 } from './state.ts';
 
 const PAGES = [['spec', 'Spec'], ['diagram', 'Diagram'], ['audit', 'Audit']] as const;
@@ -56,7 +56,7 @@ export function renderTop() {
       btn('Hand off', () => (handoff ? closeOverlay() : openOverlay('handoff')), {
         class: ['btn', ready && 'solid', handoff && 'on'], id: 'btnHandoff', 'aria-pressed': String(handoff),
         'aria-label': ready ? 'Hand off' : 'Hand off (draft)', data: { ready: String(ready) },
-        title: ready ? 'Every guarantee holds' : 'Some guarantees are unresolved; the handoff says which',
+        title: ready ? 'Every guarantee holds' : hasZ3Disagreement() ? 'Independent Z3 check disagrees with the local check; inspect Audit before handing off' : 'Some guarantees are unresolved; the handoff says which',
       })));
   focusId(held);
 }

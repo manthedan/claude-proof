@@ -308,6 +308,48 @@ function resultLiterals(ast: Expression, out: string[] = []) {
   return out;
 }
 
+export function validateRawIRContainers(input: unknown): Diagnostic[] {
+  const errors: Diagnostic[] = [];
+  const err = (path: string, message: string) => { errors.push({ path, code: 'schema', message }); };
+  const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  if (!isObj(input)) {
+    err('', 'IR must be a JSON object');
+    return errors;
+  }
+  for (const key of ['vars', 'actions', 'invariants'] as const) {
+    if (!Array.isArray(input[key])) err(key, `"${key}" must be an array`);
+  }
+  for (const key of ['params', 'assumptions', 'sourceClauses', 'unsupportedClauses'] as const) {
+    if (input[key] !== undefined && !Array.isArray(input[key])) err(key, `"${key}" must be an array`);
+  }
+  for (const key of ['vars', 'params', 'assumptions', 'actions', 'invariants', 'sourceClauses', 'unsupportedClauses'] as const) {
+    const items = input[key];
+    if (!Array.isArray(items)) continue;
+    items.forEach((item, i) => {
+      if (!isObj(item)) {
+        err(`${key}[${i}]`, `"${key}[${i}]" must be an object`);
+        return;
+      }
+      if (key === 'actions') {
+        if (!Array.isArray(item.effects)) err(`actions[${i}].effects`, `"actions[${i}].effects" must be an array`);
+        else item.effects.forEach((e, j) => {
+          if (!isObj(e)) err(`actions[${i}].effects[${j}]`, `"actions[${i}].effects[${j}]" must be an object`);
+        });
+      } else if (key === 'vars' && item.values !== undefined && !Array.isArray(item.values)) {
+        err(`vars[${i}].values`, `"vars[${i}].values" must be an array`);
+      }
+    });
+  }
+  if (input.diagram !== undefined && input.diagram !== null) {
+    if (!isObj(input.diagram)) err('diagram', '"diagram" must be an object or null');
+    else {
+      if (input.diagram.entities !== undefined && !Array.isArray(input.diagram.entities)) err('diagram.entities', '"diagram.entities" must be an array');
+      if (input.diagram.edges !== undefined && !Array.isArray(input.diagram.edges)) err('diagram.edges', '"diagram.edges" must be an array');
+    }
+  }
+  return errors;
+}
+
 export function validateIR(input: unknown): ValidationResult {
   const errors: Diagnostic[] = [], warnings: Diagnostic[] = [];
   const err = (path: string, code: string, message: string): void => {

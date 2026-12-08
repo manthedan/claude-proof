@@ -28,7 +28,8 @@ function failingFacts(v: InvariantVerdict, steps: NonNullable<typeof S.run>['ste
 function statusLine(v: InvariantVerdict) {
   const status = effectiveInvStatus(v), z3Inv = status === 'proven' && v.status !== 'proven' ? z3ForInvariant(v.id) : null;
   const depth = activeResult().depth, n = v.counterexample ? v.counterexample.steps.length - 1 : 0;
-  return status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
+  return status === 'disagreement' ? 'Independent Z3 check disagrees with the local verdict'
+    : status === 'broken' ? (n ? `Broken in ${plural(n, 'step')}` : 'Broken from the start')
     : status === 'ambiguous' ? 'Depends on open question'
     : status === 'error' ? 'Could not be evaluated'
     : status === 'incomplete' ? (v.brokenIn ? 'Broken in some readings; the rest was not checked to the end' : 'Not checked to the end')
@@ -128,7 +129,7 @@ export function renderEvidence() {
   if (!v) return void fill(el);
   const status = effectiveInvStatus(v);
   const held = heldId(el), heldStep = el.contains(document.activeElement) ? document.activeElement?.closest('[data-step]')?.getAttribute('data-step') : null;
-  const tone = status === 'broken' || status === 'error' ? 'bad' : status === 'ambiguous' || status === 'incomplete' ? 'warn' : '';
+  const tone = status === 'broken' || status === 'error' || status === 'disagreement' ? 'bad' : status === 'ambiguous' || status === 'incomplete' ? 'warn' : '';
   const open = onScreen(v) ? activeIR().assumptions.filter((a) => a.defaultState === 'unknown' && v.hinges.some((x) => x.id === a.id)) : [];
   const q = S.question, useVal = q && S.sheet && S.view.source === 'question' && q.invariantId === v.id ? (S.view.world[q.assumptionId] === true ? 'yes' : 'no') : null;
   const depth = activeIR().depth, fixable = status !== 'proven' && !isProvenSound(activeResult()) && effectiveVerdict() !== 'proven';

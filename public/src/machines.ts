@@ -244,7 +244,9 @@ export const z3Machine = defineMachine<Z3State, Z3Event, void, Effect>({
   onAny: {
     START: (_s, { reqId, irHash, trigger }) => eff({ status: 'checking', irHash, reqId, trigger, receipt: null, error: null }, 'abortZ3'),
     INVALIDATE: (s, { currentHash = null }) =>
-      (s.status === 'idle' || (currentHash !== null && s.irHash === currentHash) ? null : eff(emptyZ3(s.reqId), 'abortZ3')),
+      (currentHash !== null && s.irHash === currentHash ? null
+        : s.status === 'idle' ? eff(s, 'abortZ3')
+          : eff(emptyZ3(s.reqId), 'abortZ3')),
   },
 });
 

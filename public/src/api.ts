@@ -93,20 +93,31 @@ export async function postStream(
     onEvent?.(eventName, parsed);
   };
 
+  let pendingCR = false;
+  const appendChunk = (chunk: string, final = false) => {
+    let text = pendingCR ? `\r${chunk}` : chunk;
+    pendingCR = false;
+    if (!final && text.endsWith('\r')) {
+      pendingCR = true;
+      text = text.slice(0, -1);
+    }
+    buf += text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    let sep = buf.indexOf('\n\n');
+    while (sep >= 0) {
+      const frame = buf.slice(0, sep);
+      buf = buf.slice(sep + 2);
+      dispatchFrame(frame);
+      sep = buf.indexOf('\n\n');
+    }
+  };
+
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-      let sep = buf.indexOf('\n\n');
-      while (sep >= 0) {
-        const frame = buf.slice(0, sep);
-        buf = buf.slice(sep + 2);
-        dispatchFrame(frame);
-        sep = buf.indexOf('\n\n');
-      }
+      appendChunk(decoder.decode(value, { stream: true }));
     }
-    buf += decoder.decode().replace(/\r\n/g, '\n');
+    appendChunk(decoder.decode(), true);
     if (buf.trim()) dispatchFrame(buf);
   } catch (e) {
     return fetchError(e);

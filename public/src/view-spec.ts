@@ -6,7 +6,7 @@ import { check } from '../shared/expr.ts';
 import { type polarity, renderClauseSegments, auditSummary, varIds, shown } from './words.ts';
 import {
   activeIR, S, setParam, setAssumption, setPage, selectGuarantee, previewReading,
-  addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec, effectiveInvStatus, z3ForInvariant,
+  addInvariant, removeInvariant, setAdding, editRules, undo, resetSpec, effectiveInvStatus, z3ForInvariant, hasZ3Disagreement,
 } from './state.ts';
 
 const stop = (fn: (e: MouseEvent) => void) => (e: MouseEvent) => {
@@ -142,6 +142,7 @@ function questionBlock(q: Question) {
 }
 
 const MARK: Record<string, { glyph: string; cls: string; say: string }> = {
+  disagreement: { glyph: '!', cls: 'bad', say: 'Independent Z3 check disagrees' },
   broken: { glyph: '✕', cls: 'bad', say: 'Can be broken' }, error: { glyph: '✕', cls: 'bad', say: 'Could not be evaluated' },
   ambiguous: { glyph: '?', cls: 'warn', say: 'Depends on an open question' }, incomplete: { glyph: '?', cls: 'warn', say: 'Not checked to the end' },
   bounded: { glyph: '✓', cls: 'part', say: 'Checked to a limited depth' }, proven: { glyph: '✓', cls: 'ok', say: 'Holds' },
@@ -212,6 +213,7 @@ function verdictLead(ir: IR) {
   if (!r?.ok) return h('p', { class: 'lead', id: 'verdict' }, 'These rules could not be checked.');
   const invs = r.invariants, total = invs.length;
   const kinds: [string, (n: number) => string][] = [
+    ['disagreement', (n) => `${n === 1 ? 'disagrees' : 'disagree'} with the independent Z3 check`],
     ['broken', () => 'can be broken'], ['error', () => 'could not be evaluated'],
     ['ambiguous', (n) => `${n === 1 ? 'depends' : 'depend'} on an unanswered question`],
     ['incomplete', () => 'could not be checked to the end'],
@@ -226,6 +228,9 @@ function verdictLead(ir: IR) {
       selectGuarantee(list[0].id);
       jump(`[data-inv="${CSS.escape(list[0].id)}"]`);
     }, { class: 'lead-lk', data: { jump: st } }), ' ');
+  }
+  if (hasZ3Disagreement() && !invs.some((v) => effectiveInvStatus(v) === 'disagreement')) {
+    parts.push(btn('Independent Z3 check disagrees with the local verdict.', () => setPage('audit'), { class: 'lead-lk', data: { jump: 'disagreement' } }), ' ');
   }
   if (!parts.length) parts.push(total ? `${total === 1 ? 'The one guarantee holds' : `All ${total} guarantees hold`}. ` : 'These rules state no guarantee yet. ');
   const outside = ir.unsupportedClauses.length + omittedFrom(S.compiled).length;
@@ -325,7 +330,8 @@ export function renderSpec() {
           },
           h('p', { class: 'txt' }, c ? clauseText(ir, c.text).body : v.english || v.name,
             status === 'bounded' ? h('span', { class: 'g-depth', text: ` to ${plural(r.depth, 'step')}` })
-              : z3Tag ? h('span', { class: 'g-depth', text: z3Tag }) : null),
+              : status === 'disagreement' ? h('span', { class: 'g-depth', text: ' (Z3 disagreement)' })
+                : z3Tag ? h('span', { class: 'g-depth', text: z3Tag }) : null),
           custom ? btn('×', stop(() => removeInvariant(v.id)), { class: 'g-x', 'aria-label': `Remove ${v.name}`, title: 'Remove this guarantee' }) : null));
       })),
       S.adding ? builder(ir) : h('p', { class: 'g-add' }, lk('Add a guarantee', () => setAdding(true), { id: 'addGuarantee' }))) : null,

@@ -12,7 +12,9 @@ import { createSpecStore } from '../server/lib/spec-store.ts';
 import { readJson, signDemoCookie } from '../server/lib/http.ts';
 import { setClaudeTransport, ClaudeError, DEFAULT_MODEL } from '../server/lib/claude.ts';
 import { resetClaudeLimiter, resetZ3Limiter } from '../server/lib/ratelimit.ts';
-import { clearZ3Cache, setZ3PythonOverride } from '../server/lib/z3-service.ts';
+import { clearZ3Cache, runZ3Async, setZ3MkdtempOverride, setZ3PythonOverride } from '../server/lib/z3-service.ts';
+import { generateZ3 } from '../shared/codegen.ts';
+import { postStream } from '../public/src/api.ts';
 import { FORMALIZE_EXAMPLE, DIAGRAM_SYSTEM } from '../server/lib/prompts.ts';
 import { getPreset, fixedOverrides } from '../shared/presets/index.ts';
 import { getStressCase } from '../evals/stress-cases.ts';
@@ -57,6 +59,7 @@ before(async () => {
 after(async () => {
   setClaudeTransport(null);
   setZ3PythonOverride(undefined);
+  setZ3MkdtempOverride(undefined);
   clearZ3Cache();
   for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
@@ -67,6 +70,7 @@ beforeEach(() => {
   resetZ3Limiter();
   clearZ3Cache();
   setZ3PythonOverride(undefined);
+  setZ3MkdtempOverride(undefined);
   setClaudeTransport(null);
 });
 
@@ -871,5 +875,180 @@ test('GET /api/status reports z3Available and POST /api/verify-z3 upgrades bound
     const allowed = await post('/api/verify-z3', { ir: kGate }, { 'x-demo-token': 'z3-demo-secret' });
     assert.equal(allowed.status, 200);
     assert.equal(allowed.json.cached, true);
+  }
+});
+
+test('POST /api/verify-z3 and runZ3Async reject malformed raw IR containers BEFORE normalizeIR() with 400 invalid_ir', async () => {
+  // P1-1 regression: non-array action.effects object must never normalize to [] and certify proven!
+  const malformedEffectsIr = {
+    title: 'Malformed effects repro',
+    depth: 5,
+    sourceClauses: [{ id: 'c1', text: 'Flag starts false.' }],
+    unsupportedClauses: [],
+    vars: [{ name: 'flag', type: 'bool', init: false }],
+    params: [],
+    assumptions: [],
+    actions: [{ id: 'flip', guardExpr: 'true', effects: { var: 'flag', expr: 'true' } }],
+    invariants: [{ id: 'stay_false', name: 'Stay false', kind: 'state', expr: '!flag' }],
+  };
+
+  const httpRes = await post('/api/verify-z3', { ir: malformedEffectsIr });
+  assert.equal(httpRes.status, 400);
+  assert.equal(httpRes.json.ok, false);
+  assert.equal(httpRes.json.error, 'invalid_ir');
+  assert.ok(httpRes.json.diagnostics.some((d: { path: string }) => d.path === 'actions[0].effects'));
+
+  // Direct runZ3Async call also rejects malformed containers before normalizeIR()
+  const direct = await runZ3Async(malformedEffectsIr);
+  assert.equal(direct.ok, false);
+  assert.equal(direct.error, 'invalid_ir');
+
+  // Other malformed container shapes (vars, actions, invariants, params, assumptions, sourceClauses, unsupportedClauses)
+  const base = getPreset('payments');
+  for (const [field, badValue] of [
+    ['vars', {}],
+    ['actions', 'not-an-array'],
+    ['invariants', null],
+    ['params', { price: 100 }],
+    ['assumptions', { promo_clawback: 'yes' }],
+    ['sourceClauses', 'c1'],
+    ['unsupportedClauses', {}],
+  ] as const) {
+    const res = await post('/api/verify-z3', { ir: { ...base, [field]: badValue } });
+    assert.equal(res.status, 400, `${field} malformed container must return 400`);
+    assert.equal(res.json.ok, false);
+    assert.equal(res.json.error, 'invalid_ir');
+  }
+});
+
+test('runZ3Async releases semaphore slot when mkdtemp() fails so subsequent uncached jobs do not deadlock', async () => {
+  // P1-4 regression: inject 2 mkdtemp failures (MAX_CONCURRENT = 2), restore, and verify 3rd uncached job succeeds.
+  const py = findPython();
+  const kGate = getStressCase('deployment-gate-k-inductive')!.ir;
+  if (!py?.z3) {
+    // Still test semaphore recovery deterministically with a mocked python that returns a valid RESULT line
+    setZ3PythonOverride({ python: process.execPath, version: '24', source: 'mock', z3: true, hypothesis: false, pytest: false });
+  }
+  let failures = 0;
+  setZ3MkdtempOverride(async () => {
+    failures++;
+    throw new Error(`injected mkdtemp failure #${failures}`);
+  });
+  try {
+    const r1 = await runZ3Async(kGate, { depth: 4 });
+    assert.equal(r1.ok, false);
+    assert.equal(r1.error, 'z3_error');
+    const r2 = await runZ3Async(kGate, { depth: 5 });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.error, 'z3_error');
+    assert.equal(failures, 2);
+  } finally {
+    setZ3MkdtempOverride(undefined);
+  }
+
+  // 3rd uncached job must acquire a slot immediately (no deadlock!) and complete.
+  if (py?.z3) {
+    const r3 = await runZ3Async(kGate, { depth: 6, timeoutMs: 15_000 });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.cached, false);
+    assert.equal(r3.reconciled, 'proven');
+    assert.equal(r3.inductive.serving_requires_eval, 2);
+  } else {
+    setZ3PythonOverride(null);
+    const r3 = await runZ3Async(kGate, { depth: 6 });
+    assert.equal(r3.ok, false);
+    assert.equal(r3.error, 'z3_unavailable');
+  }
+});
+
+test('generateZ3 with precomputed verified result matches standalone generateZ3 bit-for-bit', () => {
+  const kGate = getStressCase('deployment-gate-k-inductive')!.ir;
+  const verified = checked(kGate);
+  const direct = generateZ3(kGate);
+  const reused = generateZ3(kGate, { verified });
+  assert.equal(reused, direct);
+});
+
+test('GET /api/status gates z3Available on DEMO_ACCESS_TOKEN consistently with live', async () => {
+  // P2-8 regression: z3Available must be false without demo access, and true via ?demo= link or cp_demo cookie.
+  process.env.DEMO_ACCESS_TOKEN = 'status-z3-secret';
+  process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
+  setZ3PythonOverride({ python: 'python3', version: '3.12.0', source: 'test', z3: true, hypothesis: true, pytest: true });
+
+  const anon = await request('GET', '/api/status');
+  assert.equal(anon.status, 200);
+  assert.equal(anon.json.live, false);
+  assert.equal(anon.json.z3Available, false);
+
+  const wrong = await request('GET', '/api/status?demo=wrong-token');
+  assert.equal(wrong.status, 200);
+  assert.equal(wrong.json.live, false);
+  assert.equal(wrong.json.z3Available, false);
+
+  const magic = await request('GET', '/api/status?demo=status-z3-secret');
+  assert.equal(magic.status, 200);
+  assert.equal(magic.json.live, true);
+  assert.equal(magic.json.z3Available, true);
+  const setCookie = String(magic.headers['set-cookie'] ?? '');
+  const cookieMatch = /cp_demo=([^;]+)/.exec(setCookie);
+  assert.ok(cookieMatch, 'valid ?demo= link issues cp_demo cookie');
+
+  const withCookie = await request('GET', '/api/status', { headers: { cookie: `cp_demo=${cookieMatch[1]}` } });
+  assert.equal(withCookie.status, 200);
+  assert.equal(withCookie.json.live, true);
+  assert.equal(withCookie.json.z3Available, true);
+});
+
+test('postStream handles CRLF SSE frames split right between \\r and \\n with large multi-byte Unicode payloads', async () => {
+  // P2-6 regression: splitting a CRLF frame boundary between \r and \n must never lose SSE events.
+  const unicodePayload = `日本語テスト 🚀 €100 — ${'αβγδ😀'.repeat(1200)}`;
+  const rawSse = [
+    `event: phase\r\ndata: ${JSON.stringify({ phase: 'formalize', detail: unicodePayload })}\r\n\r\n`,
+    `event: ir_ready\r\ndata: ${JSON.stringify({ ok: true, note: '🚀 middle frame €' })}\r\n\r\n`,
+    `event: done\r\ndata: ${JSON.stringify({ ok: true, text: unicodePayload })}\r\n\r\n`,
+  ].join('');
+  const bytes = new TextEncoder().encode(rawSse);
+
+  // Locate exact byte indices of every \r\n and a multi-byte UTF-8 character, and cut right between \r and \n!
+  const cuts: number[] = [];
+  for (let i = 0; i < bytes.length - 1; i++) {
+    if (bytes[i] === 0x0d && bytes[i + 1] === 0x0a) cuts.push(i + 1);
+  }
+  assert.ok(cuts.length >= 6, 'expected multiple CRLF sequences');
+  // Also inject a mid-UTF-8 byte cut inside the first rocket emoji (0xf0 0x9f 0x9a 0x80)
+  const emojiIdx = bytes.findIndex((b, i) => b === 0xf0 && bytes[i + 1] === 0x9f && bytes[i + 2] === 0x9a && bytes[i + 3] === 0x80);
+  assert.ok(emojiIdx > 0);
+  cuts.push(emojiIdx + 2);
+  cuts.sort((a, b) => a - b);
+
+  const chunks: Uint8Array[] = [];
+  let prev = 0;
+  for (const c of cuts) {
+    if (c > prev) chunks.push(bytes.slice(prev, c));
+    prev = c;
+  }
+  if (prev < bytes.length) chunks.push(bytes.slice(prev));
+
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const ch of chunks) controller.enqueue(ch);
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+
+    const seen: { event: string; data: Record<string, unknown> }[] = [];
+    const res = await postStream('/api/formalize', { spec: 'test' }, {
+      onEvent: (event, data) => seen.push({ event, data }),
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.streamed, true);
+    assert.deepEqual(seen.map((s) => s.event), ['phase', 'ir_ready', 'done']);
+    assert.equal(seen[0].data.detail, unicodePayload);
+    assert.equal(seen[1].data.note, '🚀 middle frame €');
+    assert.equal(seen[2].data.text, unicodePayload);
+  } finally {
+    globalThis.fetch = savedFetch;
   }
 });

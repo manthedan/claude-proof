@@ -1,14 +1,16 @@
 export { CANVAS_MODES, isBackStale, isCompareStale, isZ3Current } from './machines.ts';
 export { uniqueId, mergeCatalog } from './storage.ts';
+export type { EffectiveVerdict } from './verdict.ts';
 import {
   canvasMachine, overlayMachine, pageMachine, composerMachine, serverStatusMachine, fixMachine,
   backtranslateMachine, compareMachine, z3Machine, isZ3Current, normalizeServerStatus, effectiveCanvasMode,
 } from './machines.ts';
 import {
-  SESSION_ONLY, uniqueId, mergeCatalog, saveCustomRecords, loadCustomRecords,
+  SESSION_ONLY, uniqueId, mergeCatalog, saveCustomRecords, loadCustomRecords, buildFormalizeRecord, mergeDoneMetadata,
   type Compilation, type WorkspaceRecord,
 } from './storage.ts';
-import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, InvariantVerdict, Diagnostic, Verdict } from '../shared/types.ts';
+import { receiptHasDisagreement, resolveInvStatus, resolveEffectiveVerdict, type EffectiveVerdict } from './verdict.ts';
+import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, InvariantVerdict, Diagnostic } from '../shared/types.ts';
 import { PRESETS } from '../shared/presets/index.ts';
 import { findDistinguishingQuestion, replay, verify, proposeFix, applyEdits, describeEdit, isProvenSound } from '../shared/solver.ts';
 import { LIMITS, renderClause, cloneIR, normalizeIR, validateIR, formatValue } from '../shared/ir.ts';
@@ -381,21 +383,9 @@ export const discardFix = () => emitIf(dFix({ type: 'INVALIDATE' }).changed);
 
 export const activeZ3 = () => (S.ir && isZ3Current(S.z3, backSig(S.ir)) ? S.z3.receipt : null);
 export const z3ForInvariant = (id: string) => activeZ3()?.invariants.find((x) => x.id === id) ?? null;
-export function effectiveInvStatus(v: InvariantVerdict): Verdict {
-  if (v.status === 'proven') return 'proven';
-  if (v.status === 'bounded' || v.status === 'incomplete') {
-    const z = z3ForInvariant(v.id);
-    if (z?.reconciled === 'proven') return 'proven';
-    if (z?.reconciled === 'broken') return 'broken';
-  }
-  return v.status;
-}
-export function effectiveVerdict(): Verdict | null {
-  if (!S.result?.ok) return null;
-  if (isProvenSound(S.result)) return 'proven';
-  const list = S.result.invariants.map(effectiveInvStatus);
-  return (['broken', 'error', 'ambiguous', 'incomplete', 'bounded'] as const).find((k) => list.includes(k)) ?? 'proven';
-}
+export const hasZ3Disagreement = () => receiptHasDisagreement(activeZ3());
+export const effectiveInvStatus = (v: InvariantVerdict): EffectiveVerdict => resolveInvStatus(v, activeZ3());
+export const effectiveVerdict = (): EffectiveVerdict | null => resolveEffectiveVerdict(S.result?.ok ? S.result : null, activeZ3());
 
 export async function runZ3Check(trigger: 'auto' | 'manual' = 'manual') {
   if (!S.ir || !S.result?.ok || !S.live.z3Available) return;
@@ -414,14 +404,21 @@ export async function runZ3Check(trigger: 'auto' | 'manual' = 'manual') {
     : { type: 'FAIL', reqId, irHash, currentHash, error: res.message || 'Independent Z3 check failed.' }).changed);
 }
 
+const isAutoZ3Eligible = () => Boolean(S.live.z3Available && S.ir && S.result?.ok && !isProvenSound(S.result)
+  && (S.result.verdict === 'bounded' || S.result.verdict === 'incomplete'));
 function maybeAutoZ3() {
-  if (!S.live.z3Available || !S.ir || !S.result?.ok || isProvenSound(S.result)) return;
-  if (S.result.verdict !== 'bounded' && S.result.verdict !== 'incomplete') return;
-  const irHash = backSig(S.ir);
+  if (!isAutoZ3Eligible()) {
+    if (z3Timer) clearTimeout(z3Timer);
+    z3Timer = null;
+    return;
+  }
+  const irHash = backSig(S.ir!);
   if (S.z3.irHash === irHash && (S.z3.status === 'checking' || S.z3.status === 'ready')) return;
   if (z3Timer) clearTimeout(z3Timer);
   z3Timer = setTimeout(() => {
     z3Timer = null;
+    if (!isAutoZ3Eligible() || !S.ir || backSig(S.ir) !== irHash) return;
+    if (S.z3.irHash === irHash && (S.z3.status === 'checking' || S.z3.status === 'ready')) return;
     void runZ3Check('auto');
   }, 60);
 }
@@ -478,46 +475,63 @@ export function applyComposerUpload({ text = null, error = null }: { text?: stri
   emit('overlay');
 }
 
-async function commitFormalized(d: Record<string, unknown>, spec: string, reqId: number, controller: AbortController) {
+type LoadedFormalize = { id: string; record: WorkspaceRecord; onServer: boolean };
+
+function attachDiagram(loaded: LoadedFormalize, rawDiagram: unknown) {
+  const withDiag = normalizeIR({ ...loaded.record.ir, diagram: rawDiagram });
+  if (!withDiag.diagram || !validateIR(withDiag).ok) return;
+  loaded.record.ir = { ...loaded.record.ir, diagram: withDiag.diagram };
+  if (!loaded.onServer) persistCustom();
+  if (S.specId === loaded.id && S.ir) {
+    S.ir.diagram = withDiag.diagram;
+    if (S.base) S.base.diagram = withDiag.diagram;
+    for (const snap of S.undo) snap.ir.diagram = withDiag.diagram;
+    emit('canvas');
+  }
+}
+
+function applyDoneMeta(loaded: LoadedFormalize, ev: Record<string, unknown>) {
+  const { record } = loaded, evIr = ev.ir as { diagram?: unknown } | undefined;
+  if (evIr?.diagram && !record.ir.diagram) attachDiagram(loaded, evIr.diagram);
+  mergeDoneMetadata(record, ev);
+  if (!loaded.onServer) persistCustom();
+  if (S.specId === loaded.id) {
+    if (record.provenance) S.provenance = record.provenance;
+    if (record.meta) S.compiled = record.meta;
+    emit();
+  }
+}
+
+async function commitFormalized(d: Record<string, unknown>, spec: string, reqId: number, controller: AbortController, { deferDiskSave = false } = {}) {
   const ir = normalizeIR(d.ir), gate = runGate(ir, { sourceText: spec });
   if (!gate.ok) {
     dComposer({ type: 'FAIL_FORMALIZE', reqId, error: 'The server returned a model that does not pass the local gate. Nothing was loaded.', diagnostics: gate.diagnostics, log: null });
     emit('overlay');
     return null;
   }
-  const provenance: Provenance = {
-    kind: 'live_generated', prompt: spec, model: d.model as string | undefined, generatedAt: new Date().toISOString(),
-    passes: d.passes as number | undefined, usage: d.usage as Provenance['usage'],
-    faithfulnessAudit: d.faithfulnessProbe as Provenance['faithfulnessAudit'],
-    ...(d.roundTripCheck ? { roundTripCheck: d.roundTripCheck as Provenance['roundTripCheck'] } : {}),
-    specTeeth: d.specTeeth as Provenance['specTeeth'],
-  };
-  const id = assignWorkspaceId(ir), record: WorkspaceRecord = { id, title: ir.title, domain: ir.domain, provenance, ir: ir as IR };
-  const meta: Compilation = {
-    model: d.model as string | undefined, passes: d.passes as number | undefined, acceptedPass: d.acceptedPass as number | undefined,
-    repairLog: d.repairLog as Compilation['repairLog'], abstained: d.abstained as string[] | undefined,
-    omitted: uncoveredSentences(ir, spec), ms: d.ms as number | undefined, diagnostics: d.diagnostics as Diagnostic[] | undefined, via: 'claude',
-  };
+  const id = assignWorkspaceId(ir);
+  const { baseRec, meta } = buildFormalizeRecord(d, ir as IR, id, spec, uncoveredSentences(ir, spec));
   let onServer = false;
-  if (S.specsWritable) {
+  if (S.specsWritable && !deferDiskSave) {
     dComposer({ type: 'ENTER_SAVING', reqId });
-    const saved = await post('/api/specs', record, { signal: controller.signal });
+    const saved = await post('/api/specs', baseRec, { signal: controller.signal });
     onServer = saved.ok && saved.data?.persisted === 'disk';
     if (reqId !== formalizeSlot.id) {
-      if (onServer) S.catalog.push({ ...record, meta });
+      if (onServer) S.catalog.push({ ...baseRec, meta });
       emit();
       return null;
     }
   }
-  if (onServer) S.catalog.push({ ...record, meta });
+  const stored: WorkspaceRecord = onServer ? { ...baseRec, meta } : { ...baseRec, meta, sourceText: spec };
+  if (onServer) S.catalog.push(stored);
   else {
-    S.custom.push({ ...record, meta, sourceText: spec });
+    S.custom.push(stored);
     persistCustom();
   }
   dComposer({ type: 'COMPLETE_FORMALIZE', reqId });
   dOverlay({ type: 'CLOSE' });
   loadSpec(id);
-  return { id, record, onServer };
+  return { id, record: stored, onServer };
 }
 
 export async function formalize(text: string) {
@@ -528,9 +542,9 @@ export async function formalize(text: string) {
   formalizeSlot.attach(controller);
   emit('overlay');
 
-  let loaded: { id: string; record: WorkspaceRecord; onServer: boolean } | null = null;
-  let commitTask: Promise<void> | null = null;
-  let diagramTask: Promise<void> | null = null;
+  let loaded: LoadedFormalize | null = null;
+  let commitTask: Promise<void> | null = null, tailTask: Promise<void> = Promise.resolve();
+  let sawDone = false;
 
   const res = await postStream('/api/formalize', { spec }, {
     signal: controller.signal,
@@ -545,28 +559,43 @@ export async function formalize(text: string) {
         emit('overlay');
       } else if (event === 'ir_ready' && ev.ok === true) {
         if (reqId !== formalizeSlot.id || loaded) return;
-        commitTask = (async () => { loaded = await commitFormalized(ev, spec, reqId, controller); })();
+        commitTask = (async () => { loaded = await commitFormalized(ev, spec, reqId, controller, { deferDiskSave: true }); })();
       } else if (event === 'diagram' && ev.diagram) {
-        diagramTask = (async () => {
+        tailTask = tailTask.then(async () => {
           if (commitTask) await commitTask;
-          if (!loaded) return;
-          const withDiag = normalizeIR({ ...loaded.record.ir, diagram: ev.diagram });
-          if (!withDiag.diagram || !validateIR(withDiag).ok) return;
-          loaded.record.ir = { ...loaded.record.ir, diagram: withDiag.diagram };
-          if (!loaded.onServer) persistCustom();
-          if (S.specId === loaded.id && S.ir) {
-            S.ir.diagram = withDiag.diagram;
-            if (S.base) S.base.diagram = withDiag.diagram;
-            emit('canvas');
-          }
-        })();
+          if (loaded) attachDiagram(loaded, ev.diagram);
+        });
+      } else if (event === 'done' && ev.ok === true) {
+        sawDone = true;
+        tailTask = tailTask.then(async () => {
+          if (commitTask) await commitTask;
+          if (loaded) applyDoneMeta(loaded, ev);
+        });
       }
     },
   });
   if (commitTask) await commitTask;
-  if (diagramTask) await diagramTask;
+  await tailTask;
+  if (loaded) {
+    const doneLoaded = loaded as LoadedFormalize;
+    if (!sawDone && res.ok && res.data?.ok) applyDoneMeta(doneLoaded, res.data);
+    if (S.specsWritable && !doneLoaded.onServer && !controller.signal.aborted) {
+      const { id, title, domain, provenance, ir } = doneLoaded.record;
+      const saved = await post('/api/specs', { id, title, domain, provenance, ir }, { signal: controller.signal });
+      if (saved.ok && saved.data?.persisted === 'disk') {
+        doneLoaded.onServer = true;
+        S.custom = S.custom.filter((c) => c.id !== doneLoaded.id);
+        S.catalog.push(doneLoaded.record);
+        persistCustom();
+        if (S.specId === doneLoaded.id) S.origin = 'preset';
+        emit();
+      }
+    }
+    formalizeSlot.release(controller);
+    return;
+  }
   formalizeSlot.release(controller);
-  if (loaded || reqId !== formalizeSlot.id) return;
+  if (reqId !== formalizeSlot.id) return;
   if (res.ok && res.data?.ok) {
     await commitFormalized(res.data, spec, reqId, controller);
     return;

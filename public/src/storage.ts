@@ -62,6 +62,47 @@ export function loadCustomRecords(catalog: WorkspaceRecord[]): { records: Worksp
   return { records, skipped };
 }
 
+export function buildFormalizeRecord(
+  d: Record<string, unknown>,
+  ir: IR,
+  id: string,
+  spec: string,
+  omitted: string[],
+): { baseRec: { id: string; title: string; domain: string; provenance: Provenance; ir: IR }; meta: Compilation } {
+  const provenance: Provenance = {
+    kind: 'live_generated', prompt: spec, model: d.model as string | undefined, generatedAt: new Date().toISOString(),
+    passes: d.passes as number | undefined, usage: d.usage as Provenance['usage'],
+    faithfulnessAudit: d.faithfulnessProbe as Provenance['faithfulnessAudit'],
+    ...(d.roundTripCheck ? { roundTripCheck: d.roundTripCheck as Provenance['roundTripCheck'] } : {}),
+    specTeeth: d.specTeeth as Provenance['specTeeth'],
+  };
+  const meta: Compilation = {
+    model: d.model as string | undefined, passes: d.passes as number | undefined, acceptedPass: d.acceptedPass as number | undefined,
+    repairLog: d.repairLog as Compilation['repairLog'], abstained: d.abstained as string[] | undefined,
+    omitted, ms: d.ms as number | undefined, diagnostics: d.diagnostics as Diagnostic[] | undefined, via: 'claude',
+  };
+  return { baseRec: { id, title: ir.title, domain: ir.domain, provenance, ir }, meta };
+}
+
+export function mergeDoneMetadata(record: WorkspaceRecord, ev: Record<string, unknown>) {
+  if (ev.usage && typeof ev.usage === 'object' && record.provenance) {
+    record.provenance = { ...record.provenance, usage: ev.usage as Provenance['usage'] };
+  }
+  const ms = typeof ev.elapsedMs === 'number' ? ev.elapsedMs : typeof ev.ms === 'number' ? ev.ms : undefined;
+  if (record.meta) {
+    record.meta = {
+      ...record.meta,
+      ...(ms !== undefined ? { ms } : {}),
+      ...(typeof ev.passes === 'number' ? { passes: ev.passes } : {}),
+      ...(typeof ev.acceptedPass === 'number' ? { acceptedPass: ev.acceptedPass } : {}),
+      ...(Array.isArray(ev.repairLog) ? { repairLog: ev.repairLog as Compilation['repairLog'] } : {}),
+      ...(Array.isArray(ev.abstained) ? { abstained: ev.abstained as string[] } : {}),
+      ...(Array.isArray(ev.diagnostics) ? { diagnostics: ev.diagnostics as Diagnostic[] } : {}),
+      ...(typeof ev.model === 'string' ? { model: ev.model } : {}),
+    };
+  }
+}
+
 export function mergeCatalog(builtIn: WorkspaceRecord[], records: unknown) {
   const byId = new Map(builtIn.map((r) => [r.id, r])), order: string[] = [];
   for (const r of Array.isArray(records) ? records : []) {

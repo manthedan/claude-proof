@@ -3,10 +3,10 @@ import { clauseParts, formatValue, hasTrailingUnit } from '../shared/ir.ts';
 import type { IR, ParamDef, Value } from '../shared/types.ts';
 
 const VERDICT_WORD: Record<string, string> = {
-  broken: 'violated', error: 'error', ambiguous: 'ambiguous', incomplete: 'incomplete', bounded: 'bounded', proven: 'proven',
+  broken: 'violated', error: 'error', ambiguous: 'ambiguous', incomplete: 'incomplete', bounded: 'bounded', proven: 'proven', disagreement: 'disagreement',
 };
 export const VERDICT_CLASS: Record<string, string> = {
-  BROKEN: 'broken', ERROR: 'broken', AMBIGUOUS: 'ambiguous', INCOMPLETE: 'ambiguous', BOUNDED: 'bounded', PROVEN: 'proven',
+  BROKEN: 'broken', ERROR: 'broken', AMBIGUOUS: 'ambiguous', INCOMPLETE: 'ambiguous', BOUNDED: 'bounded', PROVEN: 'proven', DISAGREEMENT: 'broken',
 };
 export const verdictWord = (status: string) => VERDICT_WORD[status] ?? String(status);
 export const spaced = (text: string) => String(text ?? '').replace(/_+/g, ' ').trim();

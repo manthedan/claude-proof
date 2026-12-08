@@ -9,11 +9,12 @@ export default defineHandler({
   run: async ({ req }) => {
     const limiter = claudeLimiter();
     const demoCookie = demoCookieHeader(req);
-    const z3Available = await isZ3Available();
+    const hasAccess = hasDemoAccess(req) || Boolean(demoCookie);
+    const z3Available = hasAccess && await isZ3Available();
     return {
       headers: demoCookie ? { 'set-cookie': demoCookie } : undefined,
       body: {
-        live: isLive() && (hasDemoAccess(req) || Boolean(demoCookie)),
+        live: isLive() && hasAccess,
         z3Available,
         model: modelName(),
         rateLimit: { max: limiter.limit, windowMs: limiter.windowMs },

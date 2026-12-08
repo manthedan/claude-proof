@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import type { VerifyOptions, Diagnostic, Reading, IR } from '../shared/types.ts';
-import { normalizeIR, validateIR, validateParamOverrides, applyConfig } from '../shared/ir.ts';
+import { normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers, applyConfig } from '../shared/ir.ts';
 import { checkVacuity, verify, findDistinguishingQuestion, proposeFix, stepActionIds } from '../shared/solver.ts';
 import { reconcileZ3Outcome, runZ3InductiveCheck } from './z3-runner.ts';
 import { diffIR, mustReach } from '../shared/algebra.ts';
@@ -195,6 +195,10 @@ function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 
   }
   if (typeof args.depth === 'number' && Number.isInteger(args.depth)) opts.depth = args.depth;
   if (diagnostics.length) return { ok: false, diagnostics };
+  if (!allowInvalid) {
+    const containerErrors = validateRawIRContainers(args[field]);
+    if (containerErrors.length) return { ok: false, diagnostics: containerErrors };
+  }
   const raw = normalizeIR(args[field]), baseVal = validateIR(raw);
   if (!baseVal.ok) return allowInvalid ? { ok: true, ir: raw as IR, warnings: baseVal.warnings, opts } : { ok: false, diagnostics: baseVal.errors };
   const paramErrors = validateParamOverrides(raw as IR, opts.params);

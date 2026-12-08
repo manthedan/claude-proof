@@ -7,7 +7,7 @@ import { verdictWord, VERDICT_CLASS, renderClauseSegments } from './words.ts';
 import { readSpecFile } from './upload.ts';
 import {
   activeIR, activeResult, S, configSig, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
-  askPlain, formalize, cancelFormalize, loadIRJson, selectGuarantee,
+  askPlain, formalize, cancelFormalize, loadIRJson, selectGuarantee, hasZ3Disagreement, setPage,
   setComposerMode, setComposerText, setComposerJson, prefillComposer, applyComposerUpload,
 } from './state.ts';
 
@@ -263,14 +263,17 @@ function handoff() {
   const viewBtn = (mode: string, label: string) => btn(label, () => setHandoffView(mode), { class: ['seg-b', S.handoffView === mode && 'on'], 'aria-pressed': String(S.handoffView === mode), data: { view: mode } });
   const cmdBlock = (label: string, text: string, what: string) => h('div', { class: 'cmd' }, h('pre', { class: 'formal' }, h('code', { text })), lk(label, () => copy(text, what)));
   const copyPrompt = () => lk('Copy prompt for Claude Code', () => copy(CLAUDE_CODE_PROMPT, 'Prompt'), { id: 'copyPrompt' });
+  const z3Conflict = hasZ3Disagreement(), handoffReady = out.hardened && !z3Conflict;
   return h('div', { class: 'handoff-doc' },
     h('h1', { text: 'Hand off' }),
-    out.hardened
+    handoffReady
       ? h('p', { class: 'lead', id: 'handoffReady' }, `All ${plural(r.counts.proven, 'guarantee')} hold for the current values.`,
         excluded ? ` ${plural(excluded, 'rule')} outside the check ${excluded === 1 ? 'is' : 'are'} listed in SPEC.md as unverified.` : '')
       : h('div', { class: 'callout', id: 'handoffIssues', role: 'note' },
-        h('p', null, h('b', null, `${remaining(r.counts)}. `), nextStep(r), ' The files record each open problem as known, so the tests pin it instead of hiding it.'),
-        h('ul', null, open.slice(0, 6).map((v) => h('li', null, h('span', { class: `v-word ${VERDICT_CLASS[v.status.toUpperCase()] ?? ''}`, text: verdictWord(v.status) }), ` ${v.name}`))),
+        z3Conflict ? h('p', null, h('b', null, 'Independent Z3 check disagrees with the local verdict. '), 'Inspect the Z3 receipts on the Audit page before handing off. ',
+          lk('See Audit', () => { closeOverlay(); setPage('audit'); })) : null,
+        !out.hardened ? h('p', null, h('b', null, `${remaining(r.counts)}. `), nextStep(r), ' The files record each open problem as known, so the tests pin it instead of hiding it.') : null,
+        !out.hardened ? h('ul', null, open.slice(0, 6).map((v) => h('li', null, h('span', { class: `v-word ${VERDICT_CLASS[v.status.toUpperCase()] ?? ''}`, text: verdictWord(v.status) }), ` ${v.name}`))) : null,
         lk('Back to the spec', () => {
           closeOverlay();
           if (open[0]) selectGuarantee(open[0].id);

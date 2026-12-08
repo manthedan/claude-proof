@@ -391,7 +391,7 @@ if __name__ == "__main__":
     sys.exit(main())
 `;
 
-export function renderZ3({ ir, result, open, fixed, status, worldKey }: BaseSnapshot, opts: VerifyOptions) {
+export function renderZ3({ ir, result, open, fixed, status, worldKey }: Pick<BaseSnapshot, 'ir' | 'result' | 'open' | 'fixed' | 'status' | 'worldKey'>, opts: VerifyOptions) {
   const sources: string[] = [];
   eachIRExpr(ir, (src) => sources.push(src));
   const names: string[] = [];

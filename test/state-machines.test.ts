@@ -42,15 +42,20 @@ const {
   effectiveCanvasMode,
 } = await import('../public/src/machines.ts');
 const {
-  S, activeResult, loadSpec, setParam, setAssumption, undo, setStep, togglePlay, stopPlaying,
+  S, activeResult, loadSpec, resetSpec, setParam, setAssumption, undo, setStep, togglePlay, stopPlaying,
   walk, backToTrace, setMode, setDockTab, openOverlay, closeOverlay, setHandoffTab, setHandoffView,
   toggleBack, askPlain, askClaudeFix, formalize, loadIRJson, runZ3Check, backSig, effectiveInvStatus,
+  effectiveVerdict, hasZ3Disagreement,
 } = await import('../public/src/state.ts');
+const { STORE_KEY } = await import('../public/src/storage.ts');
 import { FORMALIZE_EXAMPLE } from '../server/lib/prompts.ts';
 import { getPreset } from '../shared/presets/index.ts';
+import { getCase } from '../evals/cases.ts';
+import { getStressCase } from '../evals/stress-cases.ts';
 
 const savedFetch = globalThis.fetch;
 const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+const builtInCatalog = [...S.catalog];
 
 const deferred = () => Promise.withResolvers<Response>();
 
@@ -66,6 +71,7 @@ function fakeStorage() {
 
 beforeEach(() => {
   fakeStorage();
+  S.catalog = [...builtInCatalog];
   S.custom = [];
   S.specsWritable = false;
   S.live = serverStatusMachine.transition(serverStatusMachine.initial(), {
@@ -709,6 +715,11 @@ test('z3Machine drops stale responses whose irHash or reqId does not match the a
   let st = z3Machine.initial();
   assert.equal(st.status, 'idle');
 
+  // INVALIDATE while idle still emits abortZ3 so any pending debounce timer is canceled
+  const idleInv = z3Machine.step(st, { type: 'INVALIDATE', currentHash: 'hash-B' });
+  assert.equal(idleInv.changed, false);
+  assert.deepEqual(idleInv.effects, [{ type: 'abortZ3' }]);
+
   const started = z3Machine.step(st, { type: 'START', reqId: 1, irHash: 'hash-A', trigger: 'auto' });
   assert.equal(started.changed, true);
   assert.equal(started.state.status, 'checking');
@@ -812,6 +823,176 @@ test('SSE formalize() unlocks spec on ir_ready and attaches late diagram without
   await task;
   assert.ok(S.ir?.diagram, 'late diagram attached seamlessly to active spec');
   assert.equal(S.ir?.params.find((p) => p.name === 'price')?.value, 30, 'user parameter edit is preserved when late diagram attaches');
+});
+
+test('P1-2: matching-hash Z3 disagreement overrides JS proven in effectiveVerdict(), effectiveInvStatus(), and hasZ3Disagreement()', async () => {
+  S.live = serverStatusMachine.transition(serverStatusMachine.initial(), {
+    type: 'RECEIVED', reachable: true, live: false, z3Available: true, model: null, limits: null,
+  });
+  const paymentsFixed = present(getCase('payments-fixed')).ir;
+  loadIRJson(JSON.stringify(paymentsFixed));
+  assert.equal(activeResult().verdict, 'proven');
+  assert.equal(effectiveVerdict(), 'proven');
+
+  const firstInv = activeResult().invariants[0];
+  globalThis.fetch = async () => Response.json({
+    ok: true,
+    cached: false,
+    agrees: false,
+    strategies: ['symbolic'],
+    inductive: {},
+    reconciled: 'disagreement',
+    invariants: activeResult().invariants.map((inv, idx) => ({
+      id: inv.id,
+      name: inv.name,
+      jsStatus: inv.status,
+      z3Status: idx === 0 ? 'broken' : 'proven',
+      reconciled: idx === 0 ? 'disagreement' : 'proven',
+      basis: 'exhaustive',
+      inductiveK: null,
+      agrees: idx !== 0,
+    })),
+    ms: 15,
+  });
+
+  await runZ3Check('manual');
+  assert.equal(S.z3.status, 'ready');
+  assert.equal(hasZ3Disagreement(), true);
+  assert.notEqual(effectiveVerdict(), 'proven', 'matching-hash Z3 disagreement must NOT return proven');
+  assert.equal(effectiveVerdict(), 'disagreement');
+  assert.equal(effectiveInvStatus(firstInv), 'disagreement');
+
+  // Editing the spec invalidates the receipt so a stale disagreement no longer masks the new check
+  setParam('price', 120);
+  assert.equal(S.z3.status, 'idle');
+  assert.equal(hasZ3Disagreement(), false);
+  assert.equal(effectiveVerdict(), 'proven');
+});
+
+test('P2-5: late SSE diagram and done metadata persist to stored custom/catalog record, localStorage, and survive Reset', async () => {
+  const ir = normalizeIR(FORMALIZE_EXAMPLE.ir);
+  const diagram = {
+    entities: [
+      { id: 'card', label: 'Gift card', vars: ['balance'] },
+      { id: 'merchant', label: 'Merchant', vars: ['purchases', 'refunds'] },
+    ],
+    edges: [
+      { action: 'purchase', from: 'card', to: 'merchant', label: 'spend' },
+      { action: 'refund', from: 'merchant', to: 'card', label: 'refund' },
+    ],
+  };
+  const gateRelease = Promise.withResolvers<void>();
+  const enc = new TextEncoder();
+  const makeStream = () => new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(enc.encode(`event: ir_ready\ndata: ${JSON.stringify({
+        type: 'ir_ready', ok: true, ir, model: 'test-model', passes: 1, acceptedPass: 0,
+        repairLog: [], abstained: [], diagnostics: [], usage: { input: 100, output: 200 }, ms: 10,
+      })}\n\n`));
+      await gateRelease.promise;
+      controller.enqueue(enc.encode(`event: diagram\ndata: ${JSON.stringify({ type: 'diagram', diagram, usage: { input: 20, output: 30 }, ms: 42 })}\n\n`));
+      controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({
+        type: 'done', ok: true, ir: { ...ir, diagram }, model: 'test-model', passes: 1, acceptedPass: 0,
+        repairLog: [], abstained: [], diagnostics: [], usage: { input: 120, output: 230 }, ms: 42,
+      })}\n\n`));
+      controller.close();
+    },
+  });
+  globalThis.fetch = async () => new Response(makeStream(), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+
+  openOverlay('composer');
+  const task = formalize(FORMALIZE_EXAMPLE.spec);
+  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(S.overlay, null);
+  setParam('price', 30);
+  gateRelease.resolve();
+  await task;
+
+  // Active IR keeps user edit + late diagram, and final done usage/ms metadata are preserved
+  assert.ok(S.ir?.diagram, 'active IR has late diagram');
+  assert.equal(S.ir?.params.find((p) => p.name === 'price')?.value, 30, 'active user edit preserved');
+  assert.deepEqual(S.provenance?.usage, { input: 120, output: 230 }, 'done usage preserved');
+  assert.equal(S.compiled?.ms, 42, 'done elapsed ms preserved');
+
+  // Stored custom record & localStorage both persist the late diagram + done metadata
+  const stored = JSON.parse(present(localStorage.getItem(STORE_KEY)));
+  assert.equal(stored.length, 1);
+  assert.ok(stored[0].ir.diagram, 'localStorage persisted late diagram');
+  assert.deepEqual(stored[0].provenance.usage, { input: 120, output: 230 }, 'localStorage persisted done usage');
+  assert.equal(stored[0].meta.ms, 42, 'localStorage persisted done ms');
+
+  // Resetting edits reloads from stored record and RETAINS the late diagram!
+  resetSpec();
+  assert.ok(S.ir?.diagram, 'Reset retains the late diagram');
+  assert.equal(S.ir?.params.find((p) => p.name === 'price')?.value, ir.params.find((p) => p.name === 'price')?.value, 'Reset restores initial param value');
+
+  // Writable server mode: defers POST /api/specs until stream completes so disk record gets diagram + final metadata
+  const postedToSpecs: { ir: { diagram: unknown }; provenance: { usage: unknown } }[] = [];
+  const gate2 = Promise.withResolvers<void>();
+  S.specsWritable = true;
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/specs') {
+      postedToSpecs.push(JSON.parse(String(init?.body)));
+      return Response.json({ ok: true, persisted: 'disk' });
+    }
+    return new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(enc.encode(`event: ir_ready\ndata: ${JSON.stringify({
+          type: 'ir_ready', ok: true, ir, model: 'test-model', passes: 1, acceptedPass: 0,
+          repairLog: [], abstained: [], diagnostics: [], usage: { input: 100, output: 200 }, ms: 10,
+        })}\n\n`));
+        await gate2.promise;
+        controller.enqueue(enc.encode(`event: diagram\ndata: ${JSON.stringify({ type: 'diagram', diagram, ms: 55 })}\n\n`));
+        controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({
+          type: 'done', ok: true, ir: { ...ir, diagram }, model: 'test-model', passes: 1, acceptedPass: 0,
+          repairLog: [], abstained: [], diagnostics: [], usage: { input: 130, output: 240 }, ms: 55,
+        })}\n\n`));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  };
+  openOverlay('composer');
+  const task2 = formalize(FORMALIZE_EXAMPLE.spec);
+  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
+  gate2.resolve();
+  await task2;
+  assert.equal(postedToSpecs.length, 1);
+  assert.ok(postedToSpecs[0].ir.diagram, 'disk save includes late diagram');
+  assert.deepEqual(postedToSpecs[0].provenance.usage, { input: 130, output: 240 }, 'disk save includes final usage');
+  const catEntry = S.catalog.find((c) => c.id === S.specId);
+  assert.ok(catEntry?.ir.diagram, 'catalog copy retains late diagram');
+  resetSpec();
+  assert.ok(S.ir?.diagram, 'Reset from catalog copy retains late diagram');
+});
+
+test('P2-7: pending auto-Z3 debounce timer is canceled on spec change and rechecks hash/eligibility', async () => {
+  const z3Calls: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/verify-z3') {
+      const body = JSON.parse(String(init?.body));
+      z3Calls.push(String(body.ir?.id ?? 'unknown'));
+      return Response.json({ ok: true, cached: false, agrees: true, strategies: [], inductive: {}, reconciled: 'bounded', invariants: [], ms: 1 });
+    }
+    return Response.json({ ok: true });
+  };
+  S.live = serverStatusMachine.transition(serverStatusMachine.initial(), {
+    type: 'RECEIVED', reachable: true, live: false, z3Available: true, model: null, limits: null,
+  });
+
+  // Loading a bounded spec schedules the 60ms auto-Z3 debounce timer while S.z3.status is still 'idle'
+  const kGate = getStressCase('deployment-gate-k-inductive')!.ir;
+  loadIRJson(JSON.stringify(kGate));
+  assert.equal(activeResult().verdict, 'bounded');
+  assert.equal(S.z3.status, 'idle');
+
+  // Immediately switch to a proven spec before the 60ms debounce fires
+  const paymentsFixed = present(getCase('payments-fixed')).ir;
+  loadIRJson(JSON.stringify(paymentsFixed));
+  assert.equal(activeResult().verdict, 'proven');
+
+  // Wait past the 60ms debounce window: no Z3 call should fire for either spec!
+  await new Promise((r) => setTimeout(r, 130));
+  assert.deepEqual(z3Calls, [], 'pending auto-Z3 debounce timer must be canceled on spec change');
 });
 
 test('runZ3Check drops stale response if user edits spec mid-flight', async () => {
