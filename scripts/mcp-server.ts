@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import type { VerifyOptions, Diagnostic, Reading, IR } from '../shared/types.ts';
+import { IR_AUTHORING_GUIDE, IR_INPUT_SCHEMA, arr, s, b, obj, n, en } from './mcp-guide.ts';
+import type { CheckedModel, VerifyOptions, Diagnostic, Reading, IR } from '../shared/types.ts';
 import { normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers, applyConfig } from '../shared/ir.ts';
 import { verify, proposeFix, stepActionIds } from '../shared/solver.ts';
 import { diffIR, mustReach } from '../shared/algebra.ts';
@@ -30,157 +31,42 @@ const GUIDE_URI = 'claude-proof://guide/ir-authoring';
 const SPEC_URI_PREFIX = 'claude-proof://specs/';
 const SPEC_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-const IR_AUTHORING_GUIDE = `# Claude Proof IR Authoring Guide
-
-Author transition-system IR JSON directly and validate/verify it locally with \`gate_spec\`, \`verify_ir\`, \`propose_fix\`, \`diff_specs\`, \`must_reach\`, and \`generate_handoff\` (no \`ANTHROPIC_API_KEY\` required).
-
-1. Author IR from the user's English rules.
-2. Run gate_spec and repair blocking diagnostics.
-3. Run run_faithfulness_probes. Compare candidates against the prose and turn genuine unstated assumptions into A-vs-B questions.
-4. Run verify_ir, then open_workbench so the user can settle those questions.
-
-## Top-Level Fields
-
-- \`title\` (required string), \`id\` (slug), \`domain\`, \`summary\`, \`depth\` (BFS bound \`1..40\`, default \`10\`).
-- \`sourceClauses\`: \`[{ id, text }]\` — verbatim English clauses; literal values may use \`{param}\` placeholders. Every clause must be referenced by a \`clauseId\` or listed in \`unsupportedClauses\`.
-- \`unsupportedClauses\`: \`[{ clauseId, text, reason }]\` — unmodeled rules with explicit reasons (never silently drop clauses).
-- \`vars\`: \`[{ name, type, init, min?, max?, values?, label?, unit?, clauseId? }]\` — \`type\` is \`"int"\` (requires integer \`min\`/\`max\`; \`init\` may be an int or parameter expression), \`"bool"\`, or \`"enum"\` (requires \`values: string[]\`).
-- \`params\`: \`[{ name, type, value, min?, max?, step?, label?, unit?, clauseId? }]\` — tunable \`"int"\` or \`"bool"\` constants; every declared param must be referenced in the model.
-- \`assumptions\`: \`[{ id, question, clauseId?, label?, yesLabel?, noLabel?, defaultState?, lean? }]\` — boolean switches (\`"unknown" | "yes" | "no"\`, default \`"unknown"\`); up to 6 open assumptions are branched exhaustively.
-- \`actions\`: \`[{ id, guardExpr, effects: [{ var, expr }], label?, clauseId?, description? }]\` — \`guardExpr\` must be boolean; \`effects\` evaluate simultaneously against pre-state and must stay within integer \`[min, max]\` without clipping.
-- \`invariants\`: \`[{ id, kind, expr, name?, english?, clauseId? }]\` — \`kind\` is \`"state" | "step" | "terminal"\`.
-
-Choose a depth that covers the longest relevant scenario, usually 10–18 actions. In guards, effects, and invariants use each assumption id directly as a boolean identifier. In prose, {param} includes its unit, so omit the unit word immediately after it.
-Optional diagram: { entities: [{ id, label, vars }], edges: [{ actionId, from, to, label, kind }] }. Edge endpoints reference entity IDs.
-
-## Expression Syntax (Exact Rational)
-
-- **Arithmetic:** \`+\`, \`-\`, \`*\`, \`/\`, \`%\`, unary \`-\` (exact rational arithmetic; division/modulo by zero is an error; integer var effects must evaluate to exact integers within \`[min, max]\`).
-- **Comparisons:** \`==\`, \`!=\`, \`<\`, \`<=\`, \`>\`, \`>=\` (\`=\` is forbidden; enum literals use single quotes, e.g. \`status == 'open'\`).
-- **Logic:** \`&&\` / \`and\`, \`||\` / \`or\`, \`!\` / \`not\`.
-- **Conditionals & built-ins:** \`c ? a : b\`, \`if(c, a, b)\`, \`min(a, b, ...)\`, \`max(a, b, ...)\`, \`abs(x)\`, \`floor(x)\`, \`ceil(x)\`.
-- **Reserved names** (cannot name vars/params/assumptions): \`true\`, \`false\`, \`and\`, \`or\`, \`not\`, \`min\`, \`max\`, \`abs\`, \`floor\`, \`ceil\`, \`if\`, \`action\`.
-
-## Invariant Conventions
-
-- \`state\`: holds on the initial state and every reachable state. Uses current var names, params, and assumptions. Keep integer bounds wider than the safety threshold so the invariant is not domain-trapped.
-- \`step\`: holds on every executed transition. Uses \`prev_<var>\` (pre-state), \`next_<var>\` (post-state), \`action\` (fired action id string, e.g. \`action == 'withdraw'\`), params, and assumptions. Requires at least one reachable transition (non-vacuous).
-- \`terminal\`: holds in genuine terminal states (reachable states where no action guard is enabled). Uses current var names, params, and assumptions. Requires at least one reachable terminal state (non-vacuous).
-
-## Worked Example (Passes \`gate_spec\` + \`verify_ir\`)
-
-\`\`\`json
-{
-  "id": "wallet_withdrawal",
-  "title": "Bounded Wallet Withdrawal",
-  "domain": "finance",
-  "summary": "An open wallet allows withdrawals of the daily cap while funds permit and can be closed at any time.",
-  "depth": 6,
-  "sourceClauses": [
-    { "id": "c1", "text": "The wallet starts open with a balance of {initial_balance} and a withdrawal cap of {daily_cap}." },
-    { "id": "c2", "text": "While open with balance at least {daily_cap}, the owner may withdraw {daily_cap}, or close the wallet." },
-    { "id": "c3", "text": "Balance must never go negative, every withdrawal strictly reduces balance, and at rest the wallet is closed." },
-    { "id": "c4", "text": "Audit logs are retained for 7 years." }
-  ],
-  "unsupportedClauses": [
-    { "clauseId": "c4", "text": "Audit logs are retained for 7 years.", "reason": "Long-term log retention is outside the discrete transition model." }
-  ],
-  "vars": [
-    { "name": "status", "label": "Status", "type": "enum", "values": ["open", "closed"], "init": "open", "clauseId": "c1" },
-    { "name": "balance", "label": "Balance", "type": "int", "init": "initial_balance", "min": -100, "max": 100, "unit": "$", "clauseId": "c1" }
-  ],
-  "params": [
-    { "name": "initial_balance", "label": "Initial balance", "type": "int", "value": 60, "min": 20, "max": 100, "step": 20, "unit": "$", "clauseId": "c1" },
-    { "name": "daily_cap", "label": "Daily cap", "type": "int", "value": 40, "min": 10, "max": 60, "step": 10, "unit": "$", "clauseId": "c1" }
-  ],
-  "assumptions": [],
-  "actions": [
-    {
-      "id": "withdraw",
-      "label": "Withdraw daily cap",
-      "clauseId": "c2",
-      "guardExpr": "status == 'open' && balance >= daily_cap",
-      "effects": [{ "var": "balance", "expr": "balance - daily_cap" }]
-    },
-    {
-      "id": "close",
-      "label": "Close wallet",
-      "clauseId": "c2",
-      "guardExpr": "status == 'open'",
-      "effects": [{ "var": "status", "expr": "'closed'" }]
-    }
-  ],
-  "invariants": [
-    { "id": "non_negative", "name": "Balance stays non-negative", "kind": "state", "english": "Balance is never negative.", "clauseId": "c3", "expr": "balance >= 0" },
-    { "id": "withdraw_reduces", "name": "Withdrawal reduces balance", "kind": "step", "english": "Every withdrawal strictly reduces balance.", "clauseId": "c3", "expr": "action != 'withdraw' || next_balance < prev_balance" },
-    { "id": "closed_at_rest", "name": "Closed at rest", "kind": "terminal", "english": "When no actions remain, the wallet is closed.", "clauseId": "c3", "expr": "status == 'closed' && balance <= initial_balance" }
-  ]
-}
-\`\`\`
-`;
-
-const s = (description?: string, extra: Record<string, unknown> = {}) => ({ type: 'string', ...(description ? { description } : {}), ...extra });
-const en = (values: string[]) => s(undefined, { enum: values });
-const n = (description?: string) => ({ type: 'integer', ...(description ? { description } : {}) });
-const b = (description?: string) => ({ type: 'boolean', ...(description ? { description } : {}) });
-const arr = (items: Record<string, unknown>, description?: string) => ({ type: 'array', items, ...(description ? { description } : {}) });
-const obj = (properties: Record<string, unknown>, required?: string[], description?: string) => ({
-  type: 'object', ...(description ? { description } : {}), properties, ...(required ? { required } : {}),
-});
-
-const IR_INPUT_SCHEMA = obj({
-  id: s(), title: s('Specification title.'), domain: s(), summary: s(), depth: n('BFS depth bound (1..40, default 10).'),
-  diagram: obj({
-    entities: arr(obj({ id: s(), label: s(), vars: arr(s()) })),
-    edges: arr(obj({ actionId: s(), from: s(), to: s(), label: s(), kind: en(['flow', 'retry']) })),
-  }),
-  sourceClauses: arr(obj({ id: s(), text: s() }, ['id', 'text'])),
-  unsupportedClauses: arr(obj({ clauseId: s(), text: s(), reason: s() }, ['clauseId', 'text', 'reason'])),
-  vars: arr(obj({
-    name: s(), label: s(), type: en(['int', 'bool', 'enum']), init: { description: 'Initial value (int, bool, or enum string).' },
-    min: n(), max: n(), values: arr(s()), unit: s(), clauseId: s(),
-  }, ['name', 'type', 'init'])),
-  params: arr(obj({
-    name: s(), label: s(), type: en(['int', 'bool']), value: { description: 'Integer or boolean.' },
-    min: n(), max: n(), step: n(), unit: s(), clauseId: s(),
-  }, ['name', 'type', 'value'])),
-  assumptions: arr(obj({
-    id: s(), clauseId: s(), label: s(), question: s(), yesLabel: s(), noLabel: s(), defaultState: en(['unknown', 'yes', 'no']), lean: b(),
-  }, ['id', 'question'])),
-  actions: arr(obj({
-    id: s(), label: s(), clauseId: s(), description: s(), guardExpr: s(), effects: arr(obj({ var: s(), expr: s() }, ['var', 'expr'])),
-  }, ['id', 'guardExpr', 'effects'])),
-  invariants: arr(obj({
-    id: s(), name: s(), kind: en(['state', 'step', 'terminal']), english: s(), clauseId: s(), expr: s(),
-  }, ['id', 'kind', 'expr'])),
-}, ['title', 'vars', 'actions', 'invariants'], 'Claude Proof transition-system IR JSON.');
-
 const verifyOpts = {
   assumptions: { type: 'object', description: 'Assumption overrides (id -> "yes" | "no" | "unknown").' },
   params: { type: 'object', description: 'Parameter overrides (name -> int | bool).' },
   depth: n('Optional BFS depth bound (1..40).'),
 };
-const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({ name, description, ...(name === 'formalize_spec' ? {} : { annotations: { readOnlyHint: true, idempotentHint: true } }), ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}), inputSchema: obj(properties, required) });
+const MAX_SCENARIOS = 12;
+const scenarioSchema = obj({ label: s(), params: { type: 'object', additionalProperties: { type: ['integer', 'boolean'] } },
+  assumptions: { type: 'object', additionalProperties: en(['yes', 'no', 'unknown']) } }, ['label']);
+const source = { ir: IR_INPUT_SCHEMA, specId: s('Bundled ID or session handle returned by an earlier call.') };
+const tool = (name: string, description: string, required: string[], properties: Record<string, unknown>) => ({
+  name, description,
+  ...(name === 'formalize_spec' ? {} : { annotations: { readOnlyHint: true, idempotentHint: true } }),
+  ...(['verify_ir', 'formalize_spec', 'open_workbench'].includes(name) ? { _meta: uiMeta } : {}),
+  inputSchema: obj(properties, required, 'specId' in properties ? 'Supply exactly one of ir or specId.' : undefined),
+});
 
 export const MCP_TOOLS = [
   tool('verify_ir', 'Validate and model-check a Claude Proof IR JSON; set useZ3: true to reconcile with Z3 k-induction.',
-    ['ir'], { ir: IR_INPUT_SCHEMA, ...verifyOpts, useZ3: b('Run Z3 (--inductive) and reconcile verdicts.') }),
+    [], { ...source, ...verifyOpts, scenarios: arr(scenarioSchema, MAX_SCENARIOS), useZ3: b('Run Z3 (--inductive) and reconcile verdicts.') }),
   tool('gate_spec', 'Run structural, coverage, parameter-faithfulness, unused-param, and vacuity gates on an IR JSON.',
-    ['ir'], { ir: IR_INPUT_SCHEMA, sourceText: s('Optional English source text.'), ...verifyOpts }),
+    [], { ...source, sourceText: s('Optional English source text.'), ...verifyOpts }),
   tool('propose_fix', 'Deterministically search for the smallest verified rule edit that proves all invariants.',
-    ['ir'], { ir: IR_INPUT_SCHEMA, ...verifyOpts }),
-  tool('formalize_spec', 'Compile a plain-English spec into a validated IR (requires server ANTHROPIC_API_KEY).',
-    ['spec'], { spec: s(`Plain-English spec (max ${MAX_SPEC_CHARS} chars).`), maxRepairs: n('0..4, default 2.'), checkFaithfulness: b(), includeDiagram: b() }),
+    [], { ...source, ...verifyOpts }),
+  tool('formalize_spec', 'Compile English spec using the server API key, or supply authored ir to check it locally. Supply exactly one of spec or ir.',
+    [], { ir: IR_INPUT_SCHEMA, spec: s(`Plain-English spec (max ${MAX_SPEC_CHARS} chars).`), maxRepairs: n('0..4, default 2.'), checkFaithfulness: b(), includeDiagram: b() }),
   tool('generate_handoff', 'Generate SPEC.md, model_z3.py, full-file-locked test_model.py, sut_adapter.py, and SHA-256 contractDigest.',
-    ['ir'], { ir: IR_INPUT_SCHEMA, ...verifyOpts, omittedSentences: arr(s()) }),
+    [], { ...source, ...verifyOpts, omittedSentences: arr(s()) }),
   tool('verify_contract_digest', 'Cross-check SPEC.md and full-file-locked test_model.py against # CONTRACT_SHA256 and optional expectedDigest.',
     ['specMd', 'testModelPy'], { specMd: s(), testModelPy: s(), expectedDigest: s('Optional 16-hex or 64-hex pinned digest.') }),
-  tool('diff_specs', 'Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking.',
-    ['irA', 'irB'], { irA: IR_INPUT_SCHEMA, irB: IR_INPUT_SCHEMA, observableVars: arr(s()), ...verifyOpts }),
+  tool('diff_specs', 'Semantically diff two IR revisions over guards, observable state, and invariants via product-IR model checking. Supply irA or beforeSpecId, and irB or afterSpecId.',
+    [], { beforeSpecId: s(), afterSpecId: s(), irA: IR_INPUT_SCHEMA, irB: IR_INPUT_SCHEMA, observableVars: arr(s()), ...verifyOpts }),
   tool('must_reach', 'Check existential reachability of a boolean state predicate via !(expr) safety duality.',
-    ['ir', 'expr'], { ir: IR_INPUT_SCHEMA, expr: s('Boolean state expression.'), ...verifyOpts }),
+    ['expr'], { ...source, expr: s('Boolean state expression.'), ...verifyOpts }),
   tool('open_workbench', 'Open a check in the interactive workbench. Supply exactly one of specId or ir.', [], { specId: s(), ir: IR_INPUT_SCHEMA }),
-  tool('run_faithfulness_probes', 'Probe guard sensitivity, atomic folds and invariant mutation resistance.', ['ir'], { ir: IR_INPUT_SCHEMA }),
+  tool('run_faithfulness_probes', 'Probe guard sensitivity, atomic folds and invariant mutation resistance.', [], { ...source }),
+  tool('get_ir_guide', 'Read the complete IR authoring guide.', [], {}),
 ];
 
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
@@ -287,7 +173,7 @@ export function verifyContractDigest(specMd: string, testModelPy: string, expect
 
 interface RpcRequest { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: Record<string, unknown> }
 interface RpcResponse { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
-type Prepared = { ok: true; ir: IR; warnings: Diagnostic[]; opts: VerifyOptions };
+type Prepared = { ok: true; ir: IR; base: IR; warnings: Diagnostic[]; opts: VerifyOptions };
 
 function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 'ir', allowInvalid = false): Prepared | { ok: false; [k: string]: unknown } {
   if (!isPlain(args[field])) {
@@ -307,13 +193,18 @@ function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 
     const containerErrors = validateRawIRContainers(args[field]);
     if (containerErrors.length) return { ok: false, diagnostics: containerErrors };
   }
-  const raw = normalizeIR(args[field]), baseVal = validateIR(raw);
-  if (!baseVal.ok) return allowInvalid ? { ok: true, ir: raw as IR, warnings: baseVal.warnings, opts } : { ok: false, diagnostics: baseVal.errors };
-  const paramErrors = validateParamOverrides(raw as IR, opts.params);
+  const base = normalizeIR(args[field]) as IR, baseVal = validateIR(base);
+  if (!baseVal.ok) return allowInvalid ? { ok: true, ir: base, base, warnings: baseVal.warnings, opts } : { ok: false, diagnostics: baseVal.errors };
+  for (const [id, reading] of Object.entries(opts.assumptions ?? {})) {
+    if (!base.assumptions.some(a => a.id === id) || !['yes', 'no', 'unknown'].includes(reading)) {
+      return { ok: false, diagnostics: [{ path: 'assumptions', code: 'invalid_override', message: `Invalid assumption override for "${id}".` }] };
+    }
+  }
+  const paramErrors = validateParamOverrides(base, opts.params);
   if (paramErrors.length) return { ok: false, diagnostics: paramErrors };
-  const effective = applyConfig(raw as IR, opts), effVal = validateIR(effective);
+  const effective = applyConfig(base, opts), effVal = validateIR(effective);
   if (!effVal.ok && !allowInvalid) return { ok: false, diagnostics: effVal.errors };
-  return { ok: true, ir: effective, warnings: effVal.warnings, opts };
+  return { ok: true, ir: effective, base, warnings: effVal.warnings, opts };
 }
 
 export type RpcNotify = (notification: Record<string, unknown>) => void;
@@ -333,10 +224,75 @@ interface ToolContext {
   callModel?: ModelCall;
 }
 type Handler = (args: Args, ctx: ToolContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
-const withIr = (fn: (prep: Prepared, args: Args) => ReturnType<Handler>, allowInvalid = false): Handler => (args) => {
-  const prep = prepareIr(args, 'ir', allowInvalid);
-  return prep.ok ? fn(prep, args) : prep;
+const sessions = new Map<string, IR>();
+function remember(ir: IR) {
+  const canonical = JSON.stringify(ir, (_, value) => isPlain(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  const id = 'session_' + sha256Hex(canonical).slice(0, 12);
+  sessions.delete(id);
+  sessions.set(id, ir);
+  if (sessions.size > 64) sessions.delete(sessions.keys().next().value!);
+  return id;
+}
+
+async function resolveIr(args: Args, ctx: ToolContext, field: 'ir' | 'irA' | 'irB' = 'ir', allowInvalid = false) {
+  const key = field === 'ir' ? 'specId' : field === 'irA' ? 'beforeSpecId' : 'afterSpecId';
+  const id = args[key];
+  if (id === undefined) return prepareIr(args, field, allowInvalid);
+  if (args[field] !== undefined) return { ok: false as const, error: `Supply either ${key} or ${field}.` };
+  if (typeof id !== 'string' || !SPEC_ID_RE.test(id)) return { ok: false as const, error: 'Invalid specId.' };
+  let ir = sessions.get(id);
+  if (ir) {
+    sessions.delete(id);
+    sessions.set(id, ir);
+  } else {
+    ir = (await createSpecStore({ dir: ctx.specsDir ?? defaultSpecsDir }).list(id)).specs[0]?.ir;
+  }
+  return ir ? prepareIr({ ...args, [field]: ir }, field, allowInvalid) : { ok: false as const, error: 'Unknown specId.' };
+}
+
+const withIr = (fn: (prep: Prepared, args: Args) => ReturnType<Handler>, allowInvalid = false): Handler => async (args, ctx) => {
+  const prep = await resolveIr(args, ctx, 'ir', allowInvalid);
+  if (!prep.ok) return prep;
+  const specId = args.specId ?? remember(prep.base);
+  const out = await fn(prep, args);
+  return { ...out, specId, ...(isPlain(out.structuredContent) ? { structuredContent: { ...out.structuredContent, specId } } : {}) };
 };
+
+function shortestViolation(result: CheckedModel, id: string) {
+  return result.branches.reduce<CheckedModel['invariants'][number]['violation']>((best, branch) => {
+    const trace = branch.traces[id];
+    return trace && (!best || trace.steps.length < best.steps.length) ? trace : best;
+  }, null);
+}
+
+function brokenInvariants(result: CheckedModel) {
+  return result.invariants.flatMap(({ id, name }) => {
+    const trace = shortestViolation(result, id);
+    return trace ? [{ id, name, trace }] : [];
+  });
+}
+
+function deadActionWarnings(result: CheckedModel, blockingTargets: string[] = []) {
+  return result.actionStats.filter(a => !a.enabled && !blockingTargets.includes(`action:${a.id}`)).map(a => ({
+    code: 'dead_action_under_default_params', actionId: a.id,
+    message: `Action "${a.id}" never fired in the states explored under the current parameters.`,
+  }));
+}
+
+function checkScenarios(ir: IR, scenarios: unknown) {
+  if (!Array.isArray(scenarios) || scenarios.length > MAX_SCENARIOS) return { ok: false, error: 'Expected at most 12 scenarios.' };
+  const scenarioResults = [];
+  for (const item of scenarios) {
+    if (!isPlain(item) || typeof item.label !== 'string') return { ok: false, error: 'Each scenario needs a string label.' };
+    const prep = prepareIr({ ir, params: item.params, assumptions: item.assumptions });
+    if (!prep.ok) return { ...prep, label: item.label };
+    const result = verify(prep.ir);
+    if (!result.ok) return { ok: false, label: item.label, diagnostics: result.errors };
+    scenarioResults.push({ label: item.label, verdict: result.verdict, statesExplored: result.statesExplored, brokenInvariants: brokenInvariants(result) });
+  }
+  return { ok: true, scenarioResults };
+}
 
 const PHASE_MESSAGES: Record<string, string> = {
   formalize: 'formalize: compiling specification into IR',
@@ -376,30 +332,25 @@ function makeProgressReporter(
 }
 
 const TOOL_HANDLERS: Record<string, Handler> = {
-  async open_workbench(args, ctx) {
-    if ((args.specId !== undefined) === (args.ir !== undefined)) return { ok: false, error: 'Supply either specId or ir.' };
-    let ir = args.ir;
-    if (args.specId !== undefined) {
-      if (typeof args.specId !== 'string' || !SPEC_ID_RE.test(args.specId)) return { ok: false, error: 'Invalid specId.' };
-      ir = (await createSpecStore({ dir: ctx.specsDir ?? defaultSpecsDir }).list(args.specId)).specs[0]?.ir;
-      if (!ir) return { ok: false, error: 'Unknown specId.' };
-    }
-    const prep = prepareIr({ ir });
-    if (!prep.ok) return prep;
+  get_ir_guide: () => ({ ok: true, guide: IR_AUTHORING_GUIDE }),
+  open_workbench: withIr(prep => {
     const result = verify(prep.ir);
     return { ok: result.ok, verdict: result.ok ? result.verdict : null,
       openQuestions: prep.ir.assumptions.filter(a => a.defaultState === 'unknown').map(({ id, question }) => ({ id, question })),
       counterexamples: result.ok ? result.invariants.flatMap(v => v.violation ? [{ id: v.id, name: v.name, assumptions: v.violation.assign, actions: stepActionIds(v.violation.steps) }] : []) : [],
-      structuredContent: { ir: prep.ir, specId: args.specId ?? null, result } };
-  },
+      structuredContent: { ir: prep.ir, result } };
+  }),
   run_faithfulness_probes: withIr(({ ir }) => {
     const opts = { baseline: verify(ir), maxMs: Infinity };
     const { baseline, ms, ...guards } = findSensitiveGuards(ir, opts);
     const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, opts);
     const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, opts);
-    return { ok: guards.ok && folds.ok && specTeeth.ok, guards, folds, specTeeth };
+    return { ok: guards.ok && folds.ok && specTeeth.ok, guards, folds, specTeeth,
+      ...(specTeeth.truncated || specTeeth.inconclusive.length ? { note: 'Mutation coverage was limited by probe budgets, state bounds, or unexercised mutations. Settle open assumptions or reduce state bounds to tighten the check.' } : {}) };
   }),
   verify_ir: withIr(async (prep, args) => {
+    const batch = args.scenarios === undefined ? undefined : checkScenarios(prep.ir, args.scenarios);
+    if (batch && !batch.ok) return batch;
     const job = args.useZ3 === true ? await runZ3Async(prep.ir, { includeModelCheck: true }) : null;
     if (job && !job.modelCheck) return { ok: false, error: job.ok ? 'z3_error' : job.error, message: job.ok ? 'Missing verification result.' : job.message };
     const { result, issues, question: q } = job?.modelCheck ?? checkMcpModel(prep.ir);
@@ -407,7 +358,7 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     let verdict: string = result.verdict, counts = { ...result.counts };
     let invariants = result.invariants.map((v) => ({
       id: v.id, name: v.name, status: v.status as string, brokenIn: v.brokenIn, branches: v.branches, hinges: v.hinges,
-      shortestCounterexample: v.counterexample ? stepActionIds(v.counterexample.steps) : null,
+      shortestCounterexample: v.counterexample ? stepActionIds((shortestViolation(result, v.id) ?? v.counterexample).steps) : null,
     }));
     let reconciliation: Record<string, unknown> | undefined;
     let receipt: unknown = null;
@@ -431,8 +382,12 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     return {
       structuredContent: { ir: prep.ir, result, z3: receipt },
       ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
-      depth: result.depth, invariants, warnings: result.warnings, diagnostics: [...prep.warnings, ...issues],
+      depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
       question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
+      brokenInvariants: brokenInvariants(result),
+      ...(batch ? { scenarioResults: batch.scenarioResults } : {}),
+      ...(job?.ok && result.exhaustive && job.invariants.every(i => i.basis === 'exhaustive') && !Object.keys(job.inductive).length
+        ? { z3Note: 'Explicit state space was exhausted completely across all reachable states, so k-induction was unnecessary.' } : {}),
       ...(reconciliation ? { reconciliation } : {}),
     };
   }),
@@ -440,6 +395,8 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const gate = runGate(prep.ir, { sourceText: typeof args.sourceText === 'string' ? args.sourceText : undefined });
     return {
       ok: true, valid: gate.ok, clean: gate.clean, blockingCount: gate.diagnostics.filter((d) => d.blocking).length,
+      brokenInvariants: gate.result ? brokenInvariants(gate.result) : [],
+      warnings: gate.result ? deadActionWarnings(gate.result, gate.diagnostics.filter(d => d.blocking && d.code === 'dead_action').map(d => d.path)) : [],
       diagnostics: gate.diagnostics, verdict: gate.result?.ok ? gate.result.verdict : null,
     };
   }, true),
@@ -448,10 +405,14 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     return { ok: true, found, fix, alternatives, reason, tried, ms };
   }),
   async formalize_spec(args, ctx) {
+    if (args.ir !== undefined) {
+      if (args.spec !== undefined) return { ok: false, error: 'Supply either spec or ir.' };
+      return TOOL_HANDLERS.open_workbench(args, ctx);
+    }
     if (typeof args.spec !== 'string' || !args.spec.trim()) return { ok: false, error: 'invalid_spec', message: '"spec" must be a non-empty plain-English specification string.' };
     if (args.spec.length > MAX_SPEC_CHARS) return { ok: false, error: 'spec_too_long', message: `"spec" must be at most ${MAX_SPEC_CHARS} characters (got ${args.spec.length}).` };
     if (!ctx.callModel && !isLive()) return { ok: false, error: 'no_api_key', message: 'ANTHROPIC_API_KEY is not set in the server environment. Configure ANTHROPIC_API_KEY to use formalize_spec.' };
-    if (ctx.remote) return { ok: false, error: 'host_formalization', message: 'Author IR in Claude and follow claude-proof://guide/ir-authoring.' };
+    if (ctx.remote) return { ok: false, error: 'host_formalization', message: 'Call get_ir_guide or read claude-proof://guide/ir-authoring to author IR in Claude.' };
     const maxRepairs = typeof args.maxRepairs === 'number' && Number.isInteger(args.maxRepairs) ? Math.max(0, Math.min(4, args.maxRepairs)) : undefined;
     const checkFaithfulness = typeof args.checkFaithfulness === 'boolean' ? args.checkFaithfulness : true;
     const includeDiagram = typeof args.includeDiagram === 'boolean' ? args.includeDiagram : false;
@@ -459,9 +420,13 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const onProgress = ctx.notify && ctx.progressToken !== undefined
       ? makeProgressReporter(ctx.notify, ctx.progressToken, { maxRepairs: maxRepairs ?? 2, checkFaithfulness, includeDiagram, roundTrip: callModel === callClaude && isLive() })
       : undefined;
-    return formalizePipeline({
+    const output = await formalizePipeline({
       spec: args.spec, callModel, maxRepairs, checkFaithfulness, includeDiagram, onProgress,
     });
+    if (!output.ok || !output.ir) return output;
+    const { ir, ...summary } = output;
+    const specId = remember(normalizeIR(ir) as IR);
+    return { ...summary, specId, structuredContent: { ...output, specId } };
   },
   generate_handoff: withIr((prep, args) => {
     const omitted = strList(args.omittedSentences);
@@ -472,8 +437,8 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     if (typeof args.specMd !== 'string' || typeof args.testModelPy !== 'string') return { ok: false, error: 'Both "specMd" and "testModelPy" strings are required.' };
     return verifyContractDigest(args.specMd, args.testModelPy, typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
   },
-  diff_specs(args) {
-    const prepA = prepareIr(args, 'irA'), prepB = prepareIr(args, 'irB');
+  async diff_specs(args, ctx) {
+    const prepA = await resolveIr(args, ctx, 'irA'), prepB = await resolveIr(args, ctx, 'irB');
     if (!prepA.ok) return prepA;
     if (!prepB.ok) return prepB;
     const observableVars = strList(args.observableVars);
@@ -556,7 +521,7 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     if (req.method === 'initialize') {
       return {
         jsonrpc: '2.0', id,
-        result: { instructions: `Read ${GUIDE_URI} before authoring IR. Follow author IR → gate_spec → run_faithfulness_probes → verify_ir → open_workbench.`, protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
+        result: { instructions: `Call get_ir_guide first (or read ${GUIDE_URI}) before authoring IR. Follow author IR → gate_spec → run_faithfulness_probes → verify_ir → open_workbench.`, protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
       };
     }
     if (req.method === 'ping') return { jsonrpc: '2.0', id, result: {} };
@@ -579,7 +544,7 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     return { jsonrpc: '2.0', id, result: {
       ...(name === 'open_workbench' && out.ok ? { _meta: uiMeta } : {}),
       ...(payload ? { structuredContent: payload } : {}),
-      content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], isError: !out.ok,
+      content: [{ type: 'text', text: typeof out.guide === 'string' ? out.guide : JSON.stringify(out, null, 2) }], isError: !out.ok,
     } };
   } catch (err) {
     return rpcErr(id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);

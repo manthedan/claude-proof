@@ -37,7 +37,7 @@ test('MCP server handles initialize, notifications, tools/list, and unknown meth
   const tools = (list?.result as { tools: { name: string; description: string; inputSchema: { properties: Record<string, { properties?: Record<string, unknown>; description?: string }> } }[] }).tools;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach', 'open_workbench', 'run_faithfulness_probes'],
+    ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach', 'open_workbench', 'run_faithfulness_probes', 'get_ir_guide'],
   );
   for (const name of ['verify_ir', 'gate_spec', 'propose_fix', 'generate_handoff', 'must_reach']) {
     const tool = tools.find((t) => t.name === name)!;
@@ -925,7 +925,9 @@ test('MCP formalize_spec emits live notifications/progress frames across FSM pha
 
   const out = parseToolPayload(reply);
   assert.equal(out.ok, true, JSON.stringify(out));
-  assert.deepEqual((reply?.result as { structuredContent: { ir: IR } }).structuredContent.ir, out.ir);
+  assert.ok((reply?.result as { structuredContent: { ir: IR } }).structuredContent.ir.title);
+  assert.equal(out.ir, undefined);
+  assert.match(out.specId, /^session_[0-9a-f]{12}$/);
   assert.ok(notifications.length >= 7, `expected progress notifications, got ${notifications.length}`);
 
   let prevProgress = 0;
@@ -1026,11 +1028,91 @@ test('Workbench resources, UI tools and probe summaries are usable without model
       response.structuredContent.ir.assumptions.filter((a: { defaultState: string }) => a.defaultState === 'unknown').map((a: { id: string }) => a.id));
     assert.deepEqual(summary.counterexamples.map((v: { id: string }) => v.id),
       response.structuredContent.result.invariants.filter((v: { violation: unknown }) => v.violation).map((v: { id: string }) => v.id));
-    assert.equal(response.structuredContent.specId, args.specId ?? null);
+    assert.equal(response.structuredContent.specId, args.specId ?? summary.specId);
     assert.equal(response.structuredContent.result.ok, true);
   }
   const probes = async () => JSON.parse((await rpc('tools/call', { name: 'run_faithfulness_probes', arguments: { ir } })).content[0].text);
   const findings = await probes();
   assert.ok(Array.isArray(findings.guards.findings) && Array.isArray(findings.folds.findings) && Array.isArray(findings.specTeeth.invariants));
   assert.deepEqual(await probes(), findings);
+});
+
+test('MCP guide tool matches the authoring resource and advertises exact caps', async () => {
+  const rpc = async (method: string, params = {}) => (await handleRpc({ jsonrpc: '2.0', id: 1, method, params }))?.result as any;
+  const guide = (await rpc('tools/call', { name: 'get_ir_guide' })).content[0].text;
+  assert.equal(guide, (await rpc('resources/read', { uri: 'claude-proof://guide/ir-authoring' })).contents[0].text);
+  for (const rule of [/pre-action state simultaneously/i, /Params select/, /Assumptions represent/, /vars <= 16/, /actions <= 24/]) assert.match(guide, rule);
+  const { tools } = await rpc('tools/list');
+  assert.deepEqual(tools.find((t: any) => t.name === 'get_ir_guide').annotations, { readOnlyHint: true, idempotentHint: true });
+  const schema = tools.find((t: any) => t.name === 'verify_ir').inputSchema.properties.ir.properties;
+  assert.equal(schema.vars.maxItems, 16);
+  assert.equal(schema.actions.maxItems, 24);
+  assert.match((await rpc('initialize')).instructions, /Call get_ir_guide first/);
+});
+
+test('session handles preserve defaults and report the shortest violation across scenario worlds', async () => {
+  const ir = {
+    title: 'Bounded counter', vars: [{ name: 'n', type: 'int', min: 0, max: 2, init: 0 }],
+    params: [{ name: 'enabled', type: 'bool', value: false }],
+    assumptions: [{ id: 'slow', question: 'Advance by one?', lean: true }],
+    actions: [{ id: 'advance', guardExpr: 'enabled && n < 2', effects: [{ var: 'n', expr: 'slow ? n + 1 : 2' }] }],
+    invariants: [{ id: 'below_two', kind: 'state', expr: 'n < 2' }],
+  };
+  const call = async (name: string, args: object) => parseToolPayload(await handleRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+  }));
+  const { specId, warnings } = await call('gate_spec', { ir });
+  assert.match(specId, /^session_[0-9a-f]{12}$/);
+  assert.ok(warnings.some((w: any) => w.code === 'dead_action_under_default_params' && w.actionId === 'advance'));
+  for (const name of ['open_workbench', 'run_faithfulness_probes', 'generate_handoff']) {
+    const out = await call(name, { specId });
+    assert.equal(out.ok, true, name);
+    assert.equal(out.specId, specId);
+    assert.equal(out.ir, undefined);
+  }
+  const params = { enabled: true };
+  const checked = await call('verify_ir', { specId, scenarios: [
+    { label: 'default' }, { label: 'active', params }, { label: 'slow', params, assumptions: { slow: 'yes' } },
+  ] });
+  // n = 0 is closed, but unreachable n = 1..4 can lead to 5, defeating k <= 3.
+  const exhaustive = await call('verify_ir', { useZ3: true, ir: {
+    title: 'Unreachable chain', vars: [{ name: 'n', type: 'int', init: 0, min: 0, max: 5 }],
+    actions: [{ id: 'advance', guardExpr: 'n > 0 && n < 5', effects: [{ var: 'n', expr: 'n + 1' }] }],
+    invariants: [{ id: 'safe', kind: 'state', expr: 'n < 5' }],
+  } });
+  assert.deepEqual(exhaustive.reconciliation.inductive, {});
+  assert.match(exhaustive.z3Note, /exhausted completely.*k-induction was unnecessary/);
+  assert.ok(checked.warnings.some((w: any) => w.actionId === 'advance'));
+  assert.deepEqual(checked.scenarioResults.map((r: any) => [r.label, r.verdict]), [
+    ['default', 'proven'], ['active', 'broken'], ['slow', 'broken'],
+  ]);
+  assert.deepEqual(checked.scenarioResults[0].brokenInvariants, []);
+  const [failure] = checked.scenarioResults[1].brokenInvariants;
+  assert.equal(failure.id, 'below_two');
+  assert.deepEqual(failure.trace.steps.map((s: any) => [s.actionId, s.state.n, s.changed]), [[null, 0, []], ['advance', 2, ['n']]]);
+  assert.equal(checked.scenarioResults[2].brokenInvariants[0].trace.steps.length, 3);
+  for (const name of ['verify_ir', 'gate_spec']) {
+    const out = await call(name, { specId, params });
+    assert.deepEqual(out.brokenInvariants, [failure]);
+  }
+  assert.equal((await call('verify_ir', { specId, scenarios: Array(13).fill({ label: 'x' }) })).ok, false);
+  assert.equal((await call('verify_ir', { specId })).verdict, 'proven');
+});
+
+test('session handles canonicalize key order and evict the least recently used model', async () => {
+  const ir = { title: 'Cache entry', vars: [{ name: 'x', type: 'bool', init: false }],
+    actions: [{ id: 'toggle', effects: [{ var: 'x', expr: '!x' }] }],
+    invariants: [{ id: 'safe', expr: '!x' }] };
+  const open = async (args: object) => parseToolPayload(await handleRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'open_workbench', arguments: args },
+  }));
+  const first = (await open({ ir })).specId;
+  assert.match(first, /^session_[0-9a-f]{12}$/);
+  const second = (await open({ ir: { ...ir, title: 'Second' } })).specId;
+  for (let i = 0; i < 62; i++) await open({ ir: { ...ir, title: String(i) } });
+  assert.equal((await open({ specId: first })).ok, true);
+  await open({ ir: { ...ir, title: 'Last' } });
+  assert.equal((await open({ specId: second })).error, 'Unknown specId.');
+  assert.equal((await open({ specId: first })).ok, true);
+  assert.equal((await open({ ir: Object.fromEntries(Object.entries(ir).reverse()) })).specId, first);
 });

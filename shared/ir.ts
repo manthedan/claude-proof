@@ -7,7 +7,7 @@ export const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
 export const MAX_BRANCH_ASSUMPTIONS = 6;
 export const DEFAULT_DEPTH = 10;
 export const DIAGRAM_MAX_EDGES = 48;
-const DIAGRAM_MAX_ENTITIES = 12;
+export const DIAGRAM_MAX_ENTITIES = 12;
 export const LIMITS = Object.freeze({
   vars: 16, params: 16, assumptions: 10, actions: 24, invariants: 20,
   clauses: 60, effects: 16, enumValues: 16, depthMin: 1, depthMax: 40, intSpan: 1_000_000,

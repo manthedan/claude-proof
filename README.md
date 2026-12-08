@@ -56,7 +56,7 @@ The key is read from the server's environment only. The browser has no field for
 
 ## Claude Code MCP integration
 
-Claude Proof ships a zero-dependency stdio JSON-RPC 2.0 MCP server (`npm run mcp`, configured in root `.mcp.json`) exposing eight tools: `verify_ir` (with optional `useZ3: true` reconciling JS BFS + Z3 `k`-induction), `gate_spec`, `propose_fix`, `formalize_spec`, `generate_handoff`, `verify_contract_digest`, `diff_specs` (product-IR semantic diff over guards, observable state, and invariants), and `must_reach` (existential reachability via `!(expr)` duality). Root `.mcp.json` wires it automatically for Claude Code:
+Claude Proof ships a zero-dependency stdio JSON-RPC 2.0 MCP server (`npm run mcp`, configured in root `.mcp.json`) exposing eleven tools, including `get_ir_guide`, `run_faithfulness_probes`, `open_workbench`, `verify_ir` (with optional `useZ3: true` reconciling JS BFS + Z3 `k`-induction), `gate_spec`, `propose_fix`, `formalize_spec`, `generate_handoff`, `verify_contract_digest`, `diff_specs` (product-IR semantic diff over guards, observable state, and invariants), and `must_reach` (existential reachability via `!(expr)` duality). Call `get_ir_guide` before authoring IR. Send the model to `gate_spec` once and reuse its `specId` for verification, probes, and handoff. Pass up to 12 labeled `scenarios` to `verify_ir` to compare parameter and assumption settings. Root `.mcp.json` wires it automatically for Claude Code:
 
 ```json
 {
