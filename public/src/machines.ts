@@ -72,14 +72,17 @@ type CanvasEvent = Events<{
   SET_STEP: { step: number; maxStep: number }; PLAY_START: { maxStep: number }; PLAY_TICK: { maxStep: number }; PLAY_STOP: object;
   SET_MODE: { mode: string; hasDiagram?: boolean }; SHOW_BRANCHES: { step: number; maxStep: number }; SET_DOCK_TAB: { tab: string };
 }>;
+type ShellState = { view: string; drawer: boolean; editing: string | null };
+type ShellEvent = Events<{ NEW_CHECK: { editing?: string | null }; OPEN_SPEC: object; TOGGLE_DRAWER: object; CLOSE_DRAWER: object }>;
 type PageState = { page: string; menu: string | null; sheet: boolean; adding: boolean };
 type PageEvent = Events<{ GO: { page: string }; TOGGLE_MENU: { menu: string }; CLOSE_MENU: object; OPEN_SHEET: object; CLOSE_SHEET: object; SET_ADDING: { open: boolean }; LOAD_SPEC: object }>;
 
 export const CANVAS_MODES = Object.freeze(['map', 'trace', 'all']);
 export const DOCK_TABS = Object.freeze(['diff', 'walk']);
-export const OVERLAY_KINDS = Object.freeze(['closed', 'handoff', 'compare', 'composer']);
+export const OVERLAY_KINDS = Object.freeze(['closed', 'handoff', 'compare']);
+export const SHELL_VIEWS = Object.freeze(['compose', 'spec']);
 export const PAGES = ['spec', 'diagram', 'audit'];
-const MENUS = ['specs', 'more'];
+const MENUS = ['more'];
 const eff = <S>(state: S, ...types: string[]) => ({ state, effects: types.map((type) => ({ type })) });
 const clampStep = (step: number, maxStep: number) => Math.max(0, Math.min(maxStep, step));
 const isStale = (m: { status: string; sig: string | null } | null | undefined, currentSig: string) => m?.status === 'ready' && m.sig !== currentSig;
@@ -261,11 +264,26 @@ export const overlayMachine = defineMachine<
   initial: () => ({ kind: 'closed', handoffTab: 'SPEC.md', handoffView: 'rendered' }),
   transitions: { closed: { CLOSE: () => null } },
   onAny: {
-    OPEN: (s, { name }) => (!['handoff', 'compare', 'composer'].includes(name) ? null : eff({ ...s, kind: name },
-      ...(s.kind === 'composer' && name !== 'composer' ? ['cancelFormalizeIfBusy'] : []), ...(name === 'composer' ? ['clearComposerError'] : []))),
-    CLOSE: (s) => eff({ ...s, kind: 'closed' }, ...(s.kind === 'composer' ? ['cancelFormalizeIfBusy'] : [])),
+    OPEN: (s, { name }) => (name === 'closed' || !OVERLAY_KINDS.includes(name) || name === s.kind ? null : { ...s, kind: name }),
+    CLOSE: (s) => ({ ...s, kind: 'closed' }),
     SET_HANDOFF_TAB: (s, { tab }) => (typeof tab !== 'string' || !tab || tab === s.handoffTab ? null : { ...s, handoffTab: tab }),
     SET_HANDOFF_VIEW: (s, { view }) => ((view !== 'rendered' && view !== 'markdown') || view === s.handoffView ? null : { ...s, handoffView: view }),
+  },
+});
+
+// Workspace shell: the full-page `+ New check` composer or an open spec, plus the narrow-screen sidebar drawer.
+export const shellMachine = defineMachine<ShellState, ShellEvent, void, Effect>({
+  id: 'shell', stateKey: 'view', states: SHELL_VIEWS, events: ['NEW_CHECK', 'OPEN_SPEC', 'TOGGLE_DRAWER', 'CLOSE_DRAWER'],
+  initial: () => ({ view: 'compose', drawer: false, editing: null }),
+  transitions: {
+    compose: { OPEN_SPEC: () => eff({ view: 'spec', drawer: false, editing: null }, 'cancelFormalizeIfBusy') },
+    spec: { OPEN_SPEC: (s) => (s.drawer ? { ...s, drawer: false } : null) },
+  },
+  onAny: {
+    NEW_CHECK: (s, { editing = null }) => (s.view === 'compose' && !s.drawer && s.editing === editing ? null
+      : eff({ view: 'compose', drawer: false, editing }, 'clearComposerError')),
+    TOGGLE_DRAWER: (s) => ({ ...s, drawer: !s.drawer }),
+    CLOSE_DRAWER: (s) => (s.drawer ? { ...s, drawer: false } : null),
   },
 });
 
@@ -345,5 +363,5 @@ export const pageMachine = defineMachine<PageState, PageEvent>({
 
 export const FRONTEND_MACHINES = Object.freeze({
   serverStatus: serverStatusMachine, fix: fixMachine, backtranslate: backtranslateMachine,
-  compare: compareMachine, composer: composerMachine, z3: z3Machine, overlay: overlayMachine, canvas: canvasMachine, page: pageMachine,
+  compare: compareMachine, composer: composerMachine, z3: z3Machine, overlay: overlayMachine, shell: shellMachine, canvas: canvasMachine, page: pageMachine,
 });

@@ -23,7 +23,9 @@ const { S, activeResult, activeIR, loadSpec, loadIRJson } = await import('../pub
 const { blame, blameStep } = await import('../public/src/blame.ts');
 const { verdictWord, previewContext, auditSummary } = await import('../public/src/words.ts');
 const { readSpecFile } = await import('../public/src/upload.ts');
-const { remaining, nextStep, formalizeGapSummary } = await import('../public/src/overlays.ts');
+const { remaining, nextStep } = await import('../public/src/overlays.ts');
+const { formalizeGapSummary, phaseText } = await import('../public/src/view-compose.ts');
+const { statusOf, specFromHash, hashForSpec } = await import('../public/src/shell.ts');
 const { passLabel } = await import('../public/src/view-audit.ts');
 const { getPreset } = await import('../shared/presets/index.ts');
 const { normalizeIR, renderClause, hasTrailingUnit } = await import('../shared/ir.ts');
@@ -233,4 +235,31 @@ test('hasTrailingUnit & renderClause deduplicate trailing parameter unit words (
   assert.equal(renderClause(ir, 'Deliver up to {max_notices} times.'), 'Deliver up to 2 times.');
   assert.equal(renderClause(ir, 'Cure within {cure_days}.'), 'Cure within 3 days.');
   assert.equal(renderClause(ir, 'Order costs {price}.'), 'Order costs $100.');
+});
+
+test('status dots: red for broken or disagreeing, amber for undecided or partly checked, green only when every guarantee holds', () => {
+  const broken = checked(getPreset('payments'));
+  assert.deepEqual(statusOf(broken), { tone: 'bad', label: `${broken.counts.broken} broken` });
+  assert.deepEqual(statusOf(null), { tone: 'none', label: 'Not checked yet' });
+  assert.deepEqual(statusOf({ ok: false, errors: [] } as never), { tone: 'bad', label: 'Needs attention' });
+  assert.deepEqual(statusOf(broken, 'ambiguous'), { tone: 'warn', label: 'Open question' });
+  assert.deepEqual(statusOf(broken, 'bounded'), { tone: 'warn', label: 'Partly checked' });
+  assert.deepEqual(statusOf(broken, 'incomplete'), { tone: 'warn', label: 'Partly checked' });
+  assert.deepEqual(statusOf(broken, 'disagreement'), { tone: 'bad', label: 'Checks disagree' });
+  assert.deepEqual(statusOf(broken, 'proven'), { tone: 'ok', label: 'All hold' });
+  // A bounded result is never shown as green on its own.
+  const bounded = { ...broken, verdict: 'bounded', exhaustive: false, counts: { ...broken.counts, broken: 0, ambiguous: 0, bounded: 1 }, invariants: broken.invariants.slice(0, 1).map((v) => ({ ...v, status: 'bounded' })) };
+  assert.equal(statusOf(bounded as never).tone, 'warn');
+});
+
+test('deep links and drafting phases: #spec=<id> round-trips, and each streamed phase has a plain label', () => {
+  assert.equal(hashForSpec('payments'), '#spec=payments');
+  assert.equal(hashForSpec(null), '');
+  assert.equal(specFromHash('#spec=payments'), 'payments');
+  assert.equal(specFromHash(hashForSpec('custom_a b')), 'custom_a b');
+  for (const bad of ['', '#', '#spec=', '#other=1', '#spec=%E0%A4%A', 'spec=payments']) assert.equal(specFromHash(bad), null, bad);
+  assert.deepEqual(['formalize', 'abstain', 'faithfulness_probe', 'faithfulness_audit'].map((p) => phaseText(p)),
+    ['Compiling rules', 'Checking coverage', 'Testing unstated assumptions', 'Auditing translation']);
+  assert.equal(phaseText('repair', 2), 'Refining rules (pass 2)');
+  assert.equal(phaseText('something_new'), 'Checking rules');
 });

@@ -2,7 +2,7 @@ export { CANVAS_MODES, isBackStale, isCompareStale, isZ3Current } from './machin
 export { uniqueId, mergeCatalog } from './storage.ts';
 export type { EffectiveVerdict } from './verdict.ts';
 import {
-  canvasMachine, overlayMachine, pageMachine, composerMachine, serverStatusMachine, fixMachine,
+  canvasMachine, overlayMachine, pageMachine, shellMachine, composerMachine, serverStatusMachine, fixMachine,
   backtranslateMachine, compareMachine, z3Machine, isZ3Current, normalizeServerStatus, effectiveCanvasMode,
 } from './machines.ts';
 import {
@@ -12,15 +12,16 @@ import {
 import { receiptHasDisagreement, resolveInvStatus, resolveEffectiveVerdict, type EffectiveVerdict } from './verdict.ts';
 import type { IR, Reading, CheckedModel, Provenance, CheckResult, InvariantDef, InvariantVerdict, Diagnostic } from '../shared/types.ts';
 import { PRESETS } from '../shared/presets/index.ts';
-import { findDistinguishingQuestion, replay, verify, proposeFix, applyEdits, describeEdit, isProvenSound } from '../shared/solver.ts';
-import { LIMITS, renderClause, cloneIR, normalizeIR, validateIR, formatValue } from '../shared/ir.ts';
-import { post, postStream, getStatus, getSpecs } from './api.ts';
+import { findDistinguishingQuestion, replay, verify, proposeFix, applyEdits, isProvenSound } from '../shared/solver.ts';
+import { LIMITS, renderClause, cloneIR, normalizeIR, validateIR } from '../shared/ir.ts';
+import { post, postStream, getStatus, getSpecs, reqSlot } from './api.ts';
+import { statusOf, storedResult, listSpecs } from './shell.ts';
+import { notesAfterFix, type RevisionNote } from './notes.ts';
 import { runGate, uncoveredSentences } from '../shared/gate.ts';
 
-let canvasState = canvasMachine.initial(), overlayState = overlayMachine.initial(), pageState = pageMachine.initial();
+let canvasState = canvasMachine.initial(), overlayState = overlayMachine.initial(), pageState = pageMachine.initial(), shellState = shellMachine.initial();
 let searchTimer: ReturnType<typeof setTimeout> | null = null, playTimer: ReturnType<typeof setInterval> | null = null, z3Timer: ReturnType<typeof setTimeout> | null = null;
 
-interface RevisionNote { kind: 'amended' | 'clarified'; clauseId: string; text: string; param?: string; assumptionId?: string; from?: string; to?: string; formal?: boolean }
 type Snapshot = { label: string; mergeKey: string | null; ir: IR; notes: RevisionNote[] };
 type Receipt = { assumptionId: string; label: string; clauseId: string; value: Reading; via: string; text: string; before: CheckedModel['counts']; after: CheckedModel['counts']; ms: number; states: number };
 type Repair = NonNullable<ReturnType<typeof fixMachine.initial>['fix']>;
@@ -41,6 +42,7 @@ export const S = {
   back: backtranslateMachine.initial(), compare: compareMachine.initial(), composer: composerMachine.initial(), z3: z3Machine.initial(),
   overlay: null as string | null, handoffTab: overlayState.handoffTab, handoffView: overlayState.handoffView,
   page: pageState.page, menu: pageState.menu, sheet: pageState.sheet, adding: pageState.adding,
+  shell: shellState.view, drawer: shellState.drawer, editing: shellState.editing,
 };
 
 const requireState = <T>(v: T | null | undefined, msg: string): T => {
@@ -60,40 +62,14 @@ export const configSig = (ir: IR) => JSON.stringify([ir.params.map((p) => p.valu
 export const backSig = (ir: IR = activeIR(), specId = S.specId) => `${specId ?? ''}|${configSig(ir)}`;
 export const specText = (ir: IR) => ir.sourceClauses.map((c) => renderClause(ir, c.text)).join('\n');
 export const openAssumptions = () => activeIR().assumptions.filter((a) => a.defaultState === 'unknown');
-export const allSpecs = () => [
-  ...S.catalog.map((p) => ({ id: p.id, title: p.title, domain: p.domain, tagline: p.ir.tagline, origin: p.id.startsWith('custom_') ? 'saved' : 'preset' })),
-  ...S.custom.map((c) => ({ id: c.id, title: c.title, tagline: 'Your spec', group: 'custom', origin: 'custom' })),
-];
+export const allSpecs = () => listSpecs(S.custom, S.catalog);
 
-function reqSlot(extra?: () => void) {
-  let id = 0, ctrl: AbortController | null = null;
-  return {
-    get id() { return id; },
-    set id(v: number) { id = v; },
-    attach(c: AbortController) { ctrl = c; },
-    release(c: AbortController) { if (ctrl === c) ctrl = null; },
-    abort() {
-      id++;
-      extra?.();
-      ctrl?.abort();
-      ctrl = null;
-    },
-    async post(url: string, body: unknown, scope = 'all') {
-      const c = (ctrl = new AbortController());
-      emit(scope);
-      const res = await post(url, body, { signal: c.signal });
-      if (ctrl === c) ctrl = null;
-      return { res, controller: c };
-    },
-  };
-}
-
-const backSlot = reqSlot(), plainSlot = reqSlot(), formalizeSlot = reqSlot();
-const z3Slot = reqSlot(() => {
+const backSlot = reqSlot(emit), plainSlot = reqSlot(emit), formalizeSlot = reqSlot(emit);
+const z3Slot = reqSlot(emit, () => {
   if (z3Timer) clearTimeout(z3Timer);
   z3Timer = null;
 });
-const fixSlot = reqSlot(() => {
+const fixSlot = reqSlot(emit, () => {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = null;
 });
@@ -150,6 +126,10 @@ const dZ3 = dispatcher(z3Machine, () => S.z3, (st) => { S.z3 = st; });
 const dOverlay = dispatcher(overlayMachine, () => overlayState, (st) => {
   overlayState = st;
   Object.assign(S, { overlay: st.kind === 'closed' ? null : st.kind, handoffTab: st.handoffTab, handoffView: st.handoffView });
+});
+const dShell = dispatcher(shellMachine, () => shellState, (st) => {
+  shellState = st;
+  Object.assign(S, { shell: st.view, drawer: st.drawer, editing: st.editing });
 });
 const dPage = dispatcher(pageMachine, () => pageState, (st) => {
   pageState = st;
@@ -215,6 +195,7 @@ export function loadSpec(id: string | null) {
     base: cloneIR(source), ir: cloneIR(source), notes: [], undo: [], receipt: null, sel: null, focus: null,
   });
   dPage({ type: 'LOAD_SPEC' });
+  dShell({ type: 'OPEN_SPEC' });
   dCanvas({ type: 'LOAD_SPEC', hasDiagram: Boolean(activeIR().diagram) });
   commitWithBack(pendingFetchBack);
 }
@@ -257,8 +238,13 @@ const assignWorkspaceId = (ir: { id: string }) =>
 export function removeCustom(id: string) {
   S.custom = S.custom.filter((c) => c.id !== id);
   persistCustom();
-  if (S.specId === id) loadSpec(S.catalog[0].id);
-  else emit();
+  if (S.specId === id) {
+    runEffects(['abortFix', 'abortBack', 'abortPlain', 'abortZ3', 'stopPlayTimer'].map((type) => ({ type })));
+    Object.assign(S, { specId: null, ir: null, base: null, result: null, question: null, run: null, provenance: null, compiled: null, notes: [], undo: [] });
+    dOverlay({ type: 'CLOSE' });
+    dShell({ type: 'NEW_CHECK' });
+  }
+  emit();
 }
 
 export function setParam(name: string, value: number | boolean, { merge = null }: { merge?: string | null } = {}) {
@@ -359,19 +345,7 @@ export function applyFix(fix: Repair) {
   if (!S.result?.ok) return;
   const before = { ...S.result.counts };
   snapshot(`apply fix “${fix.label}”`);
-  for (const e of fix.edits) {
-    const c = describeEdit(activeIR(), e);
-    if (!c) continue;
-    if (e.kind === 'assumption') {
-      S.notes = S.notes.filter((n) => n.assumptionId !== e.id);
-      S.notes.push({ kind: 'clarified', clauseId: c.clauseId, assumptionId: e.id, text: c.english.replace(/^Clarify:\s*/, '') });
-    } else if (e.kind === 'param') {
-      const p = activeIR().params.find((x) => x.name === e.name);
-      if (!p) continue;
-      S.notes = S.notes.filter((n) => n.param !== e.name);
-      S.notes.push({ kind: 'amended', clauseId: c.clauseId, param: e.name, text: p.label, from: formatValue(p.value, p.unit), to: formatValue(e.value, p.unit) });
-    } else S.notes.push({ kind: 'amended', clauseId: c.clauseId, text: c.english, from: c.from, to: c.to, formal: true });
-  }
+  S.notes = notesAfterFix(activeIR(), S.notes, fix.edits);
   S.ir = applyEdits(activeIR(), fix.edits);
   dCanvas({ type: 'BACK_TO_TRACE' });
   finishMutation({
@@ -465,14 +439,14 @@ export async function askPlain() {
     : { type: 'ASK_ERROR', reqId, sig, currentSig, error: res.message }).changed, 'overlay');
 }
 
-export const setComposerMode = (mode: string) => emitIf(dComposer({ type: 'SET_MODE', mode }).changed, 'overlay');
-export const setComposerText = (text: string, { emitChange = false } = {}) => emitIf(dComposer({ type: 'SET_TEXT', text }).changed && emitChange, 'overlay');
-export const setComposerJson = (json: string, { emitChange = false } = {}) => emitIf(dComposer({ type: 'SET_JSON', json }).changed && emitChange, 'overlay');
-export const prefillComposer = (patch: { mode?: string; text?: string; json?: string }) => emitIf(dComposer({ type: 'PREFILL', ...patch }).changed, 'overlay');
-export const cancelFormalize = () => emitIf(dComposer({ type: 'CANCEL_FORMALIZE' }).changed, 'overlay');
+export const setComposerMode = (mode: string) => emitIf(dComposer({ type: 'SET_MODE', mode }).changed, 'compose');
+export const setComposerText = (text: string) => void dComposer({ type: 'SET_TEXT', text });
+export const setComposerJson = (json: string) => void dComposer({ type: 'SET_JSON', json });
+export const prefillComposer = (patch: { mode?: string; text?: string; json?: string }) => emitIf(dComposer({ type: 'PREFILL', ...patch }).changed, 'compose');
+export const cancelFormalize = () => emitIf(dComposer({ type: 'CANCEL_FORMALIZE' }).changed, 'compose');
 export function applyComposerUpload({ text = null, error = null }: { text?: string | null; error?: string | null }) {
   dComposer(error ? { type: 'UPLOAD_ERROR', error } : { type: 'UPLOAD_OK', text: text ?? '' });
-  emit('overlay');
+  emit('compose');
 }
 
 type LoadedFormalize = { id: string; record: WorkspaceRecord; onServer: boolean };
@@ -506,7 +480,7 @@ async function commitFormalized(d: Record<string, unknown>, spec: string, reqId:
   const ir = normalizeIR(d.ir), gate = runGate(ir, { sourceText: spec });
   if (!gate.ok) {
     dComposer({ type: 'FAIL_FORMALIZE', reqId, error: 'The server returned a model that does not pass the local gate. Nothing was loaded.', diagnostics: gate.diagnostics, log: null });
-    emit('overlay');
+    emit('compose');
     return null;
   }
   const id = assignWorkspaceId(ir);
@@ -529,7 +503,6 @@ async function commitFormalized(d: Record<string, unknown>, spec: string, reqId:
     persistCustom();
   }
   dComposer({ type: 'COMPLETE_FORMALIZE', reqId });
-  dOverlay({ type: 'CLOSE' });
   loadSpec(id);
   return { id, record: stored, onServer };
 }
@@ -540,7 +513,7 @@ export async function formalize(text: string) {
   formalizeSlot.id = reqId;
   const controller = new AbortController();
   formalizeSlot.attach(controller);
-  emit('overlay');
+  emit('compose');
 
   let loaded: LoadedFormalize | null = null;
   let commitTask: Promise<void> | null = null, tailTask: Promise<void> = Promise.resolve();
@@ -556,7 +529,7 @@ export async function formalize(text: string) {
           blocking: Number(ev.blocking ?? 0), ms: Number(ev.ms ?? 0),
           ...(typeof ev.detail === 'string' ? { detail: ev.detail } : {}),
         });
-        emit('overlay');
+        emit('compose');
       } else if (event === 'ir_ready' && ev.ok === true) {
         if (reqId !== formalizeSlot.id || loaded) return;
         commitTask = (async () => { loaded = await commitFormalized(ev, spec, reqId, controller, { deferDiskSave: true }); })();
@@ -601,14 +574,14 @@ export async function formalize(text: string) {
     return;
   }
   dComposer({ type: 'FAIL_FORMALIZE', reqId, error: res.aborted ? null : res.message, diagnostics: res.data?.diagnostics ?? null, log: res.data?.repairLog ?? null });
-  emit('overlay');
+  emit('compose');
 }
 
 export function loadIRJson(text: string) {
   if (S.composer.busy) return;
   const fail = (error: string, diagnostics: Diagnostic[] | null = null) => {
     dComposer({ type: 'LOAD_JSON_ERROR', error, diagnostics });
-    emit('overlay');
+    emit('compose');
   };
   let raw;
   try { raw = JSON.parse(text); } catch (e) { return fail(`Not valid JSON: ${e instanceof Error ? e.message : String(e)}`); }
@@ -619,7 +592,6 @@ export function loadIRJson(text: string) {
   S.custom.push({ id, title: ir.title, ir: ir as IR, sourceText: specText(ir as IR), meta: { via: 'json', diagnostics: gate.diagnostics } });
   persistCustom();
   dComposer({ type: 'LOAD_JSON_OK' });
-  dOverlay({ type: 'CLOSE' });
   loadSpec(id);
 }
 
@@ -700,9 +672,27 @@ function restoreSelectedTrace() {
 }
 export function editRules() {
   const ir = activeIR();
-  prefillComposer({ mode: 'english', text: ir.sourceClauses.map((c) => renderClause(ir, c.text).trim()).filter(Boolean).join('\n') });
-  openOverlay('composer');
+  dOverlay({ type: 'CLOSE' });
+  dPage({ type: 'LOAD_SPEC' });
+  dShell({ type: 'NEW_CHECK', editing: S.specId });
+  dComposer({ type: 'PREFILL', mode: 'english', text: ir.sourceClauses.map((c) => renderClause(ir, c.text).trim()).filter(Boolean).join('\n') });
+  emit();
 }
+function leaveEdit(ev: Parameters<typeof dShell>[0]) {
+  const wasEditing = S.editing !== null, { changed } = dShell(ev);
+  if (wasEditing) dComposer({ type: 'PREFILL', text: '' });
+  return changed || wasEditing;
+}
+export function newCheck() {
+  dOverlay({ type: 'CLOSE' });
+  dPage({ type: 'LOAD_SPEC' });
+  emitIf(leaveEdit({ type: 'NEW_CHECK' }));
+}
+export const backToSpec = () => { if (S.ir && S.shell === 'compose') emitIf(leaveEdit({ type: 'OPEN_SPEC' })); };
+export const toggleDrawer = () => emitIf(dShell({ type: 'TOGGLE_DRAWER' }).changed, 'shell');
+export const closeDrawer = () => emitIf(dShell({ type: 'CLOSE_DRAWER' }).changed, 'shell');
+export const specStatus = (sp: { id: string; ir: IR }) =>
+  (sp.id === S.specId && S.ir ? statusOf(S.result, effectiveVerdict()) : statusOf(storedResult(sp.ir)));
 export function jumpToClause(clauseId: string) {
   S.sel = clauseId;
   dOverlay({ type: 'CLOSE' });
@@ -726,6 +716,7 @@ export function setAdding(open: boolean) {
   emit();
 }
 export function openOverlay(name: string) {
+  if (S.shell !== 'spec' || !S.ir) return;
   dPage({ type: 'CLOSE_MENU' });
   dPage({ type: 'CLOSE_SHEET' });
   emitIf(dOverlay({ type: 'OPEN', name }).changed || S.overlay === name, 'overlay');
@@ -734,11 +725,15 @@ export const closeOverlay = () => emitIf(dOverlay({ type: 'CLOSE' }).changed, 'o
 export const setHandoffTab = (tab: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_TAB', tab }).changed, 'overlay');
 export const setHandoffView = (view: string) => emitIf(dOverlay({ type: 'SET_HANDOFF_VIEW', view }).changed, 'overlay');
 
-export async function init(demoToken: string | null = null) {
+export async function init(demoToken: string | null = null, startSpec: string | null = null) {
   const { specs, writable } = await getSpecs();
   S.specsWritable = writable === true;
   S.catalog = mergeCatalog(S.catalog, specs);
   restoreCustom();
-  loadSpec(S.catalog[0].id);
+  if (startSpec && [...S.catalog, ...S.custom].some((r) => r.id === startSpec)) loadSpec(startSpec);
+  else {
+    dShell({ type: 'NEW_CHECK' });
+    emit();
+  }
   refreshStatus(demoToken);
 }

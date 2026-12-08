@@ -1,19 +1,22 @@
-// Entry point: wires state changes, resize, pointer, and keyboard shortcuts to views.
+// Entry point: wires state changes, the #spec deep link, resize, pointer, and keyboard shortcuts to views.
 import { requiredElement, toast } from './dom.ts';
-import { S, subscribe, init, closeOverlay, closeMenu, closeSheet, stepBy, effectiveVerdict } from './state.ts';
-import { renderTop, syncPages } from './view-top.ts';
+import { S, subscribe, init, allSpecs, loadSpec, newCheck, closeOverlay, closeMenu, closeSheet, closeDrawer, stepBy, effectiveVerdict } from './state.ts';
+import { renderTop, syncPages, shownPage as visible } from './view-top.ts';
+import { renderSidebar } from './view-sidebar.ts';
+import { renderCompose } from './view-compose.ts';
 import { renderSpec, syncDoc } from './view-spec.ts';
 import { renderCanvas, renderDockPanel } from './view-canvas.ts';
 import { renderEvidence } from './view-checks.ts';
 import { renderAudit } from './view-audit.ts';
 import { renderOverlay } from './overlays.ts';
+import { hashForSpec, specFromHash } from './shell.ts';
 
-const visible = () => (S.overlay === 'handoff' ? 'handoff' : S.page);
 let shown: string | null = null;
 
 function renderPage() {
   const page = visible();
-  if (page === 'spec') {
+  if (page === 'compose') renderCompose();
+  else if (page === 'spec') {
     renderSpec();
     renderEvidence();
   } else if (page === 'diagram') renderCanvas();
@@ -27,8 +30,27 @@ function showPage() {
   shown = next;
 }
 
+/** Keep the address bar on `#spec=<id>` for an open check and bare for + New check, without adding history entries. */
+function syncHash() {
+  const want = hashForSpec(S.shell === 'spec' ? S.specId : null);
+  if (window.location.hash !== want && !(want === '' && !window.location.hash)) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${want}`);
+  }
+}
+
 subscribe((scope: string) => {
-  if (!S.ir) return;
+  if (scope === 'compose') return void (visible() === 'compose' && renderCompose());
+  if (scope === 'shell') {
+    renderTop();
+    return renderSidebar();
+  }
+  if (scope === 'notice') {
+    if (S.storage.message) toast(S.storage.message, 8000);
+    if (S.ir && visible() === 'spec') renderSpec();
+    return;
+  }
+  const composing = S.shell === 'compose';
+  if (!S.ir && !composing) return;
   if (scope === 'canvas') {
     if (visible() === 'spec') {
       renderEvidence();
@@ -38,15 +60,12 @@ subscribe((scope: string) => {
   }
   if (scope === 'dock') return void (visible() === 'diagram' && renderDockPanel());
   if (scope === 'top') return renderTop();
-  if (scope === 'sheet') return renderEvidence();
-  if (scope === 'notice') {
-    if (S.storage.message) toast(S.storage.message, 8000);
-    if (visible() === 'spec') renderSpec();
-    return;
-  }
+  if (scope === 'sheet') return void (visible() === 'spec' && renderEvidence());
   if (scope !== 'overlay') {
-    document.title = `${S.ir.title} · Claude Proof`;
-    document.body.dataset.verdict = effectiveVerdict() ?? 'invalid';
+    document.title = composing || !S.ir ? 'New check · Claude Proof' : `${S.ir.title} · Claude Proof`;
+    document.body.dataset.verdict = composing ? 'none' : effectiveVerdict() ?? 'invalid';
+    renderSidebar();
+    syncHash();
   }
   renderTop();
   showPage();
@@ -65,7 +84,13 @@ if (demoToken !== null) {
   const rest = bootParams.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
 }
-await init(demoToken);
+await init(demoToken, specFromHash(window.location.hash));
+window.addEventListener('hashchange', () => {
+  const id = specFromHash(window.location.hash);
+  if (!id) return void (S.shell === 'spec' && newCheck());
+  if ((id !== S.specId || S.shell !== 'spec') && allSpecs().some((sp) => sp.id === id)) loadSpec(id);
+});
+requiredElement('drawerBack').addEventListener('click', closeDrawer);
 
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 window.addEventListener('resize', () => {
@@ -77,13 +102,14 @@ document.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (S.drawer) return closeDrawer();
     if (S.menu) return closeMenu();
     if (S.overlay && S.overlay !== 'handoff') return closeOverlay();
     if (S.sheet) return closeSheet();
     if (S.overlay) closeOverlay();
     return;
   }
-  if (S.overlay || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (S.overlay || S.shell !== 'spec' || e.metaKey || e.ctrlKey || e.altKey) return;
   const el = e.target instanceof Element ? e.target : null;
   if (el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.closest('[role="spinbutton"]'))) return;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {

@@ -4,19 +4,46 @@ Canonical map of every user-facing surface, source module, DOM/ARIA anchor, and 
 
 ## 1. Pages, Surfaces & Anchors
 
-The spec is the page. One quiet top bar sits over four pages, of which exactly one is on screen: **Spec** (default), **Diagram**, **Audit**, and **Handoff**. `body[data-page]` names the visible one; the others carry `hidden`.
+The spec is the page, inside a workbench. A persistent left sidebar lists every check; beside it is exactly one page: **New check** (where the workspace boots), or, for an open check, **Spec**, **Diagram**, **Audit**, or **Handoff**. `body[data-page]` names the visible one (`compose`, `spec`, `diagram`, `audit`, `handoff`) and `body[data-shell]` says `compose` or `spec`; the others carry `hidden`. The address hash follows the open check (`#spec=<id>`, empty on New check) and opens it on load.
 
-Visual vocabulary: one surface (`--bg`), hairlines (`--line`), white only for overlays and SVG nodes, three inks, one sans. Monospace is for formal expressions and code only. Cobalt (`--live`) marks a value the reader can change and nothing else. Red (`✕` + 2px left rule) is broken, amber (`?` + 2px left rule) is undecided, a grey `✓` holds, a hollow `✓` + “to N steps” is bounded, and a dashed rule + `—` is not checked. There is no green.
+Visual vocabulary: one surface (`--bg`), hairlines (`--line`), white only for the composer box, overlays and SVG nodes, three inks, one sans. Monospace is for formal expressions and code only. Cobalt (`--live`) marks a value the reader can change, plus the one primary action on New check (`Check rules`). Red (`✕` + 2px left rule) is broken, amber (`?` + 2px left rule) is undecided, a grey `✓` holds, a hollow `✓` + “to N steps” is bounded, and a dashed rule + `—` is not checked. Proven stays silent in the document; green (`--green`) exists only as the 7px status dot of a check whose guarantees all hold.
 
-### Top Bar (`public/index.html`, `public/src/view-top.ts`)
+### Sidebar (`aside#sidebar.side`; `public/src/view-sidebar.ts`)
 
 | Surface | DOM / ARIA Anchor | Behavior |
 |---|---|---|
-| **Brand** | `header#top.top button.brand` | `Proof`; returns to the Spec page. |
-| **Spec switcher** | `button#specBtn[aria-haspopup="menu"]` (`.spec-t`), `#specMenu[role="menu"] button.menu-item[data-spec]`, `button.menu-x` | Lists every loaded spec (`loadSpec`); a user's own spec has a remove `×`. |
-| **New spec…** | `#specMenu > button#newSpec` (always last) | Opens the New spec sheet (`openOverlay('composer')`). |
-| **Page tabs** | `nav#tabs[role="tablist"]`, `button.tab#nav-spec`, `#nav-diagram`, `#nav-audit` (`.on`, `aria-selected`) | `setPage(page)`; none is `.on` while the Handoff page is open. |
-| **⋯ menu** | `button#moreBtn`, `#moreMenu[role="menu"]`, `#menuCompare`, `#menuAdd`, `#menuEdit`, `#menuUndo`, `#menuReset` | `Compare with plain Claude`, `Add a guarantee`, `Edit rules…`, `Undo last edit` and `Reset edits` (both disabled with nothing to undo). |
+| **Brand** | `button#brand.brand` (`svg.brand-mark` + `Claude Proof`) | Opens New check (`newCheck`). |
+| **+ New check** | `button#newCheck.side-new` (`.on` + `aria-current="page"` while composing) | Opens the full-page composer. |
+| **Checks** | `nav#sideList` → `ul#sideMine` (the user's own, only when any) then `ul#sideBundled`; `li.side-row > button.side-item#side-<id>[data-spec][data-tone]` (`.on` + `aria-current="page"` for the open one; `title` = full title) | `loadSpec(id)`. Bundled checks show a short name from their domain (`shortName` in `shell.ts`: Payments, IAM, …); the user's own show their title. |
+| **Status dot** | `span.dot-s[data-tone="bad" \| "warn" \| "ok"]` | Red = something is broken or the two checkers disagree; amber = an open question or only partly checked; green = every guarantee holds. `specStatus` reads the live result for the open check, so a scrub, an answered question, or a fix moves its dot at once; the rest use `storedResult` (cached `verify`). |
+| **Delete** | `button.side-x` (only on checks the user created in this browser) | `removeCustom(id)`; deleting the open check returns to New check. |
+| **Status line** | `p#sideStatus.side-foot[data-status]` | `Connecting…`, `Offline · checks run locally`, `Local` or `Live Claude`, plus ` · Z3 ready` when the independent check is available. |
+| **Drawer (≤1180px)** | `button#menuBtn[aria-controls="sidebar"][aria-expanded]` in the header, `#sidebar.open`, `div#drawerBack`, `button#sideClose` | Below 1180px the sidebar leaves the layout and slides over the page. The menu button toggles it; the backdrop, `×`, and `Esc` close it; picking a check or `+ New check` closes it. |
+
+### New check (`#page-compose`; `public/src/view-compose.ts`)
+
+A page, never a modal. The header shows only the menu button (narrow) and `New check`.
+
+| Surface | DOM / ARIA Anchor | Behavior |
+|---|---|---|
+| **Headline** | `h1#composeTitle`, `p.compose-sub` | “Check your rules before you ship.” |
+| **Back link** | `button#backToSpec` | Only after `Edit rules`: `← Back to <check>` returns to the untouched check and clears the prefill. |
+| **Composer** | `div#composer.composer` (`.busy`, `.drop`), `textarea#specInput`, `input#specFile` + `button#uploadBtn` (`Upload .md / .txt`; files can also be dropped on the box), `span#specCount`, `button#formalizeBtn.btn.go` (`Check rules`, ⌘/Ctrl+Enter) | Plain-English rules in, checked spec out. |
+| **Progress** | `div#composerBusy`, `ol#composerPhases`, `p#composerNow[data-phase]`, `#elapsed`, `button#cancelFormalize` | Server phases in place (`Compiling rules → Checking coverage → Testing unstated assumptions → Auditing translation → …`); the check opens as soon as its model is ready. `Cancel` aborts. |
+| **Offline note** | `p#composerOffline.compose-note` | When the server has no live drafting: says so, points at the ready checks, and never substitutes a canned reply. `Check rules` stays disabled. |
+| **Failure** | `#composerError.failure` | Error, gap summary, and diagnostics. |
+| **Starter cards** | `ul#starters > li > button.starter[data-spec]` ×3 (`.starter-t`, `.starter-d`, `.starter-s[data-tone]` + `.dot-s`) | The first three bundled checks: name, one-line hook, live status. Click opens the check. |
+| **Advanced** | `details#advanced` (`#jsonInput`, `#jsonFromSpec`, `#loadJson`) | Model JSON in, through the same deterministic gate. |
+
+### Workspace header (`header#top`; `public/src/view-top.ts`)
+
+| Surface | DOM / ARIA Anchor | Behavior |
+|---|---|---|
+| **Title** | `button#menuBtn` (≤1180px), `span#specTitle` | The open check's full title. |
+| **Page tabs** | `nav#tabs[role="tablist"]`, `button.tab#nav-spec`, `#nav-diagram`, `#nav-audit`, `#nav-handoff` (`.on`, `aria-selected`) | `setPage(page)`; `Handoff` opens the Handoff page. Exactly one is `.on`. |
+| **Edit rules** | `button#btnEdit` (⋯ `#menuEdit` at ≤900px) | Opens New check holding the current sentences, one per line. |
+| **Reset** | `button#btnReset` (only once something changed; ⋯ `#menuReset` at ≤900px) | Discards every edit to this check. |
+| **⋯ menu** | `button#moreBtn`, `#moreMenu[role="menu"]`, `#menuCompare`, `#menuAdd`, `#menuEdit`, `#menuUndo`, `#menuReset` | `Compare with plain Claude`, `Add a guarantee`, `Undo last edit`; `Edit rules` and `Reset edits` appear here on narrow screens. |
 | **Hand off** | `button#btnHandoff.btn` (`.solid` and `data-ready="true"` only when every guarantee is proven; `aria-pressed`; `aria-label` reads `Hand off (draft)` otherwise) | Toggles the full-page Handoff. |
 
 Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
@@ -27,7 +54,7 @@ Menus close on choice, on a pointer press outside `.menu-wrap`, and on `Esc`.
 |---|---|---|
 | **Title & verdict lead** | `#doc h1`, `p#verdict.lead`, `button.lead-lk[data-jump]`, `ul.problems`, `p#auditNote` | One sentence per kind of trouble; each phrase jumps to and selects the first matching guarantee. `#auditNote` appears only with unresolved audit findings and links to Audit. |
 | **How it works** | `ol.clauses > li.clause[data-clause]` (`span.gut`, `p.txt`, `p.loose`), `.clause.at-step` | The source sentences in order. The clause the step on screen runs has its numeral inked. A sentence reached from a Diagram reference is scrolled into view and briefly tinted (`.cited`). |
-| **Edit rules** | `h2#h-rules button#editRules.lk`, ⋯ `#menuEdit` | Opens the New spec sheet holding the current sentences, one per line. Cancelling leaves the spec on screen untouched. |
+| **Edit rules** | `h2#h-rules button#editRules.lk`, header `#btnEdit`, ⋯ `#menuEdit` | Opens New check holding the current sentences, one per line. `Back to <check>` leaves the spec untouched. |
 | **Live values** | `span.live.num[role="spinbutton"][data-param]` (`.live-v`, `.steppers > button.step.dec/.inc`), `button.live.sw[role="switch"][data-param]` | Drag sideways, arrow keys, or `−`/`+` (always shown ≤900px); the dotted underline sits under the value only (`.live-v`, `.live.sw`), never under the steppers; switches flip on click. Every change re-checks immediately. `html.scrubbing` only during a drag. |
 | **Edits line** | `p#edits.aside-note`, `button#undoEdit`, `button#resetEdits`; ⋯ `#menuUndo`, `#menuReset` | Shown once anything has changed: `N edits · Undo · Reset`. Undo steps back exactly one edit. |
 | **The one open question** | `div#question.q[data-assumption]` (`p.q-lead` “These rules don’t say: …”, `.q-rows > button.reading.breaks/.holds[data-value]`, `.reading.on`) | Inline under the clause it hinges on (above Guarantees when unattached). Above 900px, hover/focus previews that reading in the evidence column and click locks it. At ≤900px a tap opens the preview in the evidence sheet with `button#useReading[data-value]` (“Use this reading”); closing the sheet leaves the question open. |
@@ -78,12 +105,11 @@ Changing anything inside an open sheet keeps the `.scrim` and dialog DOM nodes (
 
 | Sheet | DOM / ARIA Anchor | Behavior |
 |---|---|---|
-| **New spec** | `.sheet`, `textarea#specInput`, `button.lk.starter` ×3, `input#specFile` + `#uploadBtn` (`.md`/`.txt`), `#composerOffline`, `#composerError.failure`, `#formalizeBtn`, `details#advanced` (`#jsonInput`, `#jsonFromSpec`, `#loadJson`) | Plain-English rules in, checked spec out. Model JSON sits behind **Advanced**. Without live drafting the sheet says so and never substitutes a canned reply. |
 | **Compare with plain Claude** | `.sheet.wide`, `.cols > section.col` ×2, `#compareState[data-state]` | A single-turn plain review beside the checked result; plainly unavailable when live features are off. |
 
 ### Verification (`scripts/verify-ui.ts`)
 
-`npm run verify:ui` drives headless Chromium at **1440×900** and **390×844**. Pass 1 is a structured smoke over every surface above; Pass 2 is a 40-step seeded fuzzer that also flips between the two sizes. After every action it asserts: no horizontal overflow, exactly one visible page that agrees with the tab strip, a scrim only under an open sheet, no machinery-narrating copy, one selected guarantee whose evidence matches, valid SVG with no clipped node label at 1440px, and the fixed anchors of the Audit and Handoff pages. `--shots` also writes PNGs to `evals/.out/ui-verify/shots/`.
+`npm run verify:ui` drives headless Chromium at **1440×900** and **390×844**. Pass 1 is a structured smoke of 17 checks over every surface above (`scripts/ui-verification.ts`, shell checks in `scripts/ui-shell-smoke.ts`); Pass 2 is a 40-step seeded fuzzer that also flips between the two sizes and works the drawer and New check. After every action it asserts (`scripts/ui-invariants.ts`): no horizontal overflow, exactly one visible page that agrees with the tab strip, the sidebar highlight and the address hash, a red/amber/green dot on every check with the open check's dot agreeing with its document, three starter cards agreeing with the sidebar, a docked sidebar above 1180px and a drawer whose `aria-expanded`, backdrop and visibility agree below it, a scrim only under an open sheet, no machinery-narrating copy, one selected guarantee whose evidence matches, valid SVG with no clipped node label at 1440px, and the fixed anchors of the Audit and Handoff pages. `--shots` also writes PNGs to `evals/.out/ui-verify/shots/`.
 
 ---
 
@@ -104,10 +130,15 @@ stateDiagram-v2
     [*] --> closed
     closed --> handoff : OPEN(handoff)
     closed --> compare : OPEN(compare)
-    closed --> composer : OPEN(composer)
     handoff --> closed : CLOSE
     compare --> closed : CLOSE
-    composer --> closed : CLOSE [cancelFormalizeIfBusy]
+  }
+
+  state "shell (+ drawer, editing)" as sh {
+    [*] --> compose
+    compose --> spec : OPEN_SPEC [cancelFormalizeIfBusy]
+    spec --> compose : NEW_CHECK(editing?) [clearComposerError]
+    note right of compose : OPEN_SPEC and NEW_CHECK close the drawer. TOGGLE_DRAWER / CLOSE_DRAWER change only that flag. editing names the check whose rules are prefilled.
   }
 
   state "page (+ menu, sheet, adding)" as pg {

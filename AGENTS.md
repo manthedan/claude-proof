@@ -28,7 +28,7 @@ Individual stages: `npm run typecheck` (strict TypeScript), `npm run lint` (arch
 Model new multi-step or async lifecycles as pure machines with `defineMachine` instead of ad-hoc booleans:
 
 - `shared/fsm.ts` — declarative machine core (`step`, `transition`, `can`, `describe`)
-- `public/src/machines.ts` — `serverStatus`, `fix`, `backtranslate`, `compare`, `composer`, `overlay`, `canvas`
+- `public/src/machines.ts` — `serverStatus`, `fix`, `backtranslate`, `compare`, `composer`, `overlay`, `shell`, `canvas`
 - `server/lib/formalize-machine.ts` — validator-guided repair loop (`formalize` -> `repair`* -> `abstain` -> `faithfulness_probe` -> `faithfulness_audit`? -> `round_trip` -> `spec_teeth` -> `succeeded` | `failed`)
 
 ## Judgment Rules

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createServer } from '../server/server.ts';
 import { ROOT, DESKTOP, PHONE, PAGE_LOAD_TIMEOUT_MS, parseArgs, createRng, findChromium, launchBrowser, sleep } from './ui-browser.ts';
 import { SETTLE_EXPR, HELPERS_EXPR, INVARIANT_CHECK_EXPR } from './ui-invariants.ts';
+import { landingSmoke, shellSmoke } from './ui-shell-smoke.ts';
 
 function must(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -68,7 +69,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       }
       throw new Error(`Timed out waiting for ${what}`);
     };
-    await waitFor(`document.querySelector('#main[data-ready="true"]') && document.querySelector('#doc h1') && document.getElementById('specBtn')`, 'workspace boot within 5s', 5000);
+    await waitFor(`document.querySelector('#main[data-ready="true"]') && document.getElementById('composeTitle') && document.getElementById('newCheck')`, 'workspace boot within 5s', 5000);
     await ev(HELPERS_EXPR);
     await ev(SETTLE_EXPR);
 
@@ -88,6 +89,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       if (!shots) return;
       mkdirSync(shots, { recursive: true });
       await ev(SETTLE_EXPR);
+      await ev(`Promise.race([Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))), new Promise((r) => setTimeout(r, 400))])`);
       const { data } = await send<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       const file = path.join(shots, `${name}-${viewport.width}.png`);
       writeFileSync(file, Buffer.from(data, 'base64'));
@@ -105,6 +107,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
     const click = (sel: string) => ev(`__v.q(${j(sel)}).click()`);
     const clickId = (id: string) => ev(`document.getElementById(${j(id)})?.click()`);
     const menu = (id: string) => ev<boolean>(`__v.menu(${j(id)})`);
+    const reset = () => ev<boolean>(`__v.reset()`);
     const has = (sel: string) => ev<boolean>(`Boolean(__v.q(${j(sel)}))`);
     const txt = (sel: string) => ev<string>(`__v.q(${j(sel)})?.textContent ?? ''`);
     const count = (sel: string) => ev<number>(`__v.qa(${j(sel)}).length`);
@@ -132,9 +135,13 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       smokeChecks.push({ name, ok: violations.length === before, detail: detail ?? 'ok' });
     };
 
-    // Pass 1: Structured Smoke Pass (14 checks)
-    await runSmoke('Initial render: top bar, Spec page, first unresolved guarantee selected', async () => {
-      must(specIds.length >= 5, `Expected >=5 specs in the switcher, got ${specIds.length}`);
+    const kit = { ev, runSmoke, check, shot, waitFor, applyViewport, specIds };
+
+    // Pass 1: Structured Smoke Pass (17 checks)
+    await landingSmoke(kit);
+    await runSmoke('Initial render: workspace header, Spec page, first unresolved guarantee selected', async () => {
+      must(specIds.length >= 5, `Expected >=5 specs in the sidebar, got ${specIds.length}`);
+      must(await loadSpec(specIds[0]), `Spec ${specIds[0]} is not in the sidebar`);
       const first = await ev(`(() => {
         const rows = __v.qa('#doc .g[data-inv]'), open = rows.find((g) => g.classList.contains('bad')) ?? rows.find((g) => g.classList.contains('warn'));
         return { page: document.body.dataset.page, sel: __v.q('#doc .g.sel')?.dataset.inv ?? null, firstOpen: open?.dataset.inv ?? null,
@@ -144,16 +151,16 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       must(!first.firstOpen || first.sel === first.firstOpen, `Selected ${first.sel} on load, expected first unresolved ${first.firstOpen}`);
       must(first.solid === (first.unresolved === 0), 'Hand off button weight disagrees with the guarantees');
       await shot('spec');
-      return `${specIds.length} specs in the switcher, ${first.sel} selected`;
+      return `${specIds.length} specs in the sidebar, ${first.sel} selected`;
     });
 
     await runSmoke('Spec switcher: every spec on Spec, Diagram (modes + dock), and Audit', async () => {
       let modeSwitches = 0, dockSwitches = 0;
-      const last = await ev<string>(`(() => { __v.q('#specBtn').click(); const t = __v.q('#specMenu').lastElementChild.id; __v.q('#specBtn').click(); return t; })()`);
-      must(last === 'newSpec', `Spec menu ends with #${last}, expected New spec…`);
+      const order = await ev<string[]>(`__v.qa('#sidebar > *').map((e) => e.id || e.className)`);
+      must(order.indexOf('newCheck') === 1 && order.indexOf('sideList') === 2, `Sidebar order is ${order.join(', ')}; expected + New check above the checks`);
       await forSpecs(async (id) => {
-        const t = await ev(`({ bar: __v.q('#specBtn .spec-t').textContent, doc: __v.q('#doc h1').textContent, menu: Boolean(__v.q('#specMenu')) })`);
-        must(t.bar === t.doc && !t.menu, `Switcher/doc mismatch ("${t.bar}" vs "${t.doc}") or menu stayed open`);
+        const t = await ev(`({ bar: __v.q('#specTitle').textContent, doc: __v.q('#doc h1').textContent, row: __v.q('#sideList .side-item.on')?.dataset.spec })`);
+        must(t.bar === t.doc && t.row === id, `Sidebar/header/doc mismatch ("${t.bar}" vs "${t.doc}", row ${t.row})`);
         await check(`smoke:spec:${id}`);
         await goCheck('diagram', `smoke:spec:${id}:diagram`);
         const modes = await ev<string[]>(`__v.qa('#stageHead .modes button').map((b) => b.id)`);
@@ -279,7 +286,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
           await check(`smoke:live:${id}:switch`);
           switches++;
         }
-        if ((num || sw) && await menu('menuReset')) must(await txt('#doc') === before, `Reset edits did not restore the document for ${id}`);
+        if ((num || sw) && await reset()) must(await txt('#doc') === before, `Reset edits did not restore the document for ${id}`);
       });
       must(nums && dragged, `Live values check failed (nums=${nums}, dragged=${dragged})`);
       return `${nums} numeric values edited (${dragged} by drag), ${switches} switches flipped, edits reset`;
@@ -311,7 +318,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         const after = await count('#doc .g.bad');
         must(after < bad, `Applying the fix left ${after} of ${bad} guarantees broken`);
         await check(`smoke:fix:${id}:applied`);
-        await menu('menuReset');
+        await reset();
         return `${id}: ${del} removed / ${ins} added, applied (${bad} → ${after} broken), reset`;
       }
       throw new Error('No broken guarantee produced a fix to propose');
@@ -332,7 +339,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       await check('smoke:add:added');
       await ev(`__v.q('#doc .g.sel .g-x')?.click()`);
       must(await count('#doc .g[data-inv]') === total, 'Removing the added guarantee did not restore the list');
-      await menu('menuReset');
+      await reset();
       return 'malformed expression flagged, guarantee added and selected, removed';
     });
 
@@ -340,13 +347,14 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       await loadSpec(specIds[0]);
       const before = { doc: await txt('#doc'), first: (await txt('#doc .clause .txt')).slice(0, 12) };
       for (const how of ['inline', 'menu']) {
-        if (how === 'inline') await click('#editRules'); else await menu('menuEdit');
+        if (how === 'inline') await click('#editRules'); else must(await ev<boolean>(`__v.edit()`), 'Edit rules is not in the workspace header');
         await ev(SETTLE_EXPR);
-        const text = await ev<string>(`__v.q('#overlay #specInput')?.value ?? ''`);
-        must(text.includes(before.first) && text.split('\n').length >= 2, `Edit rules (${how}) did not prefill sentences`);
+        const text = await ev<string>(`__v.q('#page-compose #specInput')?.value ?? ''`);
+        must(await page() === 'compose' && text.includes(before.first) && text.split('\n').length >= 2, `Edit rules (${how}) did not prefill sentences`);
+        must((await txt('#backToSpec')).includes(await ev<string>(`__v.q('#sideList .side-item[data-spec=${j(specIds[0])}]').title`)), 'Edit rules shows no Back to <check> link');
         await check(`smoke:authoring:edit-${how}`);
-        await click('#overlay .sheet-foot .lk');
-        must(await txt('#doc') === before.doc, 'Cancelling Edit rules changed the spec on screen');
+        await click('#backToSpec');
+        must(await page() === 'spec' && await txt('#doc') === before.doc, 'Going back from Edit rules changed the spec on screen');
       }
       await click('#addGuarantee');
       await waitFor(`__v.q('#addForm') && !__v.q('#addGuarantee')`, 'the inline guarantee form');
@@ -374,7 +382,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         })()`);
         must(ok, `Other assumptions check failed on ${id}`);
         await check(`smoke:authoring:assumption:${id}`);
-        await menu('menuReset');
+        await reset();
         toggled++;
       });
       return `Edit rules prefilled twice and cancelled, inline Add a guarantee, 2 edits undone one at a time, ${toggled} other assumptions changed`;
@@ -485,34 +493,34 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       return `${tabs.length} file tabs, 2 views, ${callout.issues ? 'unresolved-issues callout shown' : 'ready to hand off'}`;
     });
 
-    await runSmoke('New spec sheet: starters, upload, Advanced (zero .scrim flash)', async () => {
-      await click('#specBtn');
-      await click('#newSpec');
-      await ev(SETTLE_EXPR);
-      must(await ev<boolean>(`__v.keep()`), 'New spec sheet did not mount');
+    await runSmoke('+ New check page: starters, upload, Advanced, load a model, delete it', async () => {
+      await loadSpec(specIds[0]);
+      await ev(`__v.fresh()`);
+      must(await page() === 'compose' && !await has('.scrim') && !await has('#backToSpec'), '+ New check did not open as a plain page');
       await check('smoke:composer:open');
-      await shot('new-spec');
-      const starters = await count('#overlay .starter');
-      must(starters === 3, `Expected 3 starter links, got ${starters}`);
-      for (let i = 0; i < starters; i++) {
-        must(await ev<number>(`(() => { __v.qa('#overlay .starter')[${i}].click(); return __v.q('#specInput').value.length; })()`) >= 40, `Starter ${i} empty`);
-        await check(`smoke:composer:starter-${i}`);
-        must(await ev<boolean>(`__v.kept()`), `.scrim or dialog re-mounted on starter ${i}`);
-      }
+      const starters = await count('#starters .starter');
+      must(starters === 3, `Expected 3 starter cards, got ${starters}`);
       const off = await ev(`({ note: __v.q('#composerOffline')?.textContent ?? '', disabled: __v.q('#formalizeBtn').disabled, upload: __v.q('#specFile')?.accept ?? '' })`);
-      must(/unavailable in this mode/.test(off.note), `Missing offline explanation: ${j(off.note)}`);
-      must(off.disabled, 'Formalize button is enabled offline');
+      must(/isn’t connected on this server/.test(off.note), `Missing offline explanation: ${j(off.note)}`);
+      must(off.disabled, 'Check rules is enabled offline');
       must(off.upload.includes('.md') && off.upload.includes('.txt'), `Upload should accept .md and .txt, saw ${j(off.upload)}`);
       for (const open of [true, false, true]) {
         await ev(`(__v.q('#advanced').open = ${open})`);
         await sleep(30);
         await check(`smoke:composer:advanced-${open}`);
-        must(await ev<boolean>(`__v.kept()`), '.scrim or dialog re-mounted when toggling Advanced');
+        must(await page() === 'compose' && !await has('.scrim'), 'Toggling Advanced left the + New check page');
       }
-      must(await ev<boolean>(`(() => { __v.q('#jsonFromSpec')?.click(); return (__v.q('#jsonInput')?.value.length ?? 0) > 100 && __v.kept(); })()`), 'Advanced JSON failed');
-      await ev(`__v.key(document.body, 'Escape')`);
-      must(!await has('.scrim'), 'Escape did not close New spec sheet');
-      return `${starters} starters + 3 Advanced toggles, .scrim & dialog identity preserved, Escape closes`;
+      must(await ev<boolean>(`(() => { __v.q('#jsonFromSpec')?.click(); return (__v.q('#jsonInput')?.value.length ?? 0) > 100; })()`), 'Advanced JSON failed');
+      await click('#loadJson');
+      await ev(SETTLE_EXPR);
+      const mine = await ev(`({ page: document.body.dataset.page, rows: __v.qa('#sideMine .side-item').length, on: Boolean(__v.q('#sideMine .side-item.on')), x: Boolean(__v.q('#sideMine .side-x')) })`);
+      must(mine.page === 'spec' && mine.rows === 1 && mine.on && mine.x, `Loading a model did not add a deletable check (${j(mine)})`);
+      await check('smoke:composer:loaded');
+      await click('#sideMine .side-x');
+      must(await page() === 'compose' && !await has('#sideMine') && !await has('#backToSpec'), 'Deleting the open check did not return to + New check');
+      await check('smoke:composer:deleted');
+      await loadSpec(specIds[0]);
+      return `${starters} starter cards, 3 Advanced toggles, model loaded as a deletable check, deleted back to + New check`;
     });
 
     await runSmoke('Compare with plain Claude: opens from ⋯, plainly unavailable offline', async () => {
@@ -524,6 +532,8 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
       await click('#overlay .close');
       return `two columns, state "${c.state}", no canned reply`;
     });
+
+    await shellSmoke(kit);
 
     await runSmoke('390×844: one column, evidence bottom sheet, zero horizontal overflow', async () => {
       await applyViewport(PHONE);
@@ -581,11 +591,12 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         await ev(`__v.q('#question').scrollIntoView({ block: 'center' })`);
         await shot('question');
       }
-      for (const open of [`(() => { __v.q('#specBtn').click(); __v.q('#newSpec').click(); })()`, `__v.menu('menuCompare')`]) {
-        await ev(open);
-        await check('smoke:phone:sheet');
-        await click('#overlay .close');
-      }
+      await ev(`__v.fresh()`);
+      await check('smoke:phone:new-check');
+      await loadSpec(specIds[0]);
+      await menu('menuCompare');
+      await check('smoke:phone:sheet');
+      await click('#overlay .close');
       await applyViewport(DESKTOP);
       return `${specIds.length} specs × 4 pages, ${sheets} evidence sheets opened and closed`;
     });
@@ -597,10 +608,13 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
     for (let step = 1; step <= steps; step++) {
       const available = await ev<string[]>(`(() => {
         const page = document.body.dataset.page;
-        if (__v.q('#overlay [role="dialog"]')) return ['close_sheet', ...(__v.q('#overlay .starter') ? ['starter', 'toggle_advanced'] : [])];
+        if (__v.q('#overlay [role="dialog"]')) return ['close_sheet'];
+        const menuBtn = __v.seen(__v.q('#menuBtn')) ? ['toggle_drawer'] : [];
+        if (menuBtn.length && __v.q('#sidebar').classList.contains('open')) return ['switch_spec', 'new_spec', 'toggle_drawer', 'close_drawer', 'resize'];
+        if (page === 'compose') return ['switch_spec', 'switch_spec', 'starter', 'starter', 'toggle_advanced', 'type_rules', 'resize', ...menuBtn, ...(__v.q('#backToSpec') ? ['back_to_spec'] : [])];
         if (__v.q('#evidence').classList.contains('open')) return ['close_evidence', 'step_trace', ...(__v.q('#useReading') ? ['use_reading'] : [])];
         if (page === 'handoff') return ['file_tab', 'file_tab', 'file_view', 'close_handoff'];
-        const a = ['switch_spec', 'switch_spec', 'go_page', 'go_page', 'resize', 'open_handoff', 'new_spec', 'compare', 'edit_rules', 'undo_edit', 'reset_edits'];
+        const a = ['switch_spec', 'switch_spec', 'go_page', 'go_page', 'resize', 'open_handoff', 'new_spec', 'compare', 'edit_rules', 'undo_edit', 'reset_edits', ...menuBtn];
         const byPage = {
           spec: [['#doc .g[data-inv]', ['select_guarantee', 'select_guarantee', 'step_trace']], ['#question .reading', ['hover_reading', 'lock_reading']],
             ['#doc [data-undo]', ['undo_reading']], ['#doc .live.num', ['nudge_value', 'nudge_value']], ['#doc .live.sw', ['flip_switch']],
@@ -645,13 +659,17 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
             switch_spec: () => { const id = any(${j(specIds)}); __v.load(id); return id; },
             go_page: () => { const p = any(['spec', 'diagram', 'audit']); __v.go(p); return p; },
             open_handoff: () => (__v.q('#btnHandoff').click(), ''), close_handoff: () => (__v.q('#btnHandoff').click(), ''),
-            new_spec: () => (__v.q('#specBtn').click(), __v.q('#newSpec').click(), __v.keep(), ''),
-            compare: () => (__v.menu('menuCompare'), __v.keep(), ''), edit_rules: () => (__v.menu('menuEdit'), __v.keep(), ''),
-            starter: () => hit(__v.qa('#overlay .starter')) + (__v.kept() ? '' : ' !remounted'),
-            toggle_advanced: () => { const d = __v.q('#advanced'); d.open = !d.open; return String(d.open) + (__v.kept() ? '' : ' !remounted'); },
-            close_sheet: () => (r % 2 ? (__v.key(document.body, 'Escape'), 'Escape') : (__v.q('#overlay .close').click(), 'close')),
+            new_spec: () => (__v.fresh(), ''), edit_rules: () => String(__v.edit()),
+            compare: () => (__v.menu('menuCompare'), __v.keep(), ''),
+            starter: () => hit(__v.qa('#starters .starter')),
+            toggle_advanced: () => { const d = __v.q('#advanced'); d.open = !d.open; return String(d.open); },
+            type_rules: () => { const t = 'Refunds may never exceed the captured amount. '.repeat(r % 3); __v.set('#specInput', t); return t.length + ' chars'; },
+            toggle_drawer: () => (__v.q('#menuBtn').click(), __v.q('#menuBtn').getAttribute('aria-expanded')),
+            close_drawer: () => (r % 2 ? (__v.key(document.body, 'Escape'), 'Escape') : (__v.q('#drawerBack').click(), 'backdrop')),
+            back_to_spec: () => (__v.q('#backToSpec').click(), ''),
+            close_sheet: () => (__v.kept() ? '' : '!remounted ') + (r % 2 ? (__v.key(document.body, 'Escape'), 'Escape') : (__v.q('#overlay .close').click(), 'close')),
             close_evidence: () => (__v.q(r % 2 ? '#sheetBack' : '#sheetClose').click(), ''),
-            reset_edits: () => String(__v.menu('menuReset')), undo_edit: () => String(__v.menu('menuUndo')),
+            reset_edits: () => String(__v.reset()), undo_edit: () => String(__v.menu('menuUndo')),
             other_assumption: () => (__v.q('#otherAssumptions').open = true, hit(__v.qa('#otherAssumptions .seg-b'))),
             stage_pick: () => { const sel = __v.q('#stageInv'), o = any([...sel.options].filter((x) => x.value)); sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true })); return o.value; },
             step_trace: () => hit(__v.qa('#story .st-b, #evNext, #evPrev').filter((b) => !b.disabled)),
@@ -669,6 +687,7 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
 
     await ev(`(() => {
       document.querySelector('#overlay .close')?.click();
+      if (!document.getElementById('drawerBack').hidden) document.getElementById('drawerBack').click();
       if (document.body.dataset.page === 'handoff') document.getElementById('btnHandoff').click();
       if (document.getElementById('evidence').classList.contains('open')) document.getElementById('sheetClose')?.click();
       if (document.querySelector('.menu')) document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));

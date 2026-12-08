@@ -287,7 +287,16 @@ test('boot isolates each restored entry and merges server records over the built
   assert.deepEqual(S.custom.map((c) => c.id), ['custom_mine']);
   assert.equal(S.storage.skipped, 5);
   assert.match(present(S.storage.message), /5 saved specs .* skipped/);
-  assert.ok(S.ir, 'boot still loads a spec');
+  assert.equal(S.shell, 'compose', 'boot lands on + New check');
+  assert.equal(S.overlay, null);
+
+  // A #spec=<id> deep link opens that spec; an unknown id falls back to + New check.
+  await init(null, 'iam');
+  assert.equal(S.shell, 'spec');
+  assert.equal(S.specId, 'iam');
+  assert.equal(S.provenance?.kind, 'live_generated', 'the deep-linked spec is the merged server record');
+  await init(null, 'no_such_spec');
+  assert.equal(S.shell, 'compose', 'an unknown deep link falls back to + New check');
 
   // A server that is unreachable or returns nonsense leaves the built-ins in place.
   assert.deepEqual(mergeCatalog(builtInCatalog, undefined).map((c) => c.id), builtInCatalog.map((c) => c.id));

@@ -40,6 +40,30 @@ export async function post(path: string, body: unknown, { signal }: { signal?: A
   return res.ok ? { ok: true, status: res.status, data } : errorResult(res, data);
 }
 
+/** One in-flight request per slot: a newer request (or `abort()`) cancels and outdates the older one. */
+export function reqSlot(emit: (scope?: string) => void, extra?: () => void) {
+  let id = 0, ctrl: AbortController | null = null;
+  return {
+    get id() { return id; },
+    set id(v: number) { id = v; },
+    attach(c: AbortController) { ctrl = c; },
+    release(c: AbortController) { if (ctrl === c) ctrl = null; },
+    abort() {
+      id++;
+      extra?.();
+      ctrl?.abort();
+      ctrl = null;
+    },
+    async post(url: string, body: unknown, scope = 'all') {
+      const c = (ctrl = new AbortController());
+      emit(scope);
+      const res = await post(url, body, { signal: c.signal });
+      if (ctrl === c) ctrl = null;
+      return { res, controller: c };
+    },
+  };
+}
+
 export async function postStream(
   path: string,
   body: unknown,

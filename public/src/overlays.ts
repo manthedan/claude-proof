@@ -1,18 +1,16 @@
-// Handoff page, Compare-with-plain-Claude overlay, and New-spec composer overlay.
-import type { IR, Diagnostic, Verdict } from '../shared/types.ts';
-import { requiredElement, h, btn, lk, fill, plural, toast, omittedFrom } from './dom.ts';
+// Handoff page and the Compare-with-plain-Claude overlay.
+import type { IR, Verdict } from '../shared/types.ts';
+import { requiredElement, h, btn, lk, fill, plural, toast, omittedFrom, joinList } from './dom.ts';
 import { generateHandoff, collectAuditWarnings } from '../shared/codegen.ts';
 import { clauseParts, renderClause, formatValue } from '../shared/ir.ts';
 import { verdictWord, VERDICT_CLASS, renderClauseSegments } from './words.ts';
-import { readSpecFile } from './upload.ts';
 import {
   activeIR, activeResult, S, configSig, backSig, isCompareStale, closeOverlay, setHandoffTab, setHandoffView,
-  askPlain, formalize, cancelFormalize, loadIRJson, selectGuarantee, hasZ3Disagreement, setPage,
-  setComposerMode, setComposerText, setComposerJson, prefillComposer, applyComposerUpload,
+  askPlain, selectGuarantee, hasZ3Disagreement, setPage,
 } from './state.ts';
 
 let handoffCache: { key: string | null; out: ReturnType<typeof generateHandoff> | null; error: string | null } = { key: null, out: null, error: null };
-let shown: string | null = null, handoffShown: string | null = null, ticker: ReturnType<typeof setInterval> | undefined;
+let shown: string | null = null, handoffShown: string | null = null;
 
 async function copy(text: string, what: string) {
   try {
@@ -42,10 +40,6 @@ const shell = (cls: string, label: string, ...kids: unknown[]) => h('div', {
 }, h('div', { class: cls, role: 'dialog', 'aria-modal': 'true', 'aria-label': label, tabindex: '-1' }, kids));
 const closeBtn = () => btn('×', closeOverlay, { class: 'close', 'aria-label': 'Close', title: 'Close (Esc)' });
 const span = (cls: string, text: string) => (cls ? h('span', { class: cls, text }) : text);
-const stopTicker = () => {
-  clearInterval(ticker);
-  ticker = undefined;
-};
 
 function scanMatches(text: string, re: RegExp, onMatch: (m: RegExpExecArray) => (string | HTMLElement)[]) {
   const out: (string | HTMLElement)[] = [];
@@ -232,7 +226,6 @@ const CLAUDE_CODE_PROMPT = [
 ].join('\n');
 const MCP_TAB = 'Run & MCP';
 const MCP_TOOLS = ['verify_ir', 'gate_spec', 'propose_fix', 'formalize_spec', 'generate_handoff', 'verify_contract_digest', 'diff_specs', 'must_reach'];
-const joinList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0] ?? '');
 
 export function remaining(counts?: Partial<Record<Verdict, number>>) {
   const left = (['broken', 'error', 'ambiguous', 'incomplete', 'bounded'] as const)
@@ -330,154 +323,10 @@ function compare() {
         activeIR().unsupportedClauses.length ? [h('h3', { text: 'Not judged' }), h('ul', { class: 'cmp-list' }, activeIR().unsupportedClauses.map((u) => h('li', null, h('p', { class: 'quiet', text: u.text }))))] : null)));
 }
 
-const EXAMPLES = [
-  [
-    'Escrow refund and chargeback',
-    'A buyer deposits $80 in escrow. Support may refund the deposit until delivery is confirmed. The '
-      + 'bank can reverse a disputed payment even after a refund was approved. The buyer must never '
-      + 'receive more than the original deposit.',
-  ],
-  [
-    'Agent tool approval',
-    'An agent must get operator approval before calling a tool that changes a customer record. '
-      + 'Approval names the tool and the customer. A timed-out tool call can be retried, and the '
-      + 'operator can revoke approval at any time. Every change must have a current approval for that '
-      + 'customer.',
-  ],
-  [
-    'Order cancellation and fill',
-    'A trader offers three lots for sale. The exchange may fill part of an order while a '
-      + 'cancellation is pending. A canceled order releases its unsold lots. The exchange can resend a '
-      + 'fill notice. A lot must never be both sold and released.',
-  ],
-] as const;
-
-const GAP_CATEGORIES: [string, string, Set<string>][] = [
-  ['unmodeled', 'unmodeled or missing rules', new Set(['unaccounted_clause', 'dropped_sentence', 'source_incomplete', 'unknown_clause', 'unused_assumption', 'param_value_mismatch', 'unused_param', 'missing_requirement_invariant'])],
-  ['expression', 'expression or type errors', new Set(['parse', 'type', 'unknown_identifier', 'enum_literal', 'eval_error'])],
-  ['vacuity', 'vacuity or reachability issues', new Set(['dead_model', 'dead_action', 'vacuous_invariant', 'trivial_invariant', 'no_effect', 'range_clipped'])],
-  ['bounds', 'state-space or range limits', new Set(['state_limit', 'depth_truncated', 'assumptions_truncated', 'domain', 'limit'])],
-  ['structure', 'model structure errors', new Set(['schema', 'empty', 'duplicate', 'identifier', 'invalid_ir'])],
-];
-
-export function formalizeGapSummary(diagnostics: (Pick<Diagnostic, 'code'> & Partial<Diagnostic> & { blocking?: boolean })[] | null) {
-  if (!Array.isArray(diagnostics) || !diagnostics.length) return null;
-  const counts = new Map<string, { id: string; label: string; count: number; blocking: number }>();
-  let blocking = 0, warnings = 0;
-  for (const d of diagnostics) {
-    const [id, label] = GAP_CATEGORIES.find(([, , codes]) => codes.has(d.code)) ?? GAP_CATEGORIES.at(-1)!;
-    const entry = counts.get(id) ?? counts.set(id, { id, label, count: 0, blocking: 0 }).get(id)!;
-    entry.count++;
-    if (d.blocking) {
-      entry.blocking++;
-      blocking++;
-    } else warnings++;
-  }
-  const categories = [...counts.values()].sort((a, b) => b.blocking - a.blocking || b.count - a.count);
-  const blockers = categories.filter((c) => c.blocking > 0).map((c) => `${c.label} (${c.blocking})`);
-  const notes = categories.filter((c) => c.blocking === 0).map((c) => `${c.label} (${c.count})`);
-  const text = blockers.length ? `Blocked by ${joinList(blockers)}${notes.length ? `; also noted ${joinList(notes)}` : ''}.` : `Could not complete cleanly: ${joinList(notes)}.`;
-  return { blocking, warnings, categories, text };
-}
-
-const PHASE_LABEL: Record<string, (pass: number) => string> = {
-  formalize: () => 'Compiling rules',
-  repair: (pass) => (pass > 1 ? `Refining rules (pass ${pass})` : 'Refining rules'),
-  abstain: () => 'Checking coverage',
-  faithfulness_probe: () => 'Checking unstated assumptions',
-  faithfulness_audit: () => 'Auditing translation',
-  round_trip: () => 'Verifying read-back',
-  spec_teeth: () => 'Stress-testing guarantees',
-};
-const phaseText = (phase: string, pass: number, active: boolean) =>
-  `${(PHASE_LABEL[phase] ?? (() => 'Checking rules'))(pass)}${active ? '…' : ''}`;
-
-function composer() {
-  const c = S.composer, live = Boolean(S.live.live), max = S.live.limits?.specChars ?? 6000, advanced = c.mode === 'json';
-  const count = h('span', { class: 'quiet count' }), elapsed = h('span', { id: 'elapsed', text: '0s' });
-  const go = btn('Check these rules', () => formalize(S.composer.text), { class: 'btn solid', id: 'formalizeBtn' });
-  const refresh = () => {
-    const n = S.composer.text.trim().length;
-    count.textContent = `${n.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`;
-    count.classList.toggle('bad', n > max);
-    go.disabled = !live || n < 20 || n > max || S.composer.busy;
-  };
-  refresh();
-  const upload = h('input', {
-    type: 'file', id: 'specFile', hidden: true, accept: '.md,.txt,text/markdown,text/plain',
-    onchange: async () => {
-      const file = upload.files?.[0];
-      if (!file) return;
-      try { applyComposerUpload({ text: await readSpecFile(file, max) }); }
-      catch (err) { applyComposerUpload({ error: err instanceof Error ? err.message : String(err) }); }
-    },
-  });
-  const summary = !advanced ? formalizeGapSummary(c.diagnostics) : null;
-  const failure = c.error ? h('div', { class: 'failure', id: 'composerError' },
-    h('p', { class: 'aside-note bad', text: c.error }),
-    summary ? h('p', { class: 'fine gap-summary' }, h('b', null, 'Gap summary: '), summary.text) : null,
-    c.diagnostics?.length ? h('ul', { class: 'diags' }, c.diagnostics.slice(0, 10).map((d: Diagnostic & { blocking?: boolean }) =>
-      h('li', { class: d.blocking ? 'blocking' : null }, h('code', { text: d.code }), ` ${d.path ? `${d.path}: ` : ''}${d.message}`))) : null) : null;
-  stopTicker();
-  if (c.busy) {
-    const tick = () => { elapsed.textContent = `${Math.round((Date.now() - c.startedAt) / 1000)}s`; };
-    tick();
-    ticker = setInterval(tick, 1000);
-  }
-  return shell('sheet', 'New spec',
-    h('header', null, h('h2', { text: 'New spec' }), closeBtn()),
-    h('p', { class: 'quiet' }, 'Write the rules the way you would in a ticket or a policy: what can happen, and what must never happen.'),
-    h('textarea', {
-      class: 'spec-input', id: 'specInput', rows: '10', spellcheck: 'true', disabled: c.busy, 'aria-label': 'Your rules', value: c.text,
-      placeholder: 'A member may borrow up to 3 books at a time.\nA member with an overdue book cannot borrow anything until it is returned.\nThe number of books a member holds must never exceed the limit.',
-      oninput: (e) => {
-        setComposerText(e.currentTarget.value);
-        refresh();
-      },
-    }),
-    h('p', { class: 'starters' }, 'Start from ',
-      EXAMPLES.map(([label, text], i) => [i ? ', ' : '', lk(label, () => prefillComposer({ mode: 'english', text }), { class: 'lk starter', disabled: c.busy })]),
-      ', or ', upload, lk('upload a .md or .txt file', () => upload.click(), { id: 'uploadBtn', disabled: c.busy }), '.', count),
-    !live ? h('p', { class: 'aside-note', id: 'composerOffline' }, 'Live drafting is unavailable in this mode. A model file can still be loaded under Advanced.') : null,
-    c.busy ? h('div', { class: 'aside-note', id: 'composerBusy' },
-      h('p', null, c.phase === 'saving' ? 'Saving spec… ' : c.phases.length ? 'Working through your rules. ' : 'Drafting and checking. This usually takes one to three minutes. ', elapsed, ' ', lk('Cancel', cancelFormalize)),
-      c.phases.length ? h('ol', { class: 'composer-phases', id: 'composerPhases', 'aria-live': 'polite' },
-        c.phases.map((p, i) => {
-          const active = c.phase === 'formalizing' && i === c.phases.length - 1;
-          return h('li', { class: active ? 'active' : 'done', 'aria-current': active ? 'step' : null, data: { phase: p.phase } },
-            h('span', { class: 'ph-mark', 'aria-hidden': 'true', text: active ? '·' : '✓' }),
-            ' ', phaseText(p.phase, p.pass, active), p.detail ? h('span', { class: 'quiet', text: ` (${p.detail})` }) : null);
-        })) : null) : null,
-    advanced ? null : failure,
-    advanced ? null : h('div', { class: 'sheet-foot' }, lk('Cancel', closeOverlay), go),
-    h('details', {
-      class: 'advanced', id: 'advanced', open: advanced,
-      ontoggle: (e) => {
-        const w = e.currentTarget.open ? 'json' : 'english';
-        if (w !== S.composer.mode) setComposerMode(w);
-      },
-    },
-    h('summary', null, 'Advanced'),
-    h('p', { class: 'quiet' }, 'Load a hand-written model as JSON. It goes through the same validation as any drafted model.'),
-    h('textarea', {
-      class: 'spec-input code-input', id: 'jsonInput', rows: '9', spellcheck: 'false', 'aria-label': 'Model JSON', value: c.json,
-      placeholder: '{ "title": "…", "sourceClauses": [], "vars": [], "params": [], "assumptions": [], "actions": [], "invariants": [] }',
-      oninput: (e) => setComposerJson(e.currentTarget.value),
-    }),
-    advanced ? failure : null,
-    h('div', { class: 'sheet-foot' },
-      lk('Start from the spec on screen', () => {
-        const { suggestedFixes, group, tagline, ...rest } = activeIR();
-        prefillComposer({ json: JSON.stringify({ ...rest, id: `${activeIR().id}_copy`, title: `${activeIR().title} (copy)` }, null, 2) });
-      }, { id: 'jsonFromSpec' }),
-      btn('Validate and load', () => loadIRJson(S.composer.json), { class: 'btn', id: 'loadJson' }))));
-}
-
 const focusKey = (node: Element) => `${node.tagName}|${node.getAttribute('aria-label') ?? ''}|${node.tagName === 'TEXTAREA' || node.tagName === 'INPUT' ? '' : node.textContent.trim().slice(0, 80)}`;
 
 export function renderOverlay() {
   const el = requiredElement('overlay'), page = requiredElement('page-handoff');
-  if (S.overlay !== 'composer') stopTicker();
   if (S.overlay === 'handoff') {
     const scroll = handoffShown === S.handoffTab ? window.scrollY : null;
     fill(page, handoff());
@@ -494,7 +343,7 @@ export function renderOverlay() {
     return;
   }
   el.hidden = false;
-  const next = S.overlay === 'compare' ? compare() : composer();
+  const next = compare();
   const dialog = el.querySelector<HTMLElement>(':scope > .scrim > [role="dialog"]');
   if (shown === S.overlay && dialog) {
     const fresh = next.querySelector<HTMLElement>(':scope > [role="dialog"]')!, scroll = dialog.scrollTop, act = document.activeElement;
@@ -515,7 +364,7 @@ export function renderOverlay() {
     }
   } else {
     fill(el, next);
-    (el.querySelector<HTMLElement>('.spec-input') ?? el.querySelector<HTMLElement>('[role="dialog"]'))?.focus();
+    el.querySelector<HTMLElement>('[role="dialog"]')?.focus();
   }
   shown = S.overlay;
 }

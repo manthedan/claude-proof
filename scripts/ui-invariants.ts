@@ -9,16 +9,53 @@ export const INVARIANT_CHECK_EXPR = `(() => {
   need(doc.scrollWidth <= window.innerWidth + 1 && body.scrollWidth <= window.innerWidth + 1,
     \`horizontal overflow: doc=\${doc.scrollWidth}, body=\${body.scrollWidth}, innerWidth=\${window.innerWidth}\`);
 
-  for (const id of ['specBtn', 'nav-spec', 'nav-diagram', 'nav-audit', 'moreBtn', 'btnHandoff']) need(shown(byId(id)), 'top bar is missing #' + id);
-  need(qa('#tabs [role="tab"]').length === 3, 'top bar does not have exactly 3 page tabs');
-
-  const pages = ['spec', 'diagram', 'audit', 'handoff'].filter((p) => !byId('page-' + p)?.hidden);
-  const page = pages[0] ?? null;
+  const pages = ['compose', 'spec', 'diagram', 'audit', 'handoff'].filter((p) => !byId('page-' + p)?.hidden);
+  const page = pages[0] ?? null, composing = page === 'compose';
   need(pages.length === 1, 'expected exactly one visible page, got [' + pages.join(', ') + ']');
   need(body.dataset.page === page, \`body[data-page]=\${body.dataset.page} disagrees with visible page \${page}\`);
-  const onTabs = qa('#tabs .tab.on').map((t) => t.id);
-  need(page === 'handoff' ? onTabs.length === 0 : onTabs.join() === 'nav-' + page, \`tab strip [\${onTabs}] disagrees with page \${page}\`);
+  if (composing) need(!byId('tabs') && !byId('btnHandoff'), '+ New check shows spec-only header controls');
+  else {
+    for (const id of ['specTitle', 'nav-spec', 'nav-diagram', 'nav-audit', 'nav-handoff', 'moreBtn', 'btnHandoff']) need(shown(byId(id)), 'workspace header is missing #' + id);
+    need(qa('#tabs [role="tab"]').length === 4, 'workspace header does not have exactly 4 page tabs');
+    need(qa('#tabs .tab.on').map((t) => t.id).join() === 'nav-' + page, \`tab strip [\${qa('#tabs .tab.on').map((t) => t.id)}] disagrees with page \${page}\`);
+  }
   need(page === 'handoff' || !byId('page-handoff').childElementCount, 'handoff page kept content while closed');
+
+  const side = byId('sidebar'), docked = window.innerWidth > 1180, menuBtn = byId('menuBtn'), rows = qa('#sideList .side-item[data-spec]');
+  for (const id of ['brand', 'newCheck', 'sideList', 'sideStatus']) need(byId(id), 'sidebar is missing #' + id);
+  need(rows.length >= 5, 'sidebar lists ' + rows.length + ' checks, expected at least the 5 bundled ones');
+  need(rows.every((r) => ['bad', 'warn', 'ok'].includes(q('.dot-s', r)?.dataset.tone)), 'a sidebar check has no red/amber/green status dot');
+  need(!q('#sideBundled .side-x'), 'a bundled check offers a delete button');
+  need(qa('#sideMine .side-row').every((r) => q('.side-x', r)), 'a check the user made has no delete button');
+  need(/^(Connecting…|Offline · checks run locally|(Local|Live Claude)( · Z3 ready)?)$/.test(byId('sideStatus')?.textContent ?? ''), 'sidebar status line reads "' + byId('sideStatus')?.textContent + '"');
+  const onRows = rows.filter((r) => r.classList.contains('on'));
+  need(byId('newCheck')?.classList.contains('on') === composing, '+ New check highlight disagrees with the page');
+  need(onRows.length === (composing ? 0 : 1), onRows.length + ' highlighted sidebar checks on page ' + page);
+  if (!composing && onRows[0]) need(onRows[0].title === byId('specTitle')?.textContent, 'highlighted sidebar check is not the open one');
+  need(window.location.hash === (composing ? '' : '#spec=' + encodeURIComponent(onRows[0]?.dataset.spec ?? '')), 'address hash "' + window.location.hash + '" disagrees with the open check');
+  const drawerOpen = side?.classList.contains('open') ?? false, sideBox = side?.getBoundingClientRect();
+  if (docked) {
+    need(sideBox && sideBox.left === 0 && sideBox.width >= 200 && getComputedStyle(side).visibility === 'visible', 'sidebar is not docked on a wide screen');
+    need(!shown(menuBtn) && !shown(byId('drawerBack')), 'drawer controls are showing on a wide screen');
+    need(composing || byId('top').getBoundingClientRect().left >= sideBox.right - 1, 'workspace header runs under the sidebar');
+  } else {
+    need(shown(menuBtn), 'narrow screen has no sidebar toggle');
+    need(menuBtn?.getAttribute('aria-expanded') === String(drawerOpen), 'sidebar toggle aria-expanded disagrees with the drawer');
+    need(!byId('drawerBack').hidden === drawerOpen, 'drawer backdrop disagrees with the drawer');
+    need((getComputedStyle(side).visibility === 'visible') === drawerOpen || side.getAnimations().length > 0, 'closed drawer is still visible');
+    need(!drawerOpen || side.getAnimations().length > 0 || (sideBox.left >= 0 && sideBox.right <= window.innerWidth), 'open drawer runs off screen');
+  }
+
+  if (composing) {
+    need(byId('composeTitle')?.textContent === 'Check your rules before you ship.', '+ New check has no title');
+    need(shown(byId('specInput')) && (byId('formalizeBtn') || byId('composerBusy')), '+ New check has no composer');
+    const cards = qa('#starters .starter[data-spec]');
+    need(cards.length === 3, cards.length + ' starter cards, expected 3');
+    need(cards.every((c) => q('.starter-t', c)?.textContent && q('.starter-d', c)?.textContent && q('.starter-s .dot-s', c)?.dataset.tone), 'a starter card lacks its title, hook, or status');
+    need(cards.every((c) => q('.dot-s', c).dataset.tone === rows.find((r) => r.dataset.spec === c.dataset.spec)?.dataset.tone), 'a starter card status disagrees with the sidebar');
+    const box = byId('composer')?.getBoundingClientRect();
+    need(box && box.left >= 0 && box.right <= window.innerWidth, 'composer box runs off screen');
+  }
 
   const scrims = qa('.scrim').length, overlayOpen = Boolean(q('#overlay [role="dialog"]'));
   need(scrims === (overlayOpen ? 1 : 0), \`\${scrims} .scrim node(s) with overlayOpen=\${overlayOpen}\`);
@@ -32,7 +69,10 @@ export const INVARIANT_CHECK_EXPR = `(() => {
   const wantMark = { bad: '✕', warn: '?', part: '✓', ok: '✓' };
   const DUP_UNIT = /\\b\\d+\\s+([A-Za-z]{2,})\\s+\\1\\b/i;
   if (page === 'spec') {
-    need(q('#doc h1'), 'spec document has no title');
+    need(q('#doc h1')?.textContent === byId('specTitle')?.textContent, 'spec document title disagrees with the workspace header');
+    const gs = qa('#doc .g[data-inv]'), has = (c) => gs.some((g) => g.classList.contains(c));
+    const tone = has('bad') ? 'bad' : has('warn') || has('part') ? 'warn' : 'ok';
+    need(!gs.length || onRows[0]?.dataset.tone === tone, \`sidebar dot is \${onRows[0]?.dataset.tone} while the open check reads \${tone}\`);
     need(byId('verdict'), 'spec document has no verdict lead');
     const rows = qa('#doc .g[data-inv]'), sel = rows.filter((g) => g.classList.contains('sel'));
     need(!rows.length || sel.length === 1, \`\${sel.length} selected guarantees out of \${rows.length}\`);
@@ -127,8 +167,15 @@ export const HELPERS_EXPR = `(() => {
   const qa = (s) => [...document.querySelectorAll(s)];
   window.__v = {
     q, qa,
-    specs() { if (!q('#specMenu')) q('#specBtn').click(); const ids = qa('#specMenu [data-spec]').map((b) => b.dataset.spec); q('#specBtn').click(); return ids; },
-    load(id) { if (!q('#specMenu')) q('#specBtn').click(); const b = qa('#specMenu [data-spec]').find((x) => x.dataset.spec === id); if (!b) return false; b.click(); return true; },
+    specs() { return qa('#sideList [data-spec]').map((b) => b.dataset.spec); },
+    seen(el) { return Boolean(el && el.getClientRects().length); },
+    drawer() { const b = q('#menuBtn'); if (this.seen(b) && b.getAttribute('aria-expanded') !== 'true') b.click(); },
+    load(id) { this.drawer(); const b = qa('#sideList [data-spec]').find((x) => x.dataset.spec === id); if (!b) return false; b.click(); return true; },
+    fresh() { this.drawer(); q('#newCheck').click(); },
+    tone(id) { return q('#sideList [data-spec="' + id + '"] .dot-s')?.dataset.tone ?? null; },
+    bar(barId, menuId) { const b = q('#' + barId); if (this.seen(b)) { b.click(); return true; } return b || !barId ? this.menu(menuId) : false; },
+    reset() { return this.seen(q('#moreBtn')) && (this.seen(q('#btnReset')) ? (q('#btnReset').click(), true) : this.menu('menuReset')); },
+    edit() { return this.bar('btnEdit', 'menuEdit'); },
     go(page) { q('#nav-' + page).click(); },
     menu(id) { if (!q('#moreMenu')) q('#moreBtn').click(); const b = q('#' + id); if (!b || b.disabled) { q('#moreBtn').click(); return false; } b.click(); return true; },
     set(s, v) { const el = q(s); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); },

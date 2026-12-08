@@ -38,6 +38,7 @@ const {
   z3Machine,
   isZ3Current,
   overlayMachine,
+  shellMachine,
   canvasMachine,
   effectiveCanvasMode,
 } = await import('../public/src/machines.ts');
@@ -45,11 +46,12 @@ const {
   S, activeResult, loadSpec, resetSpec, setParam, setAssumption, undo, setStep, togglePlay, stopPlaying,
   walk, backToTrace, setMode, setDockTab, openOverlay, closeOverlay, setHandoffTab, setHandoffView,
   toggleBack, askPlain, askClaudeFix, formalize, loadIRJson, runZ3Check, backSig, effectiveInvStatus,
-  effectiveVerdict, hasZ3Disagreement,
+  effectiveVerdict, hasZ3Disagreement, newCheck, editRules, backToSpec, toggleDrawer, closeDrawer, removeCustom, specStatus, allSpecs, applyFix,
 } = await import('../public/src/state.ts');
 const { STORE_KEY } = await import('../public/src/storage.ts');
 import { FORMALIZE_EXAMPLE } from '../server/lib/prompts.ts';
 import { getPreset } from '../shared/presets/index.ts';
+import { proposeFix } from '../shared/solver.ts';
 import { getCase } from '../evals/cases.ts';
 import { getStressCase } from '../evals/stress-cases.ts';
 
@@ -371,22 +373,22 @@ test('composerMachine keeps busy true across formalizing -> saving and guards ed
 
 // --- 7. overlayMachine ------------------------------------------------------------
 
-test('overlayMachine cancels busy formalization on close or overlay switch and manages handoff view/tabs', () => {
+test('overlayMachine opens only handoff or compare (the composer is a page, not an overlay) and manages handoff view/tabs', () => {
   let st = overlayMachine.initial();
   assert.equal(st.kind, 'closed');
   assert.equal(overlayMachine.step(st, { type: 'CLOSE' }).changed, false);
   assert.equal(overlayMachine.step(st, { type: 'OPEN', name: 'bogus' }).changed, false);
+  assert.equal(overlayMachine.step(st, { type: 'OPEN', name: 'composer' }).changed, false, 'there is no composer overlay any more');
+  assert.equal(overlayMachine.step(st, { type: 'OPEN', name: 'closed' }).changed, false);
 
-  let out = overlayMachine.step(st, { type: 'OPEN', name: 'composer' });
+  let out = overlayMachine.step(st, { type: 'OPEN', name: 'compare' });
   st = out.state;
-  assert.equal(st.kind, 'composer');
-  assert.deepEqual(out.effects, [{ type: 'clearComposerError' }]);
+  assert.equal(st.kind, 'compare');
+  assert.deepEqual(out.effects, []);
 
-  // Switching directly from composer -> handoff emits cancelFormalizeIfBusy
   out = overlayMachine.step(st, { type: 'OPEN', name: 'handoff' });
   st = out.state;
   assert.equal(st.kind, 'handoff');
-  assert.deepEqual(out.effects, [{ type: 'cancelFormalizeIfBusy' }]);
 
   // Handoff tab & view switching
   st = overlayMachine.transition(st, { type: 'SET_HANDOFF_TAB', tab: 'model_z3.py' });
@@ -397,11 +399,43 @@ test('overlayMachine cancels busy formalization on close or overlay switch and m
   assert.equal(st.handoffView, 'markdown');
   assert.equal(overlayMachine.step(st, { type: 'SET_HANDOFF_VIEW', view: 'html' }).changed, false);
 
-  // Closing composer also emits cancelFormalizeIfBusy
-  st = overlayMachine.transition(st, { type: 'OPEN', name: 'composer' });
   out = overlayMachine.step(st, { type: 'CLOSE' });
   assert.equal(out.state.kind, 'closed');
+  assert.equal(out.state.handoffTab, 'model_z3.py', 'closing keeps the chosen file tab');
+});
+
+test('shellMachine lands on + New check, cancels busy formalization when a spec opens, and owns the drawer', () => {
+  let st = shellMachine.initial();
+  assert.deepEqual(st, { view: 'compose', drawer: false, editing: null }, 'boot lands on + New check');
+  assert.equal(shellMachine.step(st, { type: 'NEW_CHECK' }).changed, false);
+  assert.equal(shellMachine.step(st, { type: 'CLOSE_DRAWER' }).changed, false);
+
+  // Opening a spec from the composer cancels any in-flight formalization.
+  let out = shellMachine.step(st, { type: 'OPEN_SPEC' });
+  st = out.state;
+  assert.equal(st.view, 'spec');
   assert.deepEqual(out.effects, [{ type: 'cancelFormalizeIfBusy' }]);
+  assert.equal(shellMachine.step(st, { type: 'OPEN_SPEC' }).changed, false);
+
+  // The drawer toggles, and picking a spec or + New check closes it.
+  st = shellMachine.transition(st, { type: 'TOGGLE_DRAWER' });
+  assert.equal(st.drawer, true);
+  out = shellMachine.step(st, { type: 'OPEN_SPEC' });
+  assert.equal(out.state.drawer, false);
+  assert.deepEqual(out.effects, [], 'switching between specs has nothing to cancel');
+  st = shellMachine.transition(st, { type: 'TOGGLE_DRAWER' });
+  assert.equal(st.drawer, false);
+  st = shellMachine.transition(st, { type: 'TOGGLE_DRAWER' });
+  out = shellMachine.step(st, { type: 'NEW_CHECK' });
+  st = out.state;
+  assert.deepEqual(st, { view: 'compose', drawer: false, editing: null });
+  assert.deepEqual(out.effects, [{ type: 'clearComposerError' }]);
+
+  // Edit rules remembers which spec to go back to; a plain + New check forgets it.
+  st = shellMachine.transition(shellMachine.transition(st, { type: 'OPEN_SPEC' }), { type: 'NEW_CHECK', editing: 'payments' });
+  assert.deepEqual(st, { view: 'compose', drawer: false, editing: 'payments' });
+  assert.equal(shellMachine.transition(st, { type: 'NEW_CHECK' }).editing, null);
+  assert.equal(shellMachine.transition(st, { type: 'OPEN_SPEC' }).editing, null);
 });
 
 // --- 8. canvasMachine -------------------------------------------------------------
@@ -629,7 +663,7 @@ test('mutating a spec mid-flight aborts in-flight compare & backtranslate instea
   await pPlain;
 });
 
-test('switching overlay away from busy composer cancels formalization and prevents loadIRJson while busy', async () => {
+test('opening a spec from the busy composer cancels formalization and prevents loadIRJson while busy', async () => {
   const pending: { url?: RequestInfo | URL; signal: AbortSignal; d: ReturnType<typeof deferred> }[] = [];
   globalThis.fetch = (_url, init) => {
     const d = deferred();
@@ -642,7 +676,10 @@ test('switching overlay away from busy composer cancels formalization and preven
     return d.promise;
   };
 
-  openOverlay('composer');
+  newCheck();
+  assert.equal(S.shell, 'compose');
+  openOverlay('handoff');
+  assert.equal(S.overlay, null, 'no overlay opens over + New check');
   const p = formalize(FORMALIZE_EXAMPLE.spec);
   assert.equal(S.composer.busy, true);
   assert.equal(S.composer.phase, 'formalizing');
@@ -653,9 +690,12 @@ test('switching overlay away from busy composer cancels formalization and preven
   assert.equal(S.specId, beforeSpec);
   assert.equal(S.composer.busy, true);
 
-  // Opening another overlay cancels the active formalization cleanly
-  openOverlay('handoff');
-  assert.equal(S.overlay, 'handoff');
+  // + New check again keeps the run going; opening a spec cancels it cleanly
+  newCheck();
+  assert.equal(S.composer.busy, true);
+  loadSpec('iam');
+  assert.equal(S.shell, 'spec');
+  assert.equal(S.specId, 'iam');
   assert.equal(S.composer.busy, false);
   assert.equal(S.composer.phase, 'idle');
   assert.equal(pending[0].signal.aborted, true);
@@ -808,11 +848,11 @@ test('SSE formalize() unlocks spec on ir_ready and attaches late diagram without
   });
   globalThis.fetch = async () => new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 
-  openOverlay('composer');
+  newCheck();
   const task = formalize(FORMALIZE_EXAMPLE.spec);
-  // Wait until ir_ready has unlocked the workspace
-  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
-  assert.equal(S.overlay, null, 'workspace unlocks immediately upon ir_ready before diagram arrives');
+  // Wait until ir_ready has opened the verified spec
+  for (let i = 0; i < 30 && S.shell !== 'spec'; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(S.shell, 'spec', 'the composer hands over to the verified spec upon ir_ready, before the diagram arrives');
   assert.equal(S.ir?.diagram, null, 'diagram has not arrived yet');
   // User edits a parameter while diagram is still generating!
   setParam('price', 30);
@@ -900,10 +940,10 @@ test('P2-5: late SSE diagram and done metadata persist to stored custom/catalog 
   });
   globalThis.fetch = async () => new Response(makeStream(), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 
-  openOverlay('composer');
+  newCheck();
   const task = formalize(FORMALIZE_EXAMPLE.spec);
-  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
-  assert.equal(S.overlay, null);
+  for (let i = 0; i < 30 && S.shell !== 'spec'; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(S.shell, 'spec');
   setParam('price', 30);
   gateRelease.resolve();
   await task;
@@ -951,9 +991,9 @@ test('P2-5: late SSE diagram and done metadata persist to stored custom/catalog 
       },
     }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
   };
-  openOverlay('composer');
+  newCheck();
   const task2 = formalize(FORMALIZE_EXAMPLE.spec);
-  for (let i = 0; i < 30 && S.overlay !== null; i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 30 && S.shell !== 'spec'; i++) await new Promise((r) => setTimeout(r, 10));
   gate2.resolve();
   await task2;
   assert.equal(postedToSpecs.length, 1);
@@ -1020,4 +1060,71 @@ test('runZ3Check drops stale response if user edits spec mid-flight', async () =
   await p;
   assert.equal(S.z3.status, 'idle');
   assert.equal(effectiveInvStatus(activeResult().invariants[0]), activeResult().invariants[0].status);
+});
+
+// --- 10. Workspace shell: + New check, Edit rules, drawer, live status dots ---------
+
+test('workspace shell: Edit rules prefills and returns, + New check clears the edit, and the drawer closes on navigation', () => {
+  loadSpec('payments');
+  assert.equal(S.shell, 'spec');
+  const before = JSON.stringify(S.ir);
+
+  openOverlay('handoff');
+  editRules();
+  assert.equal(S.shell, 'compose');
+  assert.equal(S.overlay, null, 'Edit rules leaves the handoff page');
+  assert.equal(S.editing, 'payments');
+  assert.ok(S.composer.text.split('\n').length >= 2, 'the rules are prefilled one sentence per line');
+  backToSpec();
+  assert.equal(S.shell, 'spec');
+  assert.equal(S.editing, null);
+  assert.equal(S.composer.text, '', 'going back discards the prefilled copy');
+  assert.equal(JSON.stringify(S.ir), before, 'cancelling Edit rules leaves the spec untouched');
+
+  editRules();
+  newCheck();
+  assert.equal(S.shell, 'compose');
+  assert.equal(S.editing, null);
+  assert.equal(S.composer.text, '', '+ New check starts from an empty composer');
+  backToSpec();
+  assert.equal(S.shell, 'spec', 'the open spec is still one step away');
+
+  toggleDrawer();
+  assert.equal(S.drawer, true);
+  closeDrawer();
+  assert.equal(S.drawer, false);
+  toggleDrawer();
+  loadSpec('iam');
+  assert.equal(S.drawer, false, 'picking a spec closes the drawer');
+  toggleDrawer();
+  newCheck();
+  assert.equal(S.drawer, false, '+ New check closes the drawer');
+});
+
+test('sidebar status dots follow the live verdict of the open spec and the stored verdict of the others', () => {
+  loadSpec('payments');
+  const row = (id: string) => present(allSpecs().find((sp) => sp.id === id));
+  assert.equal(specStatus(row('payments')).tone, 'bad');
+  assert.equal(specStatus(row('iam')).tone, 'bad', 'a spec that is not open reports its stored verdict');
+
+  // Repairing the open spec turns its dot green at once, without touching the stored record.
+  const out = proposeFix(present(S.ir), {}, { maxMs: 5000 });
+  assert.equal(out.found, true);
+  if (out.found) applyFix(out.fix);
+  assert.equal(effectiveVerdict(), 'proven');
+  assert.deepEqual(specStatus(row('payments')), { tone: 'ok', label: 'All hold' });
+  loadSpec('iam');
+  assert.equal(specStatus(row('payments')).tone, 'bad', 'edits are per session: the stored spec is still broken');
+
+  // A check the user loads themselves is listed first and can be deleted.
+  loadIRJson(JSON.stringify({ ...getPreset('payments'), id: 'custom_dot_probe', title: 'Dot probe' }));
+  assert.equal(S.specId, 'custom_dot_probe');
+  assert.equal(row('custom_dot_probe').origin, 'custom');
+  assert.equal(allSpecs()[0].id, 'custom_dot_probe', 'the user\'s own checks are listed first');
+
+  // Deleting the open custom spec lands on + New check with nothing loaded.
+  removeCustom('custom_dot_probe');
+  assert.equal(S.shell, 'compose');
+  assert.equal(S.ir, null);
+  assert.equal(allSpecs().some((sp) => sp.id === 'custom_dot_probe'), false);
 });

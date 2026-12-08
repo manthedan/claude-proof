@@ -1,0 +1,45 @@
+// Workspace sidebar: brand, + New check, every check with its live status dot, and the server status line.
+import { requiredElement, h, s, btn, fill, heldId, focusId } from './dom.ts';
+import { S, allSpecs, loadSpec, removeCustom, newCheck, closeDrawer, specStatus } from './state.ts';
+
+const mark = () => s('svg', { class: 'brand-mark', viewBox: '0 0 28 28', width: '20', height: '20', 'aria-hidden': 'true' },
+  s('rect', { width: '28', height: '28', rx: '7' }),
+  s('path', { d: 'M9 14.4l3.3 3.3L19.2 10' }));
+
+/** One calm line about what this server can do. It names capabilities, never how they are configured. */
+export function serverLine() {
+  const { status, z3Available } = S.live;
+  if (status === 'unknown') return 'Connecting…';
+  if (status === 'offline') return 'Offline · checks run locally';
+  return `${status === 'live' ? 'Live Claude' : 'Local'}${z3Available ? ' · Z3 ready' : ''}`;
+}
+
+function row(sp: ReturnType<typeof allSpecs>[number]) {
+  const on = S.shell === 'spec' && sp.id === S.specId, st = specStatus(sp);
+  return h('li', { class: 'side-row' },
+    btn([h('span', { class: 'dot-s', data: { tone: st.tone }, 'aria-hidden': 'true' }), h('span', { class: 'side-t', text: sp.short })],
+      () => loadSpec(sp.id), {
+        class: ['side-item', on && 'on'], id: `side-${sp.id}`, 'aria-current': on ? 'page' : null, 'aria-label': `${sp.title} (${st.label})`,
+        title: sp.title, data: { spec: sp.id, tone: st.tone },
+      }),
+    sp.origin === 'custom' ? btn('×', () => removeCustom(sp.id), { class: 'side-x', 'aria-label': `Delete ${sp.title}`, title: 'Delete this check' }) : null);
+}
+
+export function renderSidebar() {
+  const el = requiredElement('sidebar'), held = heldId(el), composing = S.shell === 'compose';
+  const specs = allSpecs(), mine = specs.filter((sp) => sp.origin !== 'preset'), bundled = specs.filter((sp) => sp.origin === 'preset');
+  el.classList.toggle('open', S.drawer);
+  requiredElement('drawerBack').hidden = !S.drawer;
+  fill(el,
+    h('div', { class: 'side-head' },
+      btn([mark(), h('span', { text: 'Claude Proof' })], newCheck, { class: 'brand', id: 'brand', title: 'New check' }),
+      btn('×', closeDrawer, { class: 'side-close', id: 'sideClose', 'aria-label': 'Close menu' })),
+    btn([h('span', { class: 'plus', 'aria-hidden': 'true' }, '+'), 'New check'], newCheck, {
+      class: ['side-new', composing && 'on'], id: 'newCheck', 'aria-current': composing ? 'page' : null,
+    }),
+    h('nav', { class: 'side-list', id: 'sideList', 'aria-label': 'Checks' },
+      mine.length ? h('ul', { class: 'side-group', id: 'sideMine' }, mine.map(row)) : null,
+      h('ul', { class: 'side-group', id: 'sideBundled' }, bundled.map(row))),
+    h('p', { class: 'side-foot', id: 'sideStatus', data: { status: S.live.status }, text: serverLine() }));
+  focusId(held);
+}

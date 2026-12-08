@@ -59,6 +59,7 @@ export function requiredElement(id: string) {
   if (!el) throw new Error(`Missing workspace element #${id}`);
   return el;
 }
+export const joinList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0] ?? '');
 export const plural = (n: number, one: string, many = `${one}s`) => `${Number(n).toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
