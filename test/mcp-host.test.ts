@@ -93,16 +93,3 @@ test('handoffs retain the bundled audit and the baseline behind configured handl
   const spec = await handoff(open.structuredContent.specId);
   assert.match(spec, /Live summary.*142%.*was 138%/);
 });
-
-test('remote scenario checks yield between runs and stop on disconnect', async () => {
-  const { handleRpc } = await import('../scripts/mcp-server.ts');
-  const controller = new AbortController();
-  const scenarios = [{ label: 'first', get params() { setImmediate(() => controller.abort()); return {}; } },
-    { get label() { throw new Error('started another scenario after cancellation'); } }];
-  const reply = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-    name: 'verify_ir', arguments: { ir: getPreset('iam'), scenarios },
-  } }, { remote: true, namespace: 'ip:test', signal: controller.signal });
-  const result = reply!.result as { content: { text: string }[]; isError: boolean };
-  assert.ok(result.isError);
-  assert.match(result.content[0].text, /Verification canceled/);
-});

@@ -1,26 +1,21 @@
 #!/usr/bin/env node
 import { IR_AUTHORING_GUIDE, IR_INPUT_SCHEMA, arr, s, b, obj, n, en } from './mcp-guide.ts';
-import type { CheckedModel, VerifyOptions, Diagnostic, Reading, Provenance, IR } from '../shared/types.ts';
-import { normalizeIR, validateIR, validateParamOverrides, validateRawIRContainers, applyConfig } from '../shared/ir.ts';
-import { verify, proposeFix, stepActionIds } from '../shared/solver.ts';
-import { diffIR, mustReach } from '../shared/algebra.ts';
-import { runGate } from '../shared/gate.ts';
+import type { CheckedModel, Provenance, IR } from '../shared/types.ts';
 import { MAX_SPEC_CHARS, formalizePipeline, type FormalizeProgressEvent } from '../server/lib/formalize.ts';
 import { isLive, callClaude } from '../server/lib/claude.ts';
 import type { ModelCall } from '../server/lib/roundtrip.ts';
 import { createSpecStore, specsDir as defaultSpecsDir } from '../server/lib/spec-store.ts';
 import {
-  generateHandoff, extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
+  extractContractDigestHeader, extractSpecDigest, base64ToUtf8, sha256Hex,
 } from '../shared/codegen.ts';
 import { pyName, pyVal } from '../shared/codegen-expressions.ts';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { findSensitiveGuards, findAtomicFolds, checkSpecTeeth } from '../shared/probes.ts';
-import { checkMcpModel } from '../server/lib/mcp-model-check.ts';
 import { isZ3Available, runZ3Async } from '../server/lib/z3-service.ts';
 import path from 'node:path';
 import { remember, recall, type Source } from './mcp-sessions.ts';
-import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { compute, prepareIr, MAX_SCENARIOS, type OperationName } from './mcp-operations.ts';
+import { remoteCompute } from '../server/lib/mcp-compute.ts';
 import { createInterface } from 'node:readline';
 
 export { MCP_Z3_TIMEOUT_MS } from './z3-runner.ts';
@@ -38,7 +33,7 @@ const verifyOpts = {
   params: { type: 'object', description: 'Parameter overrides (name -> int | bool).' },
   depth: n('Optional BFS depth bound (1..40).'),
 };
-const MAX_SCENARIOS = 12;
+
 const scenarioSchema = obj({ label: s(), params: { type: 'object', additionalProperties: { type: ['integer', 'boolean'] } },
   assumptions: { type: 'object', additionalProperties: en(['yes', 'no', 'unknown']) } }, ['label']);
 const source = { ir: IR_INPUT_SCHEMA, specId: s('Bundled ID or session handle returned by an earlier call.') };
@@ -71,7 +66,6 @@ export const MCP_TOOLS = [
   tool('get_ir_guide', 'Read the complete IR authoring guide.', [], {}),
 ];
 
-const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
 const isPlain = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v)));
 
@@ -175,40 +169,6 @@ export function verifyContractDigest(specMd: string, testModelPy: string, expect
 
 interface RpcRequest { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: Record<string, unknown> }
 interface RpcResponse { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
-type Prepared = { ok: true; ir: IR; base: IR; provenance?: Provenance; warnings: Diagnostic[]; opts: VerifyOptions };
-
-function prepareIr(args: Record<string, unknown>, field: 'ir' | 'irA' | 'irB' = 'ir', allowInvalid = false): Prepared | { ok: false; [k: string]: unknown } {
-  if (!isPlain(args[field])) {
-    const message = `"${field}" is required and must be a JSON object describing a Claude Proof IR.`;
-    return { ok: false, error: 'missing_ir', message, diagnostics: [{ path: field, code: 'missing_ir', message }] };
-  }
-  const diagnostics: Diagnostic[] = [], opts: VerifyOptions = {};
-  for (const key of ['assumptions', 'params'] as const) {
-    if (args[key] === undefined) continue;
-    if (!isPlain(args[key])) diagnostics.push({ path: key, code: 'schema', message: `${key} overrides must be a plain object` });
-    else if (key === 'assumptions') opts.assumptions = args[key] as Record<string, Reading>;
-    else opts.params = args[key] as Record<string, number | boolean>;
-  }
-  if (typeof args.depth === 'number' && Number.isInteger(args.depth)) opts.depth = args.depth;
-  if (diagnostics.length) return { ok: false, diagnostics };
-  if (!allowInvalid) {
-    const containerErrors = validateRawIRContainers(args[field]);
-    if (containerErrors.length) return { ok: false, diagnostics: containerErrors };
-  }
-  const base = normalizeIR(args[field]) as IR, baseVal = validateIR(base);
-  if (!baseVal.ok) return allowInvalid ? { ok: true, ir: base, base, warnings: baseVal.warnings, opts } : { ok: false, diagnostics: baseVal.errors };
-  for (const [id, reading] of Object.entries(opts.assumptions ?? {})) {
-    if (!base.assumptions.some(a => a.id === id) || !['yes', 'no', 'unknown'].includes(reading)) {
-      return { ok: false, diagnostics: [{ path: 'assumptions', code: 'invalid_override', message: `Invalid assumption override for "${id}".` }] };
-    }
-  }
-  const paramErrors = validateParamOverrides(base, opts.params);
-  if (paramErrors.length) return { ok: false, diagnostics: paramErrors };
-  const effective = applyConfig(base, opts), effVal = validateIR(effective);
-  if (!effVal.ok && !allowInvalid) return { ok: false, diagnostics: effVal.errors };
-  return { ok: true, ir: effective, base, warnings: effVal.warnings, opts };
-}
-
 export type RpcNotify = (notification: Record<string, unknown>) => void;
 export interface RpcOptions {
   namespace?: string;
@@ -241,50 +201,25 @@ async function resolveIr(args: Args, ctx: ToolContext, field: 'ir' | 'irA' | 'ir
   const prep = prepareIr({ ...args, [field]: source.ir }, field, allowInvalid);
   return prep.ok ? { ...prep, base: source.base, provenance: source.provenance } : prep;
 }
-const withIr = (fn: (prep: Prepared, args: Args, ctx: ToolContext) => ReturnType<Handler>, allowInvalid = false): Handler => async (args, ctx) => {
+const withIr = (name: OperationName, allowInvalid = false): Handler => async (args, ctx) => {
   const prep = await resolveIr(args, ctx, 'ir', allowInvalid);
   if (!prep.ok) return prep;
   const specId = args.specId && !Object.keys(prep.opts).length ? args.specId : remember(prep, ctx.namespace);
-  const out = await fn(prep, args, ctx);
+  const run = ctx.remote ? remoteCompute : compute;
+  const context = { remote: ctx.remote };
+  let out;
+  if (name === 'verify_ir' && args.useZ3 === true) {
+    const batch = args.scenarios === undefined ? undefined : await run({ name: 'scenarios', prep, args, context }, ctx.signal);
+    if (batch && !batch.ok) return { ...batch, specId };
+    // The Z3 service runs baseline BFS in its own worker and manages the Python subprocess.
+    const z3 = await runZ3Async(prep.ir, { includeModelCheck: true, signal: ctx.signal });
+    out = await compute({ name, prep, args, context: { z3, batch, signal: ctx.signal } });
+  } else {
+    const z3Available = name === 'open_workbench' && ctx.demoAccess !== false && await isZ3Available();
+    out = await run({ name, prep, args, context: { ...context, z3Available } }, ctx.signal);
+  }
   return { ...out, specId, ...(isPlain(out.structuredContent) ? { structuredContent: { ...out.structuredContent, specId } } : {}) };
 };
-
-function shortestViolation(result: CheckedModel, id: string) {
-  return result.branches.reduce<CheckedModel['invariants'][number]['violation']>((best, branch) => {
-    const trace = branch.traces[id];
-    return trace && (!best || trace.steps.length < best.steps.length) ? trace : best;
-  }, null);
-}
-
-function brokenInvariants(result: CheckedModel) {
-  return result.invariants.flatMap(({ id, name }) => {
-    const trace = shortestViolation(result, id);
-    return trace ? [{ id, name, trace }] : [];
-  });
-}
-
-function deadActionWarnings(result: CheckedModel, blockingTargets: string[] = []) {
-  return result.actionStats.filter(a => !a.enabled && !blockingTargets.includes(`action:${a.id}`)).map(a => ({
-    code: 'dead_action_under_default_params', actionId: a.id,
-    message: `Action "${a.id}" never fired in the states explored under the current parameters.`,
-  }));
-}
-
-async function checkScenarios(ir: IR, scenarios: unknown, ctx: ToolContext) {
-  if (!Array.isArray(scenarios) || scenarios.length > MAX_SCENARIOS) return { ok: false, error: 'Expected at most 12 scenarios.' };
-  const scenarioResults = [];
-  for (const item of scenarios) {
-    if (ctx.remote) await yieldTurn();
-    if (ctx.signal?.aborted) return { ok: false, error: 'Verification canceled.' };
-    if (!isPlain(item) || typeof item.label !== 'string') return { ok: false, error: 'Each scenario needs a string label.' };
-    const prep = prepareIr({ ir, params: item.params, assumptions: item.assumptions });
-    if (!prep.ok) return { ...prep, label: item.label };
-    const result = verify(prep.ir);
-    if (!result.ok) return { ok: false, label: item.label, diagnostics: result.errors };
-    scenarioResults.push({ solver: 'bfs', label: item.label, verdict: result.verdict, statesExplored: result.statesExplored, brokenInvariants: brokenInvariants(result) });
-  }
-  return { ok: true, scenarioResults };
-}
 
 const PHASE_MESSAGES: Record<string, string> = {
   formalize: 'formalize: compiling specification into IR',
@@ -325,83 +260,11 @@ function makeProgressReporter(
 
 const TOOL_HANDLERS: Record<string, Handler> = {
   get_ir_guide: () => ({ ok: true, guide: IR_AUTHORING_GUIDE }),
-  open_workbench: withIr(async (prep, _args, ctx) => {
-    const result = verify(prep.ir);
-    return { ok: result.ok, verdict: result.ok ? result.verdict : null,
-      openQuestions: prep.ir.assumptions.filter(a => a.defaultState === 'unknown').map(({ id, question }) => ({ id, question })),
-      counterexamples: result.ok ? result.invariants.flatMap(v => v.violation ? [{ id: v.id, name: v.name, assumptions: v.violation.assign, actions: stepActionIds(v.violation.steps) }] : []) : [],
-      structuredContent: { ir: prep.ir, base: prep.base, provenance: prep.provenance, z3Available: ctx.demoAccess !== false && await isZ3Available(), result } };
-  }),
-  run_faithfulness_probes: withIr(({ ir }, _args, ctx) => {
-    const deadline = ctx.remote ? Date.now() + 8000 : Infinity;
-    const checked = verify(ir);
-    const options = () => ({ baseline: checked, maxMs: deadline - Date.now() });
-    const { baseline, ms, ...guards } = findSensitiveGuards(ir, options());
-    const { baseline: foldBase, ms: foldMs, ...folds } = findAtomicFolds(ir, options());
-    const { baseline: teethBase, ms: teethMs, ...specTeeth } = checkSpecTeeth(ir, options());
-    const summary = `${guards.findings.length} guard-drop check(s) broke an invariant (confirming those guards are load-bearing); ${specTeeth.withTeeth.length}/${specTeeth.checked} invariants broke under mutation.`;
-    return { ok: guards.ok && folds.ok && specTeeth.ok, summary, guards, folds, specTeeth,
-      ...(specTeeth.truncated || specTeeth.inconclusive.length ? { note: 'Mutation coverage was limited by probe budgets, state bounds, or unexercised mutations. Settle open assumptions or reduce state bounds to tighten the check.' } : {}) };
-  }),
-  verify_ir: withIr(async (prep, args, ctx) => {
-    const batch = args.scenarios === undefined ? undefined : await checkScenarios(prep.ir, args.scenarios, ctx);
-    if (batch && !batch.ok) return batch;
-    if (ctx.remote && batch) await yieldTurn();
-    if (ctx.signal?.aborted) return { ok: false, error: 'Verification canceled.' };
-    const job = args.useZ3 === true ? await runZ3Async(prep.ir, { includeModelCheck: true, signal: ctx.signal }) : null;
-    if (job && !job.modelCheck) return { ok: false, error: job.ok ? 'z3_error' : job.error, message: job.ok ? 'Missing verification result.' : job.message };
-    const { result, issues, question: q } = job?.modelCheck ?? checkMcpModel(prep.ir);
-    if (!result.ok) return { ok: false, diagnostics: result.errors };
-    let verdict: string = result.verdict, counts = { ...result.counts };
-    let invariants = result.invariants.map((v) => ({
-      id: v.id, name: v.name, status: v.status as string, brokenIn: v.brokenIn, branches: v.branches, hinges: v.hinges,
-      shortestCounterexample: v.counterexample ? stepActionIds((shortestViolation(result, v.id) ?? v.counterexample).steps) : null,
-    }));
-    let reconciliation: Record<string, unknown> | undefined;
-    let receipt: unknown = null;
-    if (job) {
-      const { modelCheck, ...z3 } = job;
-      receipt = z3;
-      if (!z3.ok) reconciliation = z3.error === 'z3_unavailable'
-        ? { usedZ3: true, z3Available: false, reason: z3.message }
-        : { usedZ3: true, z3Available: true, error: z3.message };
-      else {
-        invariants = invariants.map((item, i) => ({ ...item, status: z3.invariants[i].reconciled }));
-        counts = { proven: 0, bounded: 0, broken: 0, ambiguous: 0, error: 0, incomplete: 0 };
-        for (const { status: st } of invariants) if (Object.hasOwn(counts, st)) counts[st as keyof typeof counts]++;
-        verdict = z3.reconciled;
-        reconciliation = {
-          usedZ3: true, z3Available: true, jsVerdict: result.verdict, z3Verdicts: Object.fromEntries(z3.invariants.map(v => [v.id, v.z3Status])),
-          inductive: z3.inductive, horizon: z3.horizon, reconciledVerdict: verdict,
-        };
-      }
-    }
-    return {
-      ok: true, verdict, counts, exhaustive: result.exhaustive, complete: result.complete, statesExplored: result.statesExplored,
-      ...(job && batch ? { scenarioNote: "Z3 verification covers the baseline only. Scenarios ran explicit BFS." } : {}),
-      ...(receipt ? { z3: receipt } : {}),
-      depth: result.depth, invariants, warnings: [...result.warnings, ...deadActionWarnings(result)], diagnostics: [...prep.warnings, ...issues],
-      question: q ? { assumptionId: q.assumptionId, headline: q.headline, question: q.question, breaksIf: q.breaksIf } : null,
-      brokenInvariants: brokenInvariants(result),
-      ...(batch ? { scenarioResults: batch.scenarioResults } : {}),
-      ...(job?.ok && result.exhaustive && job.invariants.every(i => i.basis === 'exhaustive') && !Object.keys(job.inductive).length
-        ? { z3Note: 'Explicit state space was exhausted completely across all reachable states, so k-induction was unnecessary.' } : {}),
-      ...(reconciliation ? { reconciliation } : {}),
-    };
-  }),
-  gate_spec: withIr((prep, args) => {
-    const gate = runGate(prep.ir, { sourceText: typeof args.sourceText === 'string' ? args.sourceText : undefined });
-    return {
-      ok: true, valid: gate.ok, clean: gate.clean, blockingCount: gate.diagnostics.filter((d) => d.blocking).length,
-      brokenInvariants: gate.result ? brokenInvariants(gate.result) : [],
-      warnings: gate.result ? deadActionWarnings(gate.result, gate.diagnostics.filter(d => d.blocking && d.code === 'dead_action').map(d => d.path)) : [],
-      diagnostics: gate.diagnostics, verdict: gate.result?.ok ? gate.result.verdict : null,
-    };
-  }, true),
-  propose_fix: withIr((prep) => {
-    const { found, fix, alternatives, reason, tried, ms } = proposeFix(prep.ir);
-    return { ok: true, found, fix, alternatives, reason, tried, ms };
-  }),
+  open_workbench: withIr('open_workbench'),
+  run_faithfulness_probes: withIr('run_faithfulness_probes'),
+  verify_ir: withIr('verify_ir'),
+  gate_spec: withIr('gate_spec', true),
+  propose_fix: withIr('propose_fix'),
   async formalize_spec(args, ctx) {
     if (args.ir !== undefined) {
       if (args.spec !== undefined) return { ok: false, error: 'Supply either spec or ir.' };
@@ -429,11 +292,7 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const specId = remember({ ir, base: ir, provenance }, ctx.namespace);
     return { ...summary, specId, structuredContent: { ...output, base: ir, provenance, specId } };
   },
-  generate_handoff: withIr((prep, args) => {
-    const omitted = strList(args.omittedSentences);
-    const h = generateHandoff(prep.ir, { omittedSentences: omitted, provenance: prep.provenance, baseline: prep.base });
-    return { ok: true, hardened: h.hardened, contractDigest: h.contractDigest, contractDigestShort: h.contractDigestShort, files: Object.fromEntries(h.files.map((f) => [f.name, f.content])) };
-  }),
+  generate_handoff: withIr('generate_handoff'),
   verify_contract_digest(args) {
     if (typeof args.specMd !== 'string' || typeof args.testModelPy !== 'string') return { ok: false, error: 'Both "specMd" and "testModelPy" strings are required.' };
     return verifyContractDigest(args.specMd, args.testModelPy, typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
@@ -442,26 +301,10 @@ const TOOL_HANDLERS: Record<string, Handler> = {
     const prepA = await resolveIr(args, ctx, 'irA'), prepB = await resolveIr(args, ctx, 'irB');
     if (!prepA.ok) return prepA;
     if (!prepB.ok) return prepB;
-    const observableVars = strList(args.observableVars);
-    const diff = diffIR(prepA.ir, prepB.ir, { ...(prepA.opts.depth !== undefined ? { depth: prepA.opts.depth } : {}), ...(observableVars ? { observableVars } : {}) });
-    if (diff.status === 'incompatible') return { ok: false, ...diff };
-    if (diff.status !== 'diverges') return { ok: true, ...diff };
-    return {
-      ok: true, status: diff.status, divergenceKind: diff.divergenceKind, statesExplored: diff.statesExplored,
-      ...(diff.divergenceKind === 'invariant' ? { invariantId: diff.invariantId, detail: diff.detail } : {}),
-      actions: diff.witness ? stepActionIds(diff.witness.steps) : null, witness: diff.witness ?? null,
-    };
+    const run = ctx.remote ? remoteCompute : compute;
+    return run({ name: 'diff_specs', prep: prepA, args: { observableVars: args.observableVars, irB: prepB.ir }, context: {} }, ctx.signal);
   },
-  must_reach: withIr((prep, args) => {
-    if (typeof args.expr !== 'string' || !args.expr.trim()) return { ok: false, error: 'invalid_expr', message: '"expr" must be a non-empty boolean state expression string.' };
-    const res = mustReach(prep.ir, args.expr);
-    if (res.status === 'inconclusive' && res.error) return { ok: false, error: 'invalid_expr', message: res.error };
-    if (res.status === 'reachable') {
-      const { invariantId: _unused, violatedAt, ...rest } = res.witness;
-      return { ok: true, status: res.status, statesExplored: res.statesExplored, actions: stepActionIds(res.witness.steps), witness: { ...rest, expr: args.expr, reachedAt: violatedAt } };
-    }
-    return { ok: true, ...res };
-  }),
+  must_reach: withIr('must_reach'),
 };
 
 function negotiateProtocolVersion(params: Record<string, unknown>): string {
