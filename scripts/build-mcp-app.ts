@@ -3,6 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 
 // Package the emitted module graph as local factories. The entry point alone uses top-level await.
+// The embedded page cannot fetch from this server, so its icon links and web font are dropped; titles fall back to the system serif.
 export async function buildMcpApp(stage: string) {
   const modules = new Map<string, string>();
   async function visit(id: string) {
@@ -33,8 +34,8 @@ await load("js/app.js");`;
   const css = await readFile(path.join(stage, 'styles.css'), 'utf8');
   const html = (await readFile(path.join(stage, 'index.html'), 'utf8'))
     .replace('<html ', '<html data-mcp-app="1" ')
-    .replace(/<link rel="icon"[^>]*>/g, '')
-    .replace(/<link rel="stylesheet"[^>]*>/, () => '<style>' + css + '</style>')
+    .replace(/<link rel="(?:icon|apple-touch-icon)"[^>]*>/g, '')
+    .replace(/<link rel="stylesheet"[^>]*>/, () => '<style>' + css.replace(/@font-face\s*\{[^}]*\}\n?/g, '') + '</style>')
     .replace(/<script type="module" src="[^"]+"><\/script>/, () => '<script type="module">' + script.replace(/<\/script/gi, '<\\/script') + '</script>');
   await writeFile(path.join(stage, 'mcp-app.html'), html);
 }

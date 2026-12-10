@@ -264,10 +264,10 @@ export async function runVerification({ steps, seed, out, strict, shots }: Retur
         const num = await ev(`(() => {
           const el = __v.qa('#doc .live.num').find((e) => !e.querySelector('.step.inc').disabled && !e.querySelector('.step.dec').disabled) ?? __v.q('#doc .live.num');
           if (!el) return null; const cs = getComputedStyle(el);
-          return { name: el.dataset.param, v0: Number(el.getAttribute('aria-valuenow')), canInc: !el.querySelector('.step.inc').disabled, cobalt: cs.color, bg: cs.backgroundColor };
+          return { name: el.dataset.param, v0: Number(el.getAttribute('aria-valuenow')), canInc: !el.querySelector('.step.inc').disabled, live: cs.color, bg: cs.backgroundColor };
         })()`);
         if (num) {
-          must(num.cobalt === 'rgb(36, 64, 230)' && (viewport !== DESKTOP || num.bg === 'rgba(0, 0, 0, 0)'), `Live value ${num.name} style wrong (${num.cobalt}, ${num.bg})`);
+          must(num.live === 'rgb(63, 110, 163)' && (viewport !== DESKTOP || num.bg === 'rgba(0, 0, 0, 0)'), `Live value ${num.name} style wrong (${num.live}, ${num.bg})`);
           const sel = `#doc .live.num[data-param="${num.name}"]`, now = () => ev<number>(`Number(__v.q('${sel}').getAttribute('aria-valuenow'))`);
           await ev(`(() => { const el = __v.q('${sel}'); el.focus(); __v.key(el, '${num.canInc ? 'ArrowRight' : 'ArrowLeft'}'); })()`);
           must(await now() !== num.v0, `Arrow key did not change live value ${num.name}`);

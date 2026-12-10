@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme-banner-dark.png">
+  <img src="docs/brand/readme-banner-light.png" alt="Claude Proof: spell-check for rules. The Payments example breaks in three steps." width="100%">
+</picture>
+
 # Claude Proof
 
 **Spell-check for rules.** Describe a policy in plain English — or point Claude at a stateful module in your codebase — and Claude Proof compiles the decidable core into a small transition system, model-checks it with BFS + **Z3**, returns the shortest sequence of events that breaks a guarantee (or the single question where two readings disagree), and exports a hash-locked contract for **Claude Code**.
@@ -23,6 +28,10 @@ Open the **[Medicaid *ex parte* demo](https://claude-proof.onrender.com/#spec=me
 3. Open **Hand off** to inspect the synchronized `SPEC.md`, `model_z3.py`, and locked Python (`test_model.py` / `sut_adapter.py`) or Node 24 TypeScript (`test_model.test.ts` / `sut_adapter.ts`) contracts.
 
 ### 2. Check your own specs or codebase via `/mcp`
+
+<img src="docs/brand/in-claude.png" alt="The Claude Proof workbench open beside a Claude conversation" width="100%">
+
+*Illustration: the workbench pane is a real capture of the Payments check in its MCP App layout; the conversation beside it is written to match what that check finds.*
 
 Connect `https://claude-proof.onrender.com/mcp` to **Claude Code**, **Claude.ai**, or **Claude Desktop** so your Claude session drives modeling while Claude Proof runs deterministic gating, faithfulness probes, BFS + Z3 verification, and renders the workbench inline (`ui://claude-proof/workbench`):
 
@@ -161,7 +170,8 @@ npm run check        # runs all 6 deterministic offline stages with 0 skips
 shared/        Pure isomorphic engine: expression AST, IR, BFS solver, probes, algebra, gate, codegen, FSM core
 server/        HTTP server (server.ts) and backend libs (Z3 service, worker pool, rate limiter, formalize machine)
 api/           Thin HTTP route handlers mounted by server/server.ts
-public/        Native ES module browser workbench, MCP App bridge, styles, robots.txt
+public/        Native ES module browser workbench, MCP App bridge, styles, fonts, icons, robots.txt
+docs/brand/    README light/dark hero banners, MCP illustration, and mark/wordmark SVGs
 data/specs/    Compiled Real-world & Example IR records
 evals/         Evaluation index (evals/README.md), matched-budget & ablation reports, deterministic local suite
 scripts/       Build, AST linter, headless UI verifier, MCP server/session/operations, Z3 runner
