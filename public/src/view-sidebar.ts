@@ -3,8 +3,9 @@ import { requiredElement, h, s, btn, fill, heldId, focusId } from './dom.ts';
 import { S, allSpecs, loadSpec, removeCustom, newCheck, closeDrawer, specStatus } from './state.ts';
 
 const mark = () => s('svg', { class: 'brand-mark', viewBox: '0 0 28 28', width: '20', height: '20', 'aria-hidden': 'true' },
-  s('rect', { width: '28', height: '28', rx: '7' }),
-  s('path', { d: 'M9 14.4l3.3 3.3L19.2 10' }));
+  s('rect', { width: '28', height: '28', rx: '6' }),
+  s('path', { d: 'M9 11.2l3.4 3.4L19.4 6.8' }),
+  s('path', { d: 'M7.4 20.4q1.65-3 3.3 0q1.65 3 3.3 0q1.65-3 3.3 0q1.65 3 3.3 0' }));
 
 /** One calm line about what this server can do. It names capabilities, never how they are configured. */
 export function serverLine() {

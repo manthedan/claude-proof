@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/readme-banner-dark.png">
+  <img src="docs/brand/readme-banner-light.png" alt="Claude Proof: spell-check for rules. The Payments example breaks in three steps." width="100%">
+</picture>
+
 # Claude Proof
 
 Spell-check for rules. Write a specification in plain English — or point Claude at a stateful protocol in your codebase — and Claude Proof compiles it to a bounded transition system, exhaustively model-checks it, surfaces the shortest sequence of events that breaks a guarantee, asks the single sharp question that settles an ambiguity, cross-checks with **Z3**, and exports a locked contract (`SPEC.md`, `model_z3.py`, plus Python (`test_model.py`, `sut_adapter.py`) or zero-dependency TypeScript (`test_model.test.ts`, `sut_adapter.ts`)) for **Claude Code** to implement against.
@@ -31,6 +36,10 @@ The explicit-state model checker runs in milliseconds inside your browser, backe
 3. Open **Hand off** to inspect the synchronized `SPEC.md`, runnable Z3 `k`-induction script, full-file-hashed Hypothesis `test_model.py`, and editable `sut_adapter.py`.
 
 ### 2. Live Claude Interactive Connector / MCP App (~60 seconds — try it on *your own* repo or spec)
+
+<img src="docs/brand/in-claude.png" alt="The Claude Proof workbench open beside a Claude conversation" width="100%">
+
+*Illustration: the workbench pane is a real capture of the Payments check in its MCP App layout; the conversation beside it is written to match what that check finds.*
 
 Connect **[https://claude-proof.onrender.com/mcp](https://claude-proof.onrender.com/mcp)** directly to **Claude.ai** or **Claude Desktop**.
 
