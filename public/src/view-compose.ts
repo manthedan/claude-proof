@@ -204,7 +204,7 @@ export function renderCompose() {
   fill(el, h('div', { class: 'compose-doc' },
     editing ? h('p', { class: 'compose-back' }, lk(['← Back to ', h('span', { text: editing.title })], backToSpec, { id: 'backToSpec' })) : null,
     h('h1', { id: 'composeTitle', text: 'Check your rules before you ship.' }),
-    h('p', { class: 'compose-sub', text: S.live.live ? 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' : 'Explore real-world checks below, or connect your own Claude via MCP to verify any spec or codebase — no server API key needed.' }),
+    h('p', { class: 'compose-sub', text: S.live.live ? 'Paste plain-English rules, a PRD, or a policy — catch loopholes and hidden assumptions before code ships.' : 'Explore real-world checks below, or connect Claude via MCP to verify any spec or codebase.' }),
     S.live.live ? composerBox(max) : mcpCard(),
     advanced ? null : failure(false),
     starters(),

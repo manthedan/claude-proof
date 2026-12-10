@@ -1,0 +1,92 @@
+{
+  "H01": {
+    "case": "hard-01-billing-credits",
+    "tier": "sonnet-5-5",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H02": {
+    "case": "hard-02-rbac-delegation",
+    "tier": "sonnet-5-5",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H03": {
+    "case": "hard-03-clinical-dosing",
+    "tier": "sonnet-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H04": {
+    "case": "hard-04-escrow-auction",
+    "tier": "sonnet-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H05": {
+    "case": "hard-05-wal-control",
+    "tier": "sonnet-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H06": {
+    "case": "hard-01-billing-credits",
+    "tier": "opus-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H07": {
+    "case": "hard-02-rbac-delegation",
+    "tier": "opus-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H08": {
+    "case": "hard-03-clinical-dosing",
+    "tier": "opus-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H09": {
+    "case": "hard-04-escrow-auction",
+    "tier": "opus-5-5",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H10": {
+    "case": "hard-05-wal-control",
+    "tier": "opus-5-5",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H11": {
+    "case": "hard-01-billing-credits",
+    "tier": "fable-5-2",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "H12": {
+    "case": "hard-02-rbac-delegation",
+    "tier": "fable-5-2",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H13": {
+    "case": "hard-03-clinical-dosing",
+    "tier": "fable-5-2",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H14": {
+    "case": "hard-04-escrow-auction",
+    "tier": "fable-5-2",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "H15": {
+    "case": "hard-05-wal-control",
+    "tier": "fable-5-2",
+    "X": "armB",
+    "Y": "armA"
+  }
+}

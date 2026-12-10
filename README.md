@@ -8,7 +8,7 @@
 **Spell-check for rules.** Describe a policy in plain English — or point Claude at a stateful module in your codebase — and Claude Proof compiles the decidable core into a small transition system, model-checks it with BFS + **Z3**, returns the shortest sequence of events that breaks a guarantee (or the single question where two readings disagree), and exports a hash-locked contract for **Claude Code**.
 
 ```text
-Rule:  Medicaid ex parte renewal (42 CFR § 435.916 excerpt)
+Rule:  Medicaid ex parte renewal (paraphrase of 42 CFR § 435.916)
 Trace: ex_parte_review -> mail_form -> deadline_expires -> terminate_child
        => data-confirmed child loses coverage (4 steps)
 Ask:   Is ex parte confirmation decided per household, or separately per member?
@@ -56,7 +56,7 @@ Then ask Claude in plain English:
 ## Evidence
 
 - **Real bugs caught in this repo:** Running Claude Proof over `/mcp` on its own server caught active-key eviction in `server/lib/ratelimit.ts` ([`test/ratelimit.test.ts`](test/ratelimit.test.ts)), shared session-pool exhaustion in `scripts/mcp-sessions.ts` ([`test/mcp-sessions.test.ts`](test/mcp-sessions.test.ts)), and a state-machine adoption guard bug in `server/lib/formalize-machine.ts`.
-- **Matched-budget head-to-head (66 runs / 33 pairs):** Across two pre-registered suites — [`evals/matched-budget-results.md`](evals/matched-budget-results.md) (`14–3–1`) and [`evals/multistep-nohint-results.md`](evals/multistep-nohint-results.md) (`8–6–1`) — Claude Proof `/mcp` beat matched-budget Plain Claude Code + native property tests **`22–9–2`** on independent model-grader preference (`gpt-6.2-astra`, partial method blinding, across `Sonnet 5.5` `7–3–1`, `Opus 5.5` `6–5–0`, and `Fable 5.2` `9–1–1`, with `Fable 5.2` going **`4–0–1`** on the harder no-hint suite). On standalone ~80–140 LOC single-file modules, raw bug recall tied (**`27/27` vs. `27/27` defective runs per arm**, `0/6` false core bugs per arm on clean controls); `/mcp` won on multi-world policy separation, candidate-repair checking, and exhaustive bounded assurance.
+- **Matched-run head-to-head (66 runs / 33 pairs; full scrubbed pairs, keys, and both-order grader logs in [`evals/benchmarks/`](evals/benchmarks/README.md)):** Across two header-scrubbed, position-swapped suites (`gpt-6.2-astra`, **0 order flips** across 33 pairs; partial method blinding) — [`evals/matched-budget-results.md`](evals/matched-budget-results.md) (`4–3–11`) and [`evals/multistep-nohint-results.md`](evals/multistep-nohint-results.md) (`4–3–8`) — single-file detection on `60–138 LOC` TypeScript modules is at **parity**: raw bug recall tied (**`27/27` vs. `27/27` defective runs per arm**, `0/6` false core bugs per arm on clean controls), and strict both-orders preference finished **`8–6–19`** (`Sonnet 5.5` `1–1–9`, `Opus 5.5` `3–5–3`, `Fable 5.2` `4–0–7`; swept `3–0` on the payments/refunds ledger case). *(An earlier single-order pass scored `22–9–2` before we caught Suite 1 title leakage and Y-position bias; fixing both collapsed the gap to parity — confirming empirically that standalone single-file bug-hunting is already at frontier ceiling, and that Claude Proof's real value is audited, repeatable verification machinery, human-verifiable A/B policy resolution, and hash-locked CI contracts.)*
 - **13 blind host-driven MCP runs ([`evals/mcp-host-driven-results.md`](evals/mcp-host-driven-results.md)):** `13/13` valid `gate_spec` passes (`12/13` zero-retry; `1` SNAP phrasing retry) across all three Claude tiers on verbatim `RFC 9110 If-Match`, `7 CFR § 273.9(a)` SNAP, Medicaid, and `contract-ambiguous`, plus live TypeScript contract execution against `server/lib/formalize-machine.ts`.
 - **Earlier build-stage ablations:** See [`evals/README.md`](evals/README.md) for the full chronological index (`results.md`, `implement-results.md`, `real-world-results.md`, `bendep-results.md`).
 
@@ -64,7 +64,7 @@ Then ask Claude in plain English:
 
 ## Bundled checks
 
-Bundled records in `data/specs/` were compiled live by Claude (`claude-opus-5-5`) and gated via `runGate()`. The three public-benefit **Real-world** checks (`medicaid-ex-parte`, `fda-ibrance`, `epa-water-retest`) were compiled from concise statutory excerpts stating the target safety rule (`evals/bendep-results.md`); `aws-iam` was compiled from a verbatim AWS IAM documentation excerpt (`evals/real-world-results.md`).
+Bundled records in `data/specs/` were compiled live by Claude (`claude-opus-5-5`) and gated via `runGate()`. The three public-benefit **Real-world** checks (`medicaid-ex-parte`, `fda-ibrance`, `epa-water-retest`) were compiled from concise regulatory paraphrases stating the target safety rule (`evals/bendep-results.md`); `aws-iam` was compiled from a verbatim AWS IAM documentation excerpt (`evals/real-world-results.md`).
 
 | Sidebar | Spec (`id`) | What it checks |
 |---|---|---|
@@ -117,7 +117,7 @@ npm run check        # runs all 6 deterministic offline stages with 0 skips
 | Stage | Command | What it verifies |
 |---|---|---|
 | 1 | `npm run typecheck` | Strict `tsc --noEmit` |
-| 2 | `npm run lint` | Custom TypeScript AST linter (`0` violations across `97` files, `11` architecture/FSM/safety rules including `<= 750 LOC`/file) |
+| 2 | `npm run lint` | Custom TypeScript AST linter (`0` violations across `108` files, `11` architecture/FSM/safety rules including `<= 750 LOC`/file) |
 | 3 | `npm run build` | Browser ES modules + self-contained `public/dist/mcp-app.html` |
 | 4 | `npm test` | Unit, parity-fuzz, API, FSM, MCP, Z3, and Hypothesis test suites (`node --test "test/*.test.ts"`) |
 | 5 | `npm run eval:local -- --strict` | `146/146` deterministic checks (`90` engine/gate/case + `28` Z3 + `28` Hypothesis/pytest), `0` skips |

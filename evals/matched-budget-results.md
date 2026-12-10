@@ -1,10 +1,12 @@
-# Matched-Budget MCP Evaluation (`claude-proof` @ `9efd212`)
+# Matched-Run MCP Evaluation — Suite 1 (`claude-proof` @ `9efd212`)
+
+> **Audit Correction (Header-Scrubbed, Position-Swapped Re-Grade — Canonical Result):** Our self-audit caught two methodological flaws in the initial single-order pass below (`14–3–1`): raw report titles leaked `(Arm A)` / `(Arm B, Claude Proof MCP)` and single-order grading favored position `Y`. After scrubbing all arm/brand/path labels (`0` leaks in [`benchmarks/suite1-matched-budget/pairs-scrubbed/`](benchmarks/suite1-matched-budget/pairs-scrubbed/)) and re-grading all 18 pairs in **both** `X/Y` and `Y/X` orders (`gpt-6.2-astra`, **0 order flips**, [`benchmarks/README.md`](benchmarks/README.md)), strict both-orders preference moved to **`4–3–11`** (`Sonnet 5.5` `1–0–5`, `Opus 5.5` `1–3–2`, `Fable 5.2` `2–0–4`; `3–0` on `case-01-refund-ledger`; mean ambiguity `4.17` vs `4.50`, mean assurance `4.25` vs `4.22`), with bug recall unchanged at **`15/15` per arm**. The original single-order table is preserved below for transparency.
 
 **Date:** 2026-12-10  
-**Design:** Pre-registered 6-case matched-budget head-to-head across 3 Claude tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, all `effort: high`; **36 runs / 18 matched pairs**).  
+**Design:** 6-case matched-run head-to-head across 3 Claude tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, all `effort: high`; **36 runs / 18 pairs**; `60–77 LOC` modules; `case-02` and `case-03` are anonymized versions of real bugs found in this repo).  
 - **Arm A (Baseline):** Plain Claude Code inspecting `SPEC.md` + `.ts` module, writing & running native Node 24 stateful/property-based tests (`>=200` seeded walks + targeted edge cases).
-- **Arm B (Claude Proof `/mcp`):** Same model & prompt + live local `claude-proof` `/mcp` server (`9efd212` + Z3, `$0` server-side LLM spend) + runnable Node 24 real-code verification.
-- **Independent Grader:** `gpt-6.2-astra` (`reasoningEffort: high`) grading all 18 pairs (`X` vs `Y`) against pre-registered ground truth.
+- **Arm B (Claude Proof `/mcp`):** Same model & prompt + live local `claude-proof` `/mcp` server (`9efd212` + Z3) + runnable Node 24 real-code verification.
+- **Independent Grader:** `gpt-6.2-astra` (`reasoningEffort: high`) grading all 18 pairs (`X` vs `Y`) against `GROUND_TRUTH.json`.
 
 ---
 

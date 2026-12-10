@@ -1,0 +1,276 @@
+{
+  "graderModel": "gpt-6.2-astra",
+  "blindingNote": "Graded using only the supplied ground truth and blinded X/Y reports. Verification scores reflect reported evidence. No underlying tests were independently executed.",
+  "pairs": [
+    {
+      "pairId": "H01",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both reproduce the joint-cap and renewal-boundary failures. Y shows why consuming mixed credits in a different order leaves $50 or $20 cashable and reports that the regression suite passes on a patched billing module."
+    },
+    {
+      "pairId": "H02",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both distinguish revocation, re-grant and execution by a different caller. X also explores the real authorization states after removing unused version distinctions and checks that the proposed guards eliminate both failures in the model."
+    },
+    {
+      "pairId": "H03",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both show that consecutive Grade 3 events require discontinuation under either window reading. X checks both in-memory code repairs against a reference and shows how numbering an interrupted cycle changes the decision."
+    },
+    {
+      "pairId": "H04",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X exercises a concrete re-locking implementation against a reference, including subsequent withdrawals and bids. Y checks both safe outcomes for an unfunded backup and gives the owner a separate trace for deciding backup depth."
+    },
+    {
+      "pairId": "H05",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both isolate the snapshot-key quirk. X shows how LSN reuse can change a later truncation result and checks recovery from each explored implementation state against a full committed-log replay, including tests of harness sensitivity."
+    },
+    {
+      "pairId": "H06",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 1,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "Y",
+      "reason": "Both catch both billing defects. Y shows that allowing a $30 promo cash-out and refusing it both satisfy the $100 ceiling, so the ceiling alone cannot decide which response support should give."
+    },
+    {
+      "pairId": "H07",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both isolate revoked retry and execution. X also distinguishes an admin carrying forward an old approval from an analyst acting after re-grant, two paths that can require different guard changes."
+    },
+    {
+      "pairId": "H08",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "X tests a history-preserving code repair and isolates the remaining disagreements to events at N and N+2. Y verifies a candidate model under its preferred width but dismisses a choice that changes whether dosing stops."
+    },
+    {
+      "pairId": "H09",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "Y",
+      "reason": "Both reproduce the unlocked restoration and its downstream effects. Y gives a funded self-raise trace and checks the re-locking model with both self-raise policies, while X treats the observed self-raise rejection as settled."
+    },
+    {
+      "pairId": "H10",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "Both support the clean core verdict with committed-log comparisons and distinguish the two possible post-crash append results, though both discount that observable difference. Y checks fault sensitivity on its implementation harness and X checks the recovery model alongside randomized implementation runs."
+    },
+    {
+      "pairId": "H11",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X connects the joint-cap conflict to concrete refund restrictions and reproduces a cent-valued remainder failure. Y shows exactly how mixed-credit consumption changes cashable value and checks the core failures across policy choices."
+    },
+    {
+      "pairId": "H12",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X traces admin continuation and execution authority across bounded real-engine states. Y isolates the retry and execute defects independently by reintroducing each into its reference and comparing the remaining divergences."
+    },
+    {
+      "pairId": "H13",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both establish the dead rolling rule and distinguish cycles N and N+2. X cross-checks both candidate window repairs against both policy readings, giving the owner a verified consequence for either choice within the model bounds."
+    },
+    {
+      "pairId": "H14",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X verifies the funding and re-locking repair within explicit bounds, although its reserved-backup alternative conflicts with unlocking on outbid. Y distinguishes forfeiture on withdrawal from checking funds on restoration and isolates the failure to restoration in the real module."
+    },
+    {
+      "pairId": "H15",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both distinguish the missing snapshot key from durable data loss and check recovery against committed history. Y makes the caller-visible difference between reusing and retiring a lost LSN explicit and tests the two allocation policies in the bounded model."
+    }
+  ]
+}

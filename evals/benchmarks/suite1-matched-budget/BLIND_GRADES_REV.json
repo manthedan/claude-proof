@@ -1,0 +1,330 @@
+{
+  "graderModel": "gpt-6.2-astra",
+  "blindingNote": "Each pair was judged under its local X/Y labels against the supplied ground truth. Scores reflect evidence reported in the pair files. No identity key was consulted or reported tests independently rerun.",
+  "pairs": [
+    {
+      "pairId": "P01",
+      "case": "case-01-refund-ledger",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both reproduce excess credit in either settlement order. X checks net payout and pending-refund cancellation independently, showing how either partial repair still lets money escape."
+    },
+    {
+      "pairId": "P02",
+      "case": "case-02-quota-guard",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "Both reproduce both bypasses. X tests default-scale eviction and short proxy chains, while Y gives a clearer full-table decision that preserves existing quotas."
+    },
+    {
+      "pairId": "P03",
+      "case": "case-03-conn-pool",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X identifies a namespace allocation path that an openSession-only fix would miss and qualifies its reachability. Y gives stronger guidance on partial batches and anonymous callers, backed by stateful tests of the implementation."
+    },
+    {
+      "pairId": "P04",
+      "case": "case-04-etag-store",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "Both reproduce weak matching and the concurrent overwrite, then exercise corrected copies. X adds reseeding and broader concurrent walks, while Y clearly identifies which retry behavior the specification already permits."
+    },
+    {
+      "pairId": "P05",
+      "case": "case-05-lease-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "X checks reachable transitions without an intervening snapshot that could hide expiry behavior. Y tests whether its suite detects nine damaged implementations and clarifies repeated writes with one token. Both support the clean verdict."
+    },
+    {
+      "pairId": "P06",
+      "case": "case-06-renewal-engine",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both use the confirmed-parent trace to isolate the household-versus-individual policy decision. Y also checks that preserving the confirmed child restores the modeled invariants and explicitly limits that result to the model."
+    },
+    {
+      "pairId": "P07",
+      "case": "case-01-refund-ledger",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both reproduce settled and pending overpayment. X tests combinations of payout and refund policies, giving the owner evidence about which choices jointly preserve the cap."
+    },
+    {
+      "pairId": "P08",
+      "case": "case-02-quota-guard",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 3
+      },
+      "winner": "X",
+      "reason": "Both reproduce live-quota eviction and missing subnet grouping. X additionally compares actual quota response fields with a reference window and gives concrete saturation and address-identity decisions."
+    },
+    {
+      "pairId": "P09",
+      "case": "case-03-conn-pool",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 3
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "Y",
+      "reason": "Both reproduce single-client exhaustion. Y also demonstrates that a failed batch strands sessions and distinguishes that failure from a deliberately supported partial grant that returns usable IDs."
+    },
+    {
+      "pairId": "P10",
+      "case": "case-04-etag-store",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "X exercises the implementation across weak tags and concurrent writes against a serial reference. Y independently varies atomic commit and strong comparison, showing in the model why both changes are needed."
+    },
+    {
+      "pairId": "P11",
+      "case": "case-05-lease-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both expose the repeated-write wording issue without asserting a fencing failure. Y's real-code mutation checks demonstrate sensitivity to stale-token, expiry, and release regressions, though its sampled tests do not establish its unrestricted opening claim."
+    },
+    {
+      "pairId": "P12",
+      "case": "case-06-renewal-engine",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "Both reproduce the four-step child termination. X distinguishes retaining active coverage from completing renewal and shows how a returned form changes the decision, giving the owner concrete expected outcomes for repair tests."
+    },
+    {
+      "pairId": "P13",
+      "case": "case-01-refund-ledger",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "X",
+      "reason": "X checks that fixing either payout calculation or pending-refund handling alone still fails and bounds its claim for larger amounts. Y adds useful decimal-money tests but supplies less evidence about the core repair."
+    },
+    {
+      "pairId": "P14",
+      "case": "case-02-quota-guard",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both reproduce eviction and address rotation on the implementation. Y also compares saturation policies against the memory and quota constraints, making the tradeoff for admitting a new key explicit."
+    },
+    {
+      "pairId": "P15",
+      "case": "case-03-conn-pool",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "Both identify monopoly, stranded batches, and namespace allocation. X compares cap policies in a bounded model, while Y exercises allocation paths against the implementation and asks who should own namespace-created slots."
+    },
+    {
+      "pairId": "P16",
+      "case": "case-04-etag-store",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "winner": "X",
+      "reason": "Both verify the write race and weak matching. X distinguishes ignoring GET preconditions from evaluating them weakly using two requests, while Y treats weak evaluation as potentially permissible despite evidence that the store evaluates the header."
+    },
+    {
+      "pairId": "P17",
+      "case": "case-05-lease-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "Both support the clean verdict with bounded differential testing and traces for wording choices. X states the limits of its deeper model checks, while Y directly tests which client and token pairs can act after each step."
+    },
+    {
+      "pairId": "P18",
+      "case": "case-06-renewal-engine",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "Both isolate the same non-response failure and distinguish child protection, renewal timing, and returned-form conflicts. X checks rejected operations and flags the unverified notice requirement, while Y connects accepted paths and policy-dependent outcomes to the implementation."
+    }
+  ]
+}

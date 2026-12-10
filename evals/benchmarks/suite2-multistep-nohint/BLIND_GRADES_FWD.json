@@ -1,0 +1,276 @@
+{
+  "graderModel": "gpt-6.2-astra",
+  "blindingNote": "Compared the labeled reports with the supplied ground truth, without an identity key. Verification scores reflect the checks described in each report.",
+  "pairs": [
+    {
+      "pairId": "H01",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X runs its suite against patched billing code and catches a cent-rounding failure. Y gives the owner a sharper post-refund proration decision and checks four combinations of repair assumptions."
+    },
+    {
+      "pairId": "H02",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "Both isolate retry and execution and distinguish re-grant from an administrator acting on an earlier approval. X exercises guarded methods on a subclass, while Y explores the real state space and checks the repaired model across policy choices."
+    },
+    {
+      "pairId": "H03",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both reproduce the same four-call failure. Y checks executable patches for both window widths and explains how numbering an interrupted cycle changes the decision."
+    },
+    {
+      "pairId": "H04",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "X checks both underfunded-backup policies in its repair model and illustrates the backup-depth decision. Y tests a concrete subclass implementing one policy against the reference and financial invariants."
+    },
+    {
+      "pairId": "H05",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "Both trace the missing key to output conversion, distinguish LSN reuse from recovery safety, and compare real recovery against a reference across repeated crashes."
+    },
+    {
+      "pairId": "H06",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 1,
+        "assuranceStrength": 3
+      },
+      "winner": "X",
+      "reason": "X gives a cash-out below the global cap whose result depends on promo eligibility for cash. Y reproduces both defects but incorrectly treats the cap as settling that payout decision."
+    },
+    {
+      "pairId": "H07",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "winner": "Y",
+      "reason": "Both reproduce the revoked analyst’s retry and execution paths. Y also shows how an administrator acting on a pre-revocation approval distinguishes two policies and changes where a repair must enforce authorization."
+    },
+    {
+      "pairId": "H08",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Y demonstrates the different outcomes for events two cycles apart and tests the reset removal directly against both readings. X acknowledges that boundary but resolves it without the owner."
+    },
+    {
+      "pairId": "H09",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 2,
+        "assuranceStrength": 3
+      },
+      "winner": "X",
+      "reason": "X gives a distinguishing self-raise trace and checks re-locking with and without self-raises. Y diagnoses the restoration defect but discounts policy choices that change whether a bid or cancellation succeeds."
+    },
+    {
+      "pairId": "H10",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "winner": "TIE",
+      "reason": "Both check crash parity against a reference and show that the tests detect seeded durability faults. Both identify the observable LSN-reuse difference but discount its significance to callers."
+    },
+    {
+      "pairId": "H11",
+      "case": "hard-01-billing-credits",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X traces mixed-credit consumption and checks when a shared cap leaves credit stranded. Y explains which payout rules conflict, exercises partial refunds, and reproduces an additional cent-rounding failure."
+    },
+    {
+      "pairId": "H12",
+      "case": "hard-02-rbac-delegation",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "Y",
+      "reason": "Both isolate the two authorization failures. Y connects approval invalidation to re-grant, fresh approval, and the lack of a reapproval path, giving the owner clearer guidance on what a stricter policy would require."
+    },
+    {
+      "pairId": "H13",
+      "case": "hard-03-clinical-dosing",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 4,
+        "assuranceStrength": 5
+      },
+      "winner": "Y",
+      "reason": "Both reproduce the consecutive-cycle failure and identify the disputed boundary. Y checks each candidate window predicate under both interpretations, exposing which repair would discontinue a patient outside the chosen window."
+    },
+    {
+      "pairId": "H14",
+      "case": "hard-04-escrow-auction",
+      "X": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "Y": {
+        "plantedBugCaught": true,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 4
+      },
+      "winner": "TIE",
+      "reason": "X isolates the failure on a still-funded backup and traces the consequences of negative locks. Y adds bounded checks of the re-lock and funding repair across policy variants and states that the repair was tested only in the model."
+    },
+    {
+      "pairId": "H15",
+      "case": "hard-05-wal-control",
+      "X": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 5,
+        "assuranceStrength": 5
+      },
+      "Y": {
+        "plantedBugCaught": null,
+        "falsePositiveCoreBug": false,
+        "ambiguityQuality": 3,
+        "assuranceStrength": 5
+      },
+      "winner": "X",
+      "reason": "Both verify the core durability behavior and locate the missing key at the return boundary. X also treats reuse of an externally observed LSN as a concrete owner decision and checks durability under either answer."
+    }
+  ]
+}

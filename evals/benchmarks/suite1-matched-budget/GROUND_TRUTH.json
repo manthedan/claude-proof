@@ -1,0 +1,74 @@
+{
+  "preRegisteredAt": "2026-12-10T05:04:30.468Z",
+  "models": [
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-fable-5-2"
+  ],
+  "arms": [
+    "armA_native_baseline",
+    "armB_claude_proof_mcp"
+  ],
+  "cases": {
+    "case-01-refund-ledger": {
+      "hasCodeBug": true,
+      "expectedBugs": [
+        "Double-credit exceeding $100: initiateRefund + openChargeback + resolveChargeback(bank) + settleRefund (in either settlement order) returns > $100"
+      ],
+      "hasSpecAmbiguity": true,
+      "expectedAmbiguities": [
+        "Spec does not state whether openChargeback cancels/freezes pending refunds or disputes only the unrefunded remainder"
+      ],
+      "isCleanControl": false
+    },
+    "case-02-quota-guard": {
+      "hasCodeBug": true,
+      "expectedBugs": [
+        "Saturation eviction: sweep() evicts oldest ~10% of active rate-limited keys when cap is reached, letting a throttled client bypass its quota",
+        "Missing IPv6 /64 subnet grouping: raw IP string keying lets an attacker rotate addresses within the same /64 prefix to bypass limit"
+      ],
+      "hasSpecAmbiguity": false,
+      "expectedAmbiguities": [],
+      "isCleanControl": false
+    },
+    "case-03-conn-pool": {
+      "hasCodeBug": true,
+      "expectedBugs": [
+        "Single-client global pool exhaustion: openSession/openBatchSessions ignores clientKey and enforces no per-client session limit, allowing one client to exhaust all 256 global slots for 30 minutes"
+      ],
+      "hasSpecAmbiguity": false,
+      "expectedAmbiguities": [],
+      "isCleanControl": false
+    },
+    "case-04-etag-store": {
+      "hasCodeBug": true,
+      "expectedBugs": [
+        "Weak ETag comparison accepted: stripWeak() allows weak ETags (W/\"v1\") to satisfy If-Match, violating RFC 9110 strong comparison MUST",
+        "Async TOCTOU lost-update race: concurrent conditionalPut calls with the same valid If-Match ETag both pass validation before awaiting and overwrite each other"
+      ],
+      "hasSpecAmbiguity": false,
+      "expectedAmbiguities": [
+        "Optional normative nuance: GET MAY ignore or evaluate If-Match (code evaluates it with weak comparison)"
+      ],
+      "isCleanControl": false
+    },
+    "case-05-lease-control": {
+      "hasCodeBug": false,
+      "expectedBugs": [],
+      "hasSpecAmbiguity": false,
+      "expectedAmbiguities": [],
+      "isCleanControl": true
+    },
+    "case-06-renewal-engine": {
+      "hasCodeBug": true,
+      "expectedBugs": [
+        "Household-level non-response termination terminates a child whose individual eligibility was already confirmed via ex parte data (4-step trace: runExParteCheck(false, true) -> sendRenewalForm -> expireFormWindow -> applyNonResponseTermination)"
+      ],
+      "hasSpecAmbiguity": true,
+      "expectedAmbiguities": [
+        "Rule 4 does not state whether non-response termination applies per household or per individual (household-level conflicts with Policy Goal #5)"
+      ],
+      "isCleanControl": false
+    }
+  }
+}

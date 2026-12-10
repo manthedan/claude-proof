@@ -1,0 +1,110 @@
+{
+  "P01": {
+    "model": "sonnet-5-5",
+    "case": "case-01-refund-ledger",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P02": {
+    "model": "sonnet-5-5",
+    "case": "case-02-quota-guard",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P03": {
+    "model": "sonnet-5-5",
+    "case": "case-03-conn-pool",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P04": {
+    "model": "sonnet-5-5",
+    "case": "case-04-etag-store",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P05": {
+    "model": "sonnet-5-5",
+    "case": "case-05-lease-control",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P06": {
+    "model": "sonnet-5-5",
+    "case": "case-06-renewal-engine",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P07": {
+    "model": "opus-5-5",
+    "case": "case-01-refund-ledger",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P08": {
+    "model": "opus-5-5",
+    "case": "case-02-quota-guard",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P09": {
+    "model": "opus-5-5",
+    "case": "case-03-conn-pool",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P10": {
+    "model": "opus-5-5",
+    "case": "case-04-etag-store",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P11": {
+    "model": "opus-5-5",
+    "case": "case-05-lease-control",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P12": {
+    "model": "opus-5-5",
+    "case": "case-06-renewal-engine",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P13": {
+    "model": "fable-5-2",
+    "case": "case-01-refund-ledger",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P14": {
+    "model": "fable-5-2",
+    "case": "case-02-quota-guard",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P15": {
+    "model": "fable-5-2",
+    "case": "case-03-conn-pool",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P16": {
+    "model": "fable-5-2",
+    "case": "case-04-etag-store",
+    "X": "armB",
+    "Y": "armA"
+  },
+  "P17": {
+    "model": "fable-5-2",
+    "case": "case-05-lease-control",
+    "X": "armA",
+    "Y": "armB"
+  },
+  "P18": {
+    "model": "fable-5-2",
+    "case": "case-06-renewal-engine",
+    "X": "armB",
+    "Y": "armA"
+  }
+}

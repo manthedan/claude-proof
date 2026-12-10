@@ -1,0 +1,152 @@
+[
+  {
+    "m": "sonnet-5-5",
+    "c": "hard-01-billing-credits",
+    "calls": 11,
+    "totalMs": 893,
+    "toolErrs": 0,
+    "gateCalls": 4,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "sonnet-5-5",
+    "c": "hard-02-rbac-delegation",
+    "calls": 11,
+    "totalMs": 1498,
+    "toolErrs": 0,
+    "gateCalls": 1,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "sonnet-5-5",
+    "c": "hard-03-clinical-dosing",
+    "calls": 11,
+    "totalMs": 19960,
+    "toolErrs": 0,
+    "gateCalls": 2,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "sonnet-5-5",
+    "c": "hard-04-escrow-auction",
+    "calls": 6,
+    "totalMs": 2411,
+    "toolErrs": 0,
+    "gateCalls": 1,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "sonnet-5-5",
+    "c": "hard-05-wal-control",
+    "calls": 4,
+    "totalMs": 1272,
+    "toolErrs": 0,
+    "gateCalls": 1,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "opus-5-5",
+    "c": "hard-01-billing-credits",
+    "calls": 5,
+    "totalMs": 669,
+    "toolErrs": 0,
+    "gateCalls": 2,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "opus-5-5",
+    "c": "hard-02-rbac-delegation",
+    "calls": 5,
+    "totalMs": 1293,
+    "toolErrs": 0,
+    "gateCalls": 2,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "opus-5-5",
+    "c": "hard-03-clinical-dosing",
+    "calls": 6,
+    "totalMs": 274,
+    "toolErrs": 0,
+    "gateCalls": 1,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "opus-5-5",
+    "c": "hard-04-escrow-auction",
+    "calls": 7,
+    "totalMs": 1169,
+    "toolErrs": 0,
+    "gateCalls": 2,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "opus-5-5",
+    "c": "hard-05-wal-control",
+    "calls": 8,
+    "totalMs": 1139,
+    "toolErrs": 0,
+    "gateCalls": 3,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "fable-5-2",
+    "c": "hard-01-billing-credits",
+    "calls": 9,
+    "totalMs": 4197,
+    "toolErrs": 1,
+    "gateCalls": 3,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "fable-5-2",
+    "c": "hard-02-rbac-delegation",
+    "calls": 16,
+    "totalMs": 76142,
+    "toolErrs": 0,
+    "gateCalls": 3,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "fable-5-2",
+    "c": "hard-03-clinical-dosing",
+    "calls": 21,
+    "totalMs": 3044,
+    "toolErrs": 0,
+    "gateCalls": 5,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "fable-5-2",
+    "c": "hard-04-escrow-auction",
+    "calls": 9,
+    "totalMs": 2263,
+    "toolErrs": 0,
+    "gateCalls": 3,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  },
+  {
+    "m": "fable-5-2",
+    "c": "hard-05-wal-control",
+    "calls": 8,
+    "totalMs": 9988,
+    "toolErrs": 0,
+    "gateCalls": 2,
+    "firstGateStatus": "ok",
+    "z3Timeout": false
+  }
+]

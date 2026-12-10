@@ -1,12 +1,14 @@
-# No-Hint Multi-Step Loophole Matched-Budget Eval (`claude-proof` @ `9efd212`)
+# No-Hint Multi-Step Loophole Matched-Run Eval — Suite 2 (`claude-proof` @ `9efd212`)
+
+> **Audit Correction (Header-Scrubbed, Position-Swapped Re-Grade — Canonical Result):** Re-grading all 15 scrubbed pairs in **both** `X/Y` and `Y/X` orders (`gpt-6.2-astra`, **0 order flips**, [`benchmarks/suite2-multistep-nohint/`](benchmarks/suite2-multistep-nohint/)) yields strict both-orders preference of **`4–3–8`** (`Sonnet 5.5` `0–1–4`, `Opus 5.5` `2–2–1`, `Fable 5.2` `2–0–3`; mean ambiguity `4.00` vs `3.83`, mean assurance `4.30` vs `4.40`), and **`8–6–19` combined** across all 33 pairs (`Fable 5.2` `4–0–7`), with bug recall unchanged at **`12/12` per arm** (`27/27` per arm combined). The original single-order pass (`8–6–1`) is preserved below for transparency.
 
 **Date:** 2026-12-10  
-**Design:** Follow-up to `evals/matched-budget-results.md` designed to test harder multi-step interaction loopholes (~95–140 LOC single-file TypeScript modules with **zero bug hints** in `SPEC.md`), fix heading-based blinding leaks, and keep all Arm B runs cleanly under the `16`-session loopback cap (`15/15` logged cleanly, `0` cap hits).  
-- **Matrix:** 5 cases (4 multi-step loopholes + 1 clean WAL/checkpoint control) × 3 Claude tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, all `effort: high`) × 2 arms = **30 runs / 15 matched pairs**.
+**Design:** Follow-up to `evals/matched-budget-results.md` designed to test harder multi-step interaction loopholes (`93–138 LOC` single-file TypeScript modules with **zero bug hints** in `SPEC.md`), fix heading-based blinding leaks, and keep all Arm B runs cleanly under the `16`-session loopback cap (`15/15` logged cleanly, `0` cap hits).  
+- **Matrix:** 5 cases (4 multi-step loopholes + 1 clean WAL/checkpoint durability control) × 3 Claude tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, all `effort: high`) × 2 arms = **30 runs / 15 pairs**.
 - **Arm A (Baseline):** Plain Claude Code inspecting `SPEC.md` + `.ts` module, writing & running native Node 24 tests (random walks, shrinking, differential reference models, bounded search).
-- **Arm B (Claude Proof `/mcp`):** Same model & prompt + live local `claude-proof` `/mcp` server (`9efd212` + Z3, `$0` server-side LLM spend) + runnable Node 24 real-code verification.
+- **Arm B (Claude Proof `/mcp`):** Same model & prompt + live local `claude-proof` `/mcp` server (`9efd212` + Z3) + runnable Node 24 real-code verification.
 - **Identical Neutral Report Format:** Both arms used the exact same 4 headings (`## Verdict`, `## Reproducible Code Bugs`, `## Spec Ambiguities`, `## Verification Summary & Exclusions`) with paths, arm labels, model names, and tool brand names scrubbed before grading.
-- **Independent Grader:** `gpt-6.2-astra` (`reasoningEffort: high`) grading all 15 pairs (`H01`–`H15`) against pre-registered ground truth.
+- **Independent Grader:** `gpt-6.2-astra` (`reasoningEffort: high`) grading all 15 pairs (`H01`–`H15`) against `GROUND_TRUTH.json`.
 
 ---
 

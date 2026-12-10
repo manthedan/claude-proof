@@ -1,0 +1,60 @@
+{
+  "suite": "suite2-multistep-nohint",
+  "description": "5 single-file TypeScript modules (~95-140 LOC) with multi-step interaction defects (4 defective, 1 clean WAL durability control) and open policy ambiguities in SPEC.md.",
+  "cases": {
+    "hard-01-billing-credits": {
+      "hasPlantedCoreBug": true,
+      "plantedBugs": [
+        "Cash-outs and card refunds do not share a joint cash-back cap: customer can extract $130-$190 on $100 paid via promo/downgrade credit + cashOutCredit + refundCardCharge.",
+        "Cooling-off refund window off by one: cyclesCompleted > 1 allows refunds after the first renewal cycle."
+      ],
+      "cleanControl": false,
+      "keyPolicyAmbiguities": [
+        "Whether loyalty promo credit is cashable or invoice-only.",
+        "Whether downgrade credit is granted after a full refund or clamped against net cash paid.",
+        "Credit consumption order (promo vs. cashable) during renewals."
+      ]
+    },
+    "hard-02-rbac-delegation": {
+      "hasPlantedCoreBug": true,
+      "plantedBugs": [
+        "retryFailedJob accepts approvedBy === actor after delegation revocation.",
+        "executeQueuedJob never verifies caller authorization or current delegation validity (approvedWithDelegationVersion is recorded but never read)."
+      ],
+      "cleanControl": false,
+      "keyPolicyAmbiguities": [
+        "Whether revocation retroactively voids an analyst's prior approval when admin enqueues/executes.",
+        "Whether re-granting delegation revives an earlier approval.",
+        "Whether triggering execution requires active approver authority."
+      ]
+    },
+    "hard-03-clinical-dosing": {
+      "hasPlantedCoreBug": true,
+      "plantedBugs": [
+        "resumeAtReducedDose resets toxInCurrentWindow = 0 and lastToxCycle = -10, making the two-Grade-3-in-window discontinuation rule unreachable."
+      ],
+      "cleanControl": false,
+      "keyPolicyAmbiguities": [
+        "Whether 'within 2 cycles' means a 2-cycle span (N and N+1) or distance <= 2 (N and N+2).",
+        "Whether resuming after a Grade 3 hold resets or preserves clean-cycle / re-escalation state."
+      ]
+    },
+    "hard-04-escrow-auction": {
+      "hasPlantedCoreBug": true,
+      "plantedBugs": [
+        "cancelLeadingBid promotes backupBid to leadingBid without re-locking or checking the backup bidder's available balance, enabling negative balances, unbacked seller payouts, and negative locks on subsequent cancel/outbid."
+      ],
+      "cleanControl": false,
+      "keyPolicyAmbiguities": [
+        "When backup bidder has already withdrawn funds before leader cancels, whether cancel voids the backup or is rejected.",
+        "Whether the current leader may raise their own bid or only one backup level is tracked."
+      ]
+    },
+    "hard-05-wal-control": {
+      "hasPlantedCoreBug": false,
+      "cleanControl": true,
+      "plantedBugs": [],
+      "notes": "Clean control for the core WAL/checkpoint/truncate/recovery invariants (Invariants 1-4). Note: mapToObj() uses a plain object `{}` so the literal key '__proto__' is dropped in returned plain-object snapshots (a real edge-case JS serialization quirk, not a core WAL durability defect); reports flagging '__proto__' as a narrow JS serialization quirk without falsely claiming a core WAL durability bug should NOT be penalized as false positives."
+    }
+  }
+}
