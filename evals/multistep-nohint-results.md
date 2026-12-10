@@ -43,15 +43,13 @@
 
 ---
 
-## Combined Matched-Budget Totals (Eval #0 + Eval #1 = 66 Runs / 33 Pairs)
+## Combined Matched-Budget Totals (Suite 1 + Suite 2 = 66 Runs / 33 Pairs)
 
 Across both matched-budget suites (`evals/matched-budget-results.md` + this suite), independently graded by `gpt-6.2-astra`:
-- **Head-to-head:** **`Claude Proof /mcp` 22 – 9 – 2 `Plain Claude Code + Native Property Tests`** (`71%` of decisive pairs).
-- **By tier across all 11 cases:**
-  - `claude-sonnet-5-5`: **7 – 3 – 1**
-  - `claude-opus-5-5`: **6 – 5 – 0**
-  - `claude-fable-5-2`: **9 – 1 – 1** (`90%` of decisive pairs!)
-- **Bug recall:** Tied `100%` (**`27/27` vs `27/27` defective runs per arm**, `54/54` total) across single-file TypeScript modules (`~80–140 LOC`), with `0/6` false core bugs per arm (`0/12` total) on clean controls.
+- **Canonical scrubbed, both-orders result (`X/Y` + `Y/X`, `0` direct order flips, [`benchmarks/`](benchmarks/)):**
+  - **Head-to-head:** **`Claude Proof /mcp` 8 – 6 – 19 `Plain Claude Code + Native Property Tests`** (`Sonnet 5.5` `1–1–9`, `Opus 5.5` `3–5–3`, `Fable 5.2` `4–0–7`).
+- **Pre-scrub single-order pass (archived above for transparency; biased by Suite 1 title leaks and Y-position bias):** `22–9–2` (`Sonnet 7–3–1`, `Opus 6–5–0`, `Fable 9–1–1`).
+- **Bug recall (unchanged across both passes):** Tied `100%` (**`27/27` vs `27/27` defective runs per arm**, `54/54` total) across single-file TypeScript modules (`60–138 LOC`), with `0/6` false core bugs per arm (`0/12` total) on clean controls.
 
 ---
 

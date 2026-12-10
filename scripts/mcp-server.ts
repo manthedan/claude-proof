@@ -379,7 +379,7 @@ export async function handleRpc(raw: unknown, opts?: RpcOptions | RpcNotify): Pr
     if (req.method === 'initialize') {
       return {
         jsonrpc: '2.0', id,
-        result: { instructions: `Call get_ir_guide first (or read ${GUIDE_URI}) before authoring IR. Follow author IR → gate_spec → run_faithfulness_probes → verify_ir → open_workbench.`, protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
+        result: { instructions: `Call get_ir_guide first (or read ${GUIDE_URI}) before authoring IR. Follow author IR → gate_spec → run_faithfulness_probes → verify_ir (plus diff_specs on non-hinging open assumptions to catch observable-outcome divergence) → open_workbench.`, protocolVersion: negotiateProtocolVersion(params), capabilities: { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [UI_MIME] } } }, serverInfo: { name: 'claude-proof', version: '0.1.0' } },
       };
     }
     if (req.method === 'ping') return { jsonrpc: '2.0', id, result: {} };

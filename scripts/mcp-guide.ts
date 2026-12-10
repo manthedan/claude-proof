@@ -8,6 +8,7 @@ Author transition-system IR JSON directly and validate/verify it locally with \`
 2. Run gate_spec and repair blocking diagnostics.
 3. Run run_faithfulness_probes. Compare candidates against the prose and turn genuine unstated assumptions into A-vs-B questions.
 4. Run verify_ir, then open_workbench so the user can settle those questions.
+5. Before suppressing a question for an unsettled assumption that verify_ir marks non-hinging on safety invariants, check observable outcome divergence with diff_specs across the yes/no worlds (passing observableVars for payouts, eligibility, or statuses): two readings can both satisfy a safety ceiling while producing different observable outcomes for the same scenario. Suppress a question only when the spec text explicitly settles it or diff_specs confirms behavioral equivalence.
 
 Save the specId returned by gate_spec. Pass it in place of ir on subsequent calls. Overrides leave the source handle intact and return a new handle for the configured model. HTTP clients should echo the Mcp-Session-Id from initialize. Each session retains its 64 most recently used handles. If a handle expires or the server restarts, resend the IR.
 

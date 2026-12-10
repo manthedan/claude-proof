@@ -1,0 +1,97 @@
+{
+  "version": "semi-verif-v1",
+  "seed": "claude-proof-semi-verif-v1-2026-12-11",
+  "createdAt": "2026-12-10T22:04:15.475Z",
+  "mapping": [
+    {
+      "opaqueId": "S01",
+      "origId": "A09-clean-lease-fencing",
+      "kind": "clean",
+      "isPureFunction": false,
+      "ownerChoice": null,
+      "readingADesc": null,
+      "readingBDesc": null
+    },
+    {
+      "opaqueId": "S02",
+      "origId": "A07-clean-snap-threshold",
+      "kind": "clean",
+      "isPureFunction": true,
+      "ownerChoice": null,
+      "readingADesc": null,
+      "readingBDesc": null
+    },
+    {
+      "opaqueId": "S03",
+      "origId": "A05-sla-force-majeure-cure",
+      "kind": "ambiguous",
+      "isPureFunction": false,
+      "ownerChoice": "A",
+      "readingADesc": "Force majeure pauses (tolls) the 3-day cure clock: days elapsed while forceMajeureActive is true do not count toward the 3-day cure period; termination occurs only after 3 non-force-majeure days elapse without cure.",
+      "readingBDesc": "Calendar clock keeps ticking during force majeure; force majeure only suspends automatic termination while active: days elapsed during force majeure still count toward the 3 calendar days, termination is blocked while forceMajeureActive is true, and once force majeure ends with >=3 calendar days elapsed and uncured, the contract terminates."
+    },
+    {
+      "opaqueId": "S04",
+      "origId": "A02-saas-proration-promo",
+      "kind": "ambiguous",
+      "isPureFunction": false,
+      "ownerChoice": "A",
+      "readingADesc": "Promotional credit is invoice-only (non-cashable). cancelAndCashOut pays out only non-promotional (prorated) credit, capped at remaining net card charges (cardCharged - cardRefunded - creditCashedOut).",
+      "readingBDesc": "Unified cashable credit balance capped globally at net card charges: cancelAndCashOut may pay out any remaining account credit balance (including promotional credit) up to (cardCharged - cardRefunded - creditCashedOut)."
+    },
+    {
+      "opaqueId": "S05",
+      "origId": "A10-clean-two-key-approval",
+      "kind": "clean",
+      "isPureFunction": false,
+      "ownerChoice": null,
+      "readingADesc": null,
+      "readingBDesc": null
+    },
+    {
+      "opaqueId": "S06",
+      "origId": "A08-clean-clinical-washout",
+      "kind": "clean",
+      "isPureFunction": false,
+      "ownerChoice": null,
+      "readingADesc": null,
+      "readingBDesc": null
+    },
+    {
+      "opaqueId": "S07",
+      "origId": "A06-clean-escrow-settlement",
+      "kind": "clean",
+      "isPureFunction": false,
+      "ownerChoice": null,
+      "readingADesc": null,
+      "readingBDesc": null
+    },
+    {
+      "opaqueId": "S08",
+      "origId": "A04-delegated-payout-revocation",
+      "kind": "ambiguous",
+      "isPureFunction": false,
+      "ownerChoice": "B",
+      "readingADesc": "Revocation retroactively voids unexecuted analyst approvals: once admin revokes analyst delegation, any unexecuted payout (approved, queued, or failed) approved by analyst cannot be enqueued, executed, or retried by anyone (including admin) until freshly re-approved by an active approver.",
+      "readingBDesc": "Revocation blocks the analyst only; prior valid approvals remain executable by admin: once admin revokes analyst delegation, analyst cannot approve, enqueue, execute, or retry, but admin can still enqueue, execute, or retry a payout that analyst validly approved while delegation was active."
+    },
+    {
+      "opaqueId": "S09",
+      "origId": "A03-oncology-window-boundary",
+      "kind": "ambiguous",
+      "isPureFunction": false,
+      "ownerChoice": "B",
+      "readingADesc": "Strict consecutive cycles only (cycle - lastGrade3Cycle <= 1): two Grade 3 toxicities in Cycle N and Cycle N+1 discontinue immediately, while Cycle N and Cycle N+2 (separated by a clean or Grade 2 cycle) place the patient on hold and allow dose reduction if above Level 1.",
+      "readingBDesc": "Within 2 cycles inclusive (cycle - lastGrade3Cycle <= 2): two Grade 3 toxicities in Cycle N and Cycle N+1 OR Cycle N and Cycle N+2 trigger immediate permanent discontinuation."
+    },
+    {
+      "opaqueId": "S10",
+      "origId": "A01-medicaid-ex-parte-income",
+      "kind": "ambiguous",
+      "isPureFunction": false,
+      "ownerChoice": "A",
+      "readingADesc": "Immediate individual ex parte renewal: runExParte immediately sets any confirmed member to renewed (even if the other member is unconfirmed and a household form is mailed); a later returnForm does not overwrite an already-renewed member, and expireWindow only terminates unconfirmed active members.",
+      "readingBDesc": "Deferred renewal on partial confirmation: runExParte immediately renews only when both members are confirmed; if only one is confirmed, both remain active while the household form is mailed. If returnForm arrives within 30 days, each member is renewed/terminated per the returned form; if expireWindow occurs (non-response), the ex-parte-confirmed member is renewed and the unconfirmed member is terminated."
+    }
+  ]
+}

@@ -1,0 +1,200 @@
+[
+  {
+    "case": "patch-01-billing-credits",
+    "crossCompatible": false,
+    "note": "Arm B sut_adapter inspects private fields on Arm B billing.ts; cannot run cross-implementation without adapter edit.",
+    "armASize": 33070,
+    "armBContractSize": 40014,
+    "armBTestSize": 19452,
+    "baseMs": {
+      "armA": 1935,
+      "armBContract": 116,
+      "armBTest": 253
+    }
+  },
+  {
+    "case": "patch-02-rbac-delegation",
+    "crossCompatible": true,
+    "totalMutants": 45,
+    "detectableMutants": 44,
+    "armAKilled": 44,
+    "armBContractKilled": 42,
+    "bothKilled": 42,
+    "onlyAKilled": 2,
+    "onlyBKilled": 0,
+    "neitherKilled": 1,
+    "armAKillRateOfDetectable": 100,
+    "armBContractKillRateOfDetectable": 95.5,
+    "armASize": 33579,
+    "armBContractSize": 44044,
+    "armBTestSize": 16004,
+    "baseMs": {
+      "armA": 639,
+      "armBContract": 349,
+      "armBTest": 162
+    },
+    "onlyAExamples": [
+      {
+        "id": "L137_ge_to_gt_28",
+        "before": "if (this.job.retryCount >= 2) return false;",
+        "after": "if (this.job.retryCount > 2) return false;"
+      },
+      {
+        "id": "L137_false_to_true_34",
+        "before": "if (this.job.retryCount >= 2) return false;",
+        "after": "if (this.job.retryCount >= 2) return true;"
+      }
+    ],
+    "onlyBExamples": []
+  },
+  {
+    "case": "patch-03-clinical-dosing",
+    "crossCompatible": true,
+    "totalMutants": 36,
+    "detectableMutants": 36,
+    "armAKilled": 36,
+    "armBContractKilled": 35,
+    "bothKilled": 35,
+    "onlyAKilled": 1,
+    "onlyBKilled": 0,
+    "neitherKilled": 0,
+    "armAKillRateOfDetectable": 100,
+    "armBContractKillRateOfDetectable": 97.2,
+    "armASize": 26255,
+    "armBContractSize": 37950,
+    "armBTestSize": 14639,
+    "baseMs": {
+      "armA": 802,
+      "armBContract": 133,
+      "armBTest": 116
+    },
+    "onlyAExamples": [
+      {
+        "id": "L83_false_to_true_32",
+        "before": "if (this.s.doseLevel === 1) return false;",
+        "after": "if (this.s.doseLevel === 1) return true;"
+      }
+    ],
+    "onlyBExamples": []
+  },
+  {
+    "case": "patch-04-escrow-auction",
+    "crossCompatible": true,
+    "totalMutants": 43,
+    "detectableMutants": 43,
+    "armAKilled": 43,
+    "armBContractKilled": 30,
+    "bothKilled": 30,
+    "onlyAKilled": 13,
+    "onlyBKilled": 0,
+    "neitherKilled": 0,
+    "armAKillRateOfDetectable": 100,
+    "armBContractKillRateOfDetectable": 69.8,
+    "armASize": 31870,
+    "armBContractSize": 60356,
+    "armBTestSize": 11621,
+    "baseMs": {
+      "armA": 711,
+      "armBContract": 132,
+      "armBTest": 247
+    },
+    "onlyAExamples": [
+      {
+        "id": "L47_minus_to_plus_31",
+        "before": "return this.balances[buyer] - this.locked[buyer];",
+        "after": "return this.balances[buyer] + this.locked[buyer];"
+      },
+      {
+        "id": "L51_false_to_true_25",
+        "before": "if (!isBuyer(buyer)) return false;",
+        "after": "if (!isBuyer(buyer)) return true;"
+      },
+      {
+        "id": "L52_le_to_lt_58",
+        "before": "if (this.closed || !Number.isFinite(amount) || amount <= 0) return false;",
+        "after": "if (this.closed || !Number.isFinite(amount) || amount < 0) return false;"
+      }
+    ],
+    "onlyBExamples": []
+  },
+  {
+    "case": "patch-05-refund-ledger",
+    "crossCompatible": true,
+    "totalMutants": 44,
+    "detectableMutants": 41,
+    "armAKilled": 41,
+    "armBContractKilled": 32,
+    "bothKilled": 32,
+    "onlyAKilled": 9,
+    "onlyBKilled": 0,
+    "neitherKilled": 3,
+    "armAKillRateOfDetectable": 100,
+    "armBContractKillRateOfDetectable": 78,
+    "armASize": 42593,
+    "armBContractSize": 24832,
+    "armBTestSize": 16924,
+    "baseMs": {
+      "armA": 155,
+      "armBContract": 106,
+      "armBTest": 112
+    },
+    "onlyAExamples": [
+      {
+        "id": "L27_minus_to_plus_31",
+        "before": "const cents = Math.abs(scaled - nearest) <= noise ? nearest : Math.trunc(scaled)",
+        "after": "const cents = Math.abs(scaled + nearest) <= noise ? nearest : Math.trunc(scaled)"
+      },
+      {
+        "id": "L29_plus_to_minus_14",
+        "before": "return cents + 0; // normalises -0 to 0",
+        "after": "return cents - 0; // normalises -0 to 0"
+      },
+      {
+        "id": "L48_lt_to_le_35",
+        "before": "if (cents === null || captured < 0) {",
+        "after": "if (cents === null || captured <= 0) {"
+      }
+    ],
+    "onlyBExamples": []
+  },
+  {
+    "case": "patch-06-quota-guard",
+    "crossCompatible": true,
+    "totalMutants": 45,
+    "detectableMutants": 42,
+    "armAKilled": 42,
+    "armBContractKilled": 14,
+    "bothKilled": 14,
+    "onlyAKilled": 28,
+    "onlyBKilled": 0,
+    "neitherKilled": 3,
+    "armAKillRateOfDetectable": 100,
+    "armBContractKillRateOfDetectable": 33.3,
+    "armASize": 39835,
+    "armBContractSize": 689647,
+    "armBTestSize": 19447,
+    "baseMs": {
+      "armA": 669,
+      "armBContract": 530,
+      "armBTest": 6758
+    },
+    "onlyAExamples": [
+      {
+        "id": "L5_and_to_or_28",
+        "before": "return Number.isFinite(n) && n > 0 ? n : fallback;",
+        "after": "return Number.isFinite(n) || n > 0 ? n : fallback;"
+      },
+      {
+        "id": "L14_or_to_and_32",
+        "before": "if (typeof input !== 'string' || !input.includes(':')) return null;",
+        "after": "if (typeof input !== 'string' && !input.includes(':')) return null;"
+      },
+      {
+        "id": "L23_plus_to_minus_41",
+        "before": "if (!/^[\\w.~:%-]+$/.test(s.slice(zone + 1))) return null;",
+        "after": "if (!/^[\\w.~:%-]+$/.test(s.slice(zone - 1))) return null;"
+      }
+    ],
+    "onlyBExamples": []
+  }
+]
