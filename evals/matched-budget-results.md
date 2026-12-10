@@ -13,8 +13,8 @@
 | Metric | Arm A (Native Property Tests) | Arm B (Claude Proof `/mcp`) | Delta |
 |---|---:|---:|---:|
 | **Head-to-Head Preference (18 pairs)** | 3 wins | **14 wins** *(1 tie)* | **14–3–1 (`78%` win rate)** |
-| **Planted Code Bug Recall (30 defective runs)** | 30 / 30 (100%) | 30 / 30 (100%) | Tie |
-| **False Code Bugs on Clean Control (6 runs)** | 0 / 3 (0%) | 0 / 3 (0%) | Tie |
+| **Planted Code Bug Recall (30 defective runs: 15/arm)** | 15 / 15 (100%) | 15 / 15 (100%) | Tie |
+| **False Code Bugs on Clean Control (6 runs: 3/arm)** | 0 / 3 (0%) | 0 / 3 (0%) | Tie |
 | **Owner-Actionable Ambiguity Quality (1–5)** | 2.94 | **3.94** | **+1.00** |
 | **Assurance Strength (1–5)** | 4.06 | **4.72** | **+0.66** |
 | **MCP Gate Try-1 Valid (15 logged runs)** | — | **15 / 15 (100%)** | — |

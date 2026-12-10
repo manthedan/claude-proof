@@ -15,8 +15,8 @@
 | Metric | Arm A (Native Property Tests) | Arm B (Claude Proof `/mcp`) | Delta |
 |---|---:|---:|---:|
 | **Head-to-Head Preference (15 pairs)** | 6 wins | **8 wins** *(1 tie)* | **8–6–1 (`53%` / `57%` decisive)** |
-| **Planted Code Bug Recall (24 defective runs)** | 12 / 12 (100%) | 12 / 12 (100%) | Tie |
-| **False Core Durability Bugs on Clean Control (6 runs)** | 0 / 3 (0%) | 0 / 3 (0%) | Tie |
+| **Planted Code Bug Recall (24 defective runs: 12/arm)** | 12 / 12 (100%) | 12 / 12 (100%) | Tie |
+| **False Core Durability Bugs on Clean Control (6 runs: 3/arm)** | 0 / 3 (0%) | 0 / 3 (0%) | Tie |
 | **Owner-Actionable Ambiguity Quality (1–5)** | 4.27 | **4.40** | **+0.13** |
 | **Assurance Strength (1–5)** | 4.67 | **4.93** | **+0.27** |
 | **MCP Bridge Reliability (15 logged runs)** | — | **15 / 15 sessions clean** *(137 calls, 1 tool error, `0` session-cap hits, median `1.5s` / avg `8.4s` total solver time)* | — |
@@ -49,7 +49,7 @@ Across both matched-budget suites (`evals/matched-budget-results.md` + this suit
   - `claude-sonnet-5-5`: **7 – 3 – 1**
   - `claude-opus-5-5`: **6 – 5 – 0**
   - `claude-fable-5-2`: **9 – 1 – 1** (`90%` of decisive pairs!)
-- **Bug recall:** Tied `100%` (`42/42` vs `42/42`) across single-file TypeScript modules (`~80–140 LOC`), with `0/12` false core bugs on clean controls.
+- **Bug recall:** Tied `100%` (**`27/27` vs `27/27` defective runs per arm**, `54/54` total) across single-file TypeScript modules (`~80–140 LOC`), with `0/6` false core bugs per arm (`0/12` total) on clean controls.
 
 ---
 

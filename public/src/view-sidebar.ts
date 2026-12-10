@@ -55,6 +55,7 @@ export function renderSidebar() {
       h('div', { id: 'sideBundled' }, bundledGroups(bundled))),
     h('p', { class: 'side-legend', id: 'sideLegend', 'aria-label': 'What the status dots mean' }, LEGEND.map(([tone, word]) =>
       h('span', null, h('span', { class: 'dot-s', data: { tone }, 'aria-hidden': 'true' }), word))),
-    h('p', { class: 'side-foot', id: 'sideStatus', data: { status: S.live.status }, text: serverLine() }));
+    h('p', { class: 'side-foot', id: 'sideStatus', data: { status: S.live.status }, text: serverLine() }),
+    h('p', { class: 'side-note', id: 'sideNote', text: 'Independent prototype · not an official Anthropic product' }));
   focusId(held);
 }

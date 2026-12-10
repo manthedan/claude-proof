@@ -78,6 +78,7 @@ html.scrubbing, html.scrubbing * { cursor: ew-resize !important; user-select: no
 .side-legend .dot-s { width: 6px; height: 6px; }
 .side-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 12px 8px 2px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
 .side-foot::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.side-note { margin-top: 4px; padding: 0 8px 4px; font-size: 11px; line-height: 1.35; color: var(--ink-3); }
 
 /* workspace header */
 .top {
