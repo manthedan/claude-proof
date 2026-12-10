@@ -1,6 +1,6 @@
-# Unhobbled `/mcp` + `/proof` Skill Evaluation (13 Blind Runs)
+# Host-Driven `/mcp` + `/proof` Skill Evaluation (13 Blind Runs)
 
-Controlled comparison of unhobbled Claude agents driving Claude Proof's `/mcp` server with `.claude/skills/proof/SKILL.md` (`$0` server API spend) across three model tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`) against our earlier fixed server-side `/api/formalize` pipeline (`evals/results.md`, `evals/real-world-results.md`, `evals/bendep-results.md`).
+Controlled comparison of host-driven Claude agents using Claude Proof's `/mcp` server with `.claude/skills/proof/SKILL.md` (`$0` server API spend) across three model tiers (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`) against our earlier fixed server-side `/api/formalize` pipeline (`evals/results.md`, `evals/real-world-results.md`, `evals/bendep-results.md`).
 
 ## Methodology
 
@@ -23,7 +23,7 @@ Controlled comparison of unhobbled Claude agents driving Claude Proof's `/mcp` s
 
 ## Key Findings & Honest Limits
 
-1. **Unhobbling beats rigid server orchestration:** On both `RFC 9110 If-Match` and `7 CFR § 273.9(a)` SNAP — the two verbatim specs where the fixed `/api/formalize` pipeline scored `Low`/`Mixed` — **even `Sonnet 5.5` unhobbled over `/mcp` + `/proof` decisively outperformed `Opus 5.5` inside the fixed pipeline**, catching `MUST`/`MAY` boundaries, TOCTOU races, and the real `$1/mo` federal SNAP above-8 rounding drift.
+1. **Host-driven agent control beats rigid server orchestration:** On both `RFC 9110 If-Match` and `7 CFR § 273.9(a)` SNAP — the two verbatim specs where the fixed `/api/formalize` pipeline scored `Low`/`Mixed` — **even `Sonnet 5.5` driving `/mcp` + `/proof` directly decisively outperformed `Opus 5.5` inside the fixed pipeline**, catching `MUST`/`MAY` boundaries, TOCTOU races, and the real `$1/mo` federal SNAP above-8 rounding drift.
 2. **Why `contract-ambiguous` missed in `evals/results.md`:** All three models independently folded clock expiry and *"terminates automatically"* into a single `day_passes` step, all three explicitly noted that modeling choice in their reports (`Sonnet 5.5` automatically ran the separate-event variant and reproduced the exact 6-step counterexample), and all three exposed that `findAtomicFolds` returned `0` probes on conditional clock-expiry folds.
 3. **Model-tier tradeoffs:** `Sonnet 5.5` matched frontier accuracy on try 1 across all 4 specs with slightly more tool calls (`6–13`) and larger state spaces; `Opus 5.5` was most call-efficient (`4–6` calls on 3 of 4 specs); `Fable 5.2` showed the sharpest formal-methods judgment (full Z3 `k=1..3` on SNAP in 3.2s, atomic-fold diagnosis, and live TypeScript conformance testing on `formalize-machine.ts`).
 4. **Honest caveats:** Single-run blind evaluations (not multi-seed averages); Z3 timed out on 11k–28k-state nested-`ceil` / 16–32-world open models prior to `957867e`; and pure prose checks still require human review of assumptions and `Audit` because there is no executable code oracle.

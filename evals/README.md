@@ -1,0 +1,30 @@
+# Claude Proof — Evaluation Index & Build-Stage Chronology
+
+This directory contains both our **current `/mcp` matched-budget evaluations** and **earlier build-stage ablations** from earlier revisions of the prototype. Because Claude Proof evolved across three distinct architectural stages during development, the table below records which revision and architecture each committed report measured.
+
+## Current Product Surface: Host-Driven `/mcp` + `/proof` (`9efd212`)
+
+| Report | Stage & Architecture | What It Tests | Key Result |
+|---|---|---|---|
+| **[`matched-budget-results.md`](matched-budget-results.md)** | Current `/mcp` (`9efd212`, Dec 10) | **36-run (18-pair) matched-budget head-to-head:** Plain Claude Code + Native Property Tests vs. Claude Proof `/mcp` across `Sonnet 5.5`, `Opus 5.5`, `Fable 5.2` on 6 TypeScript modules (payments, anonymized pre-fix `ratelimit.ts`/`mcp-sessions.ts`, RFC 9110 `If-Match`, clean lease control, Medicaid renewal), independently graded by `gpt-6.2-astra`. | **`14–3–1`** for `/mcp`; tied `30/30` planted bug recall (`0/6` false bugs on control); **`+1.00`** ambiguity quality (`3.94` vs `2.94`); **`+0.66`** assurance (`4.72` vs `4.06`). |
+| **[`multistep-nohint-results.md`](multistep-nohint-results.md)** | Current `/mcp` (`9efd212`, Dec 10) | **30-run (15-pair) harder no-hint multi-step loophole head-to-head:** 4 ~95–140 LOC multi-step modules with zero bug hints (SaaS billing credits, RBAC delegation revocation, clinical dosing window, escrow auction fallback) + 1 clean WAL control across all 3 Claude tiers, graded by `gpt-6.2-astra` with identical neutral headings. | **`8–6–1`** overall (**`22–9–2`** combined across all 33 pairs); strong frozen-harness scaling (**`Fable 5.2`: `4–0–1` undefeated**, `9–1–1` combined); tied `12/12` single-file bug recall. |
+| **[`mcp-host-driven-results.md`](mcp-host-driven-results.md)** | `/mcp` + `/proof` (`055e54d` / `5edcb33`, Dec 9) | **13 blind runs** of host-driven Claude (`Sonnet 5.5`, `Opus 5.5`, `Fable 5.2`) calling `/mcp` directly (`$0` server API spend) on the exact verbatim specs where the earlier fixed pipeline struggled (`RFC 9110 If-Match`, `7 CFR § 273.9(a)` SNAP, Medicaid, `contract-ambiguous`), plus a live TS conformance test on `server/lib/formalize-machine.ts`. | **`13/13` try-1 valid `gate_spec`**, corrected prior fixed-pipeline `If-Match` and SNAP errors even on `Sonnet 5.5`, and caught a real bug in `formalize-machine.ts` (`5edcb33`). |
+
+---
+
+## Historical Build-Stage Ablations (Earlier Fixed Server Pipeline)
+
+These reports are preserved verbatim as historical diagnostic milestones from earlier stages of the build — they do **not** reflect the current host-driven `/mcp` workflow:
+
+| Report | Revision / Stage | What It Measured | Why It Mattered |
+|---|---|---|---|
+| **[`results.md`](results.md)** | Day-1 fixed `/api/formalize` (`a6607e4`, Dec 7) | 28-case single-turn plain Claude vs. fixed server formalization pipeline (`claude-opus-5-5`). | First diagnostic baseline (`25/28` vs `22/28` verdicts; `3/6` vs `1/6` ambiguity recall; `1/18` false green on `contract-ambiguous`). Exposed the atomic-fold blind spot later analyzed in `mcp-host-driven-results.md`. |
+| **[`implement-results.md`](implement-results.md)** | Day-1 fixed handoff (`a6607e4`, Dec 7) | 6-case downstream Python implementation loop against full-file-hashed `test_model.py` + Hypothesis. | Showed Turn-2 conformance lifting from `3/6 (50%)` → `5/6 (83%)` with `0/6` contract tampering or AST cheats (small sample; reference IRs; no non-verifier retry control). |
+| **[`real-world-results.md`](real-world-results.md)** | Pre-fix verbatim specs (`047bc74`, Dec 7) | Zero-retry fixed pipeline on 5 verbatim public specs (OAuth 2.0, HTTP `If-Match`, AWS IAM, USDA SNAP, Stripe Refunds). | Honest human faithfulness audit rated 3/5 `Low`/`Mixed` and surfaced 5 deterministic compiler/audit bugs fixed in `2d63e1c` — directly motivating the pivot to host-driven `/mcp`. |
+| **[`bendep-results.md`](bendep-results.md)** | Post-compiler-fix `/api/formalize` (Dec 8) | 7 curated 6-sentence public-interest excerpts (Medicaid, FDA Ibrance, EPA drinking water, utility shutoff, IDEA, WHO SAM). | Achieved `7/7` clean gate pass and `6/7` Z3 agreement (`who-sam-discharge` Z3 failure documented honestly); 3 compiled records committed in `data/specs/`. |
+
+---
+
+## Deterministic Offline Suite (`npm run eval:local`)
+
+`cases.ts`, `stress-cases.ts`, `local.ts`, and `run.ts` implement the deterministic offline verification suite (`146/146` BFS, Z3, and Hypothesis parity checks with `--strict`) run on every `npm run check`.

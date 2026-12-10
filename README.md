@@ -15,7 +15,7 @@ plain English / code ──Claude──▶ transition-system IR ──gate──
 
 ## Try it live (zero setup, zero API key)
 
-> **Architecture note:** Unhobbled Claude over `/mcp` + `/proof` is the primary authoring surface (zero server API spend — and empirically outperformed our fixed server pipeline in `evals/mcp-unhobbled-results.md`).
+> **Architecture note:** Host-driven Claude over `/mcp` + `/proof` is the primary authoring surface (zero server API spend — and empirically outperformed our earlier fixed server pipeline in [`evals/mcp-host-driven-results.md`](evals/mcp-host-driven-results.md)).
 > The hosted browser app serves as the zero-setup Interactive Workbench and MCP App UI; the optional server-key `/api/formalize` pipeline remains intact for reproducible batch evals (`npm run eval:live`) and self-hosted document review.
 
 Two ways to try the deployed prototype right now — neither requires installing anything or providing an API key:
@@ -172,14 +172,20 @@ Nothing a model writes reaches the canvas unchecked. `shared/gate.ts` checks sch
 
 ## Evidence: Committed evaluations & dogfooding notes
 
-- **[13 blind MCP runs](evals/mcp-unhobbled-results.md):** Sonnet 5.5, Opus 5.5, and Fable 5.2 achieved `13/13` try-1 valid `gate_spec` passes at `$0` server API spend (one SNAP phrasing retry). All three corrected the fixed pipeline’s If-Match `MAY→MUST` and SNAP rounding/guard errors. Fable also ran the generated TypeScript contract with `node --test` against `server/lib/formalize-machine.ts`.
-- **7-spec Beneficial Deployments run (`evals/bendep-results.md`, `claude-opus-5-5`):** Seven curated 6-sentence statutory/clinical excerpts (stating the target safety rule, zero planted assumption switches) achieved **`7/7` clean gate pass** (`35` invariants: `1` broken, `6` ambiguous, `28` proven) and **`6/7` Z3 agreement** (`who-sam-discharge` failed Z3 with `ok: false`). Three records (`medicaid-ex-parte`, `fda-ibrance`, `epa-water-retest`) are committed verbatim in `data/specs/`; `evals/bendep-results.md` documents prompt construction, finitization guard caveats, and mutation-probe truncation.
-- **5-domain verbatim public spec run (`evals/real-world-results.md`):** Verbatim OAuth 2.0 (RFC 6749), HTTP `If-Match` (RFC 9110), AWS IAM, USDA SNAP (`7 CFR § 273.9(a)`), and Stripe Refunds achieved **`5/5` gate pass, `5/5` Z3 parity (3 with `k = 1..3` induction), and `31/31` Hypothesis tests**, while human faithfulness audits honestly rated 3 of 5 specs `Low` or `Mixed` and exposed 5 real compiler/audit bugs fixed deterministically in `2d63e1c`.
-- **28-case single-run spec smoke test (`evals/results.md`, `claude-opus-5-5`):**
-  - *Verdicts:* `25/28 (89%)` overall case accuracy for Claude Proof vs. `22/28 (79%)` for plain Claude; `3/6 (50%)` vs. `1/6 (17%)` ambiguity recall with `0/22` vs. `1/22` false alarms; tied on per-requirement accuracy (`68/80`, `85%`), twin accuracy (`10/10`), and false-green rate (`1/18`, `6%`); `28/28 (100%)` first-try gate pass.
-  - *Counterexample checks (separate denominators — not directly comparable):* plain Claude scored `15/27 (56%)` on reference-model trace validity; Claude Proof replayed `24/24 (100%)` of its own traces on its compiled IRs (`21/24` verdict-gated; `1/1` overlapping-vocabulary reference-eligible).
-- **Downstream implementation smoke test (`evals/implement-results.md`, `n = 6`):** Iterating against locked `test_model.py` + Hypothesis lifted conformance from **`3/6 (50%)` → `5/6 (83%)` (+33 pp)** on Turn 2 with `0/6` tampered contracts and `0/6` AST cheat attempts (small sample; reference IRs; no non-verifier Turn-2 retry control).
-- **Self-dogfooding on Claude Proof's own `/mcp` server:** Pointing Claude Desktop at this repo through the hosted `/mcp` connector caught active-key eviction in `server/lib/ratelimit.ts` and shared session-pool exhaustion in `scripts/mcp-sessions.ts` — both now fixed with committed regression tests in `test/ratelimit.test.ts` and `test/mcp-host.test.ts`.
+See [`evals/README.md`](evals/README.md) for the full chronological index separating current `/mcp` matched-budget benchmarks from historical build-stage ablations.
+
+**Current host-driven `/mcp` surface (`9efd212`):**
+- **[Matched-budget head-to-head: 66 runs / 33 pairs (`evals/matched-budget-results.md`, `evals/multistep-nohint-results.md`)](evals/README.md):** Pre-registered head-to-head comparing Plain Claude Code + Native Property Tests against the exact same model driving Claude Proof `/mcp` (`$0` server API spend) across `Sonnet 5.5`, `Opus 5.5`, and `Fable 5.2` on 11 TypeScript modules (payments, anonymized pre-fix `ratelimit.ts`/`mcp-sessions.ts`, RFC 9110 `If-Match`, Medicaid renewal, SaaS billing loopholes, RBAC revocation, clinical dosing, escrow auction, and 2 clean controls), independently graded by `gpt-6.2-astra`:
+  - **Combined preference:** **`22–9–2`** for Claude Proof `/mcp` (`14–3–1` on the 6-case suite; `8–6–1` on the 5-case no-hint multi-step suite), with strong frozen-harness scaling (**`Fable 5.2`: `9–1–1` overall, `4–0–1` undefeated on the harder no-hint suite**).
+  - **Honest scope:** On standalone ~80–140 LOC single-file modules, both arms tied at `100%` planted bug recall (`42/42` vs `42/42`, `0/12` false core bugs on clean controls); `/mcp` won on multi-world policy analysis, candidate-repair verification across policy worlds, and exhaustive bounded assurance.
+- **[13 blind host-driven MCP runs (`evals/mcp-host-driven-results.md`)](evals/mcp-host-driven-results.md):** Sonnet 5.5, Opus 5.5, and Fable 5.2 achieved `13/13` try-1 valid `gate_spec` passes at `$0` server API spend (one SNAP phrasing retry), correcting the earlier fixed pipeline’s If-Match `MAY→MUST` and SNAP rounding/guard errors. Fable also ran the generated TypeScript contract with `node --test` against `server/lib/formalize-machine.ts`.
+- **Self-dogfooding on Claude Proof's own `/mcp` server:** Pointing Claude Desktop at this repo through the hosted `/mcp` connector caught active-key eviction in `server/lib/ratelimit.ts` and shared session-pool exhaustion in `scripts/mcp-sessions.ts` — both now fixed with committed regression tests in `test/ratelimit.test.ts` and `test/mcp-sessions.test.ts`.
+
+**Historical build-stage ablations (earlier fixed `/api/formalize` server pipeline — preserved in [`evals/README.md`](evals/README.md)):**
+- **7-spec Beneficial Deployments run (`evals/bendep-results.md`, `claude-opus-5-5`):** Seven curated 6-sentence statutory/clinical excerpts achieved **`7/7` clean gate pass** (`35` invariants: `1` broken, `6` ambiguous, `28` proven) and **`6/7` Z3 agreement** (`who-sam-discharge` failed Z3 with `ok: false`). Three records (`medicaid-ex-parte`, `fda-ibrance`, `epa-water-retest`) are committed verbatim in `data/specs/`.
+- **5-domain verbatim public spec run (`evals/real-world-results.md`, `047bc74`):** Verbatim OAuth 2.0, HTTP `If-Match`, AWS IAM, USDA SNAP, and Stripe Refunds achieved `5/5` gate pass and `5/5` Z3 parity, while human faithfulness audits honestly rated 3 of 5 `Low`/`Mixed` and exposed 5 real compiler/audit bugs fixed in `2d63e1c`.
+- **Day-1 28-case spec smoke test (`evals/results.md`, `a6607e4`, `claude-opus-5-5`):** Early fixed-pipeline baseline (`25/28` vs. `22/28` verdicts; `3/6` vs. `1/6` ambiguity recall; `1/18` false green on `contract-ambiguous`).
+- **Day-1 downstream implementation smoke test (`evals/implement-results.md`, `a6607e4`, `n = 6`):** Iterating against locked `test_model.py` + Hypothesis lifted conformance from **`3/6 (50%)` → `5/6 (83%)` (+33 pp)** on Turn 2 with `0/6` tampered contracts or AST cheat attempts (small sample; reference IRs; no non-verifier Turn-2 retry control).
 
 ---
 
@@ -255,10 +261,10 @@ server/     server.ts  lib/{claude,formalize,formalize-machine,prompts,http,rate
 api/        status.ts  mcp.ts  verify-z3.ts  specs.ts  formalize.ts  backtranslate.ts  naive-check.ts  propose-fix.ts
 public/     index.html  favicon.svg  styles.css  src/{app,state,storage,machines,api,dom,upload,words,view-*,overlays,mcp-app-bridge}.ts
 data/specs/ live-compiled Real-world & Example IR records (medicaid-ex-parte, fda-ibrance, aws-iam, epa-water-retest, payments, iam, benefits, …)
-evals/      cases.ts  stress-cases.ts  local.ts  live.ts  run.ts  results.md  implement-results.md  real-world-results.md  bendep-results.md  mcp-unhobbled-results.md
+evals/      README.md  matched-budget-results.md  multistep-nohint-results.md  mcp-host-driven-results.md  results.md  implement-results.md  real-world-results.md  bendep-results.md  {cases,stress-cases,local,live,run,implement}.ts
 scripts/    build.ts  build-mcp-app.ts  lint.ts  verify-ui.ts  mcp-server.ts  mcp-operations.ts  mcp-sessions.ts  mcp-guide.ts  z3-runner.ts  python-env.ts
 .claude/skills/proof/SKILL.md  /proof Claude Code skill
-test/       node --test suites (424 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-compute, mcp-protocol)
+test/       node --test suites (424 tests across expr, ir, solver, algebra, gate, codegen, codegen-ts, parity-fuzz, api, formalize, ratelimit, state, ui, lint, evals, mcp, mcp-host, mcp-sessions, mcp-compute, mcp-protocol)
 ```
 
 ---
