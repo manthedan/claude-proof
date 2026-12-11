@@ -118,7 +118,7 @@ npm run check        # runs all 6 deterministic offline stages with 0 skips
 | Stage | Command | What it verifies |
 |---|---|---|
 | 1 | `npm run typecheck` | Strict `tsc --noEmit` |
-| 2 | `npm run lint` | Custom TypeScript AST linter (`0` violations across `108` files, `11` architecture/FSM/safety rules including `<= 750 LOC`/file) |
+| 2 | `npm run lint` | Custom TypeScript AST linter (`0` violations across `118` files, `11` architecture/FSM/safety rules including `<= 750 LOC`/file) |
 | 3 | `npm run build` | Browser ES modules + self-contained `public/dist/mcp-app.html` |
 | 4 | `npm test` | Unit, parity-fuzz, API, FSM, MCP, Z3, and Hypothesis test suites (`node --test "test/*.test.ts"`) |
 | 5 | `npm run eval:local -- --strict` | `146/146` deterministic checks (`90` engine/gate/case + `28` Z3 + `28` Hypothesis/pytest), `0` skips |
